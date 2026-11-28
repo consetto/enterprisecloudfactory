@@ -1,0 +1,681 @@
+# Enterprise Cloud Factory: Architecture and Design of the First Milestone
+
+| | |
+| --- | --- |
+| Status | Draft 0.2. The points of section 11 were confirmed by the product owner on 2026-11-28. |
+| Date | 2026-11-28 |
+| Scope | The architecture of the whole product, and the detailed design of the first milestone (M1) inside it. No code. |
+| Basis | `requirements.md` draft 1.0 (38 decisions, 244 requirements, of which 117 belong to M1 in full and 24 in part), the spike results in its section 11.1, and four fact-finding rounds of 2026-11-28 on CAP on BTP, GitHub, Claude Code in CI, and the projects calmcp and ARC-1 (sources in section 14). |
+| Reading guide | Sections 1 to 9 describe the architecture that holds for all releases. Section 10 is the design of M1. Section 11 lists what the product owner has to confirm. Statements marked *unverified* were not confirmed in a primary source and are covered by a spike in section 12. |
+
+## 1. Goals and quality drivers
+
+ECF runs AI steps, checks and human approvals on work items from SAP Cloud ALM, keeps code in git,
+and brings approved changes into SAP systems. The architecture is driven by five qualities, in this
+order when they conflict:
+
+| # | Quality | What it means here | Main requirements |
+| --- | --- | --- | --- |
+| 1 | Control | An agent can propose and never decide. Nothing reaches a protected branch, a Cloud ALM approval or an SAP system without a recorded human decision, even when the agent is misled by the text it reads. | GOV-03, GOV-09 to GOV-12, AI-06, AI-09, DEP-16 |
+| 2 | Traceability | Every decision, artifact and agent call can be reconstructed later: who, when, on which revision, with which template, agent and model. | GOV-01, GOV-05, GOV-06, AI-08, RUN-03 |
+| 3 | Reliability | A run survives restarts, redeployments and waits of days. No trigger is lost; nothing is done twice. | RUN-02, NFR-09, CALM-04 |
+| 4 | Portability | The same product runs on BTP and in a plain container, with GitHub today and Forgejo or GitLab later, with Claude today and other agents later. | NFR-07, NFR-13, GIT-02, AI-01 |
+| 5 | Operability | A customer's platform team can install, observe, upgrade and back up ECF with ordinary means. | NFR-12, NFR-19, NFR-20 |
+
+## 2. Constraints
+
+| Constraint | Source |
+| --- | --- |
+| SAP CAP application with a Fiori UI; open source under Apache-2.0; one installation per customer. | UI-01, D13, D14 |
+| M1 runs on SAP BTP Cloud Foundry with XSUAA, against GitHub cloud and the ABAP system A4H. | D33 |
+| Cloud ALM is read at intervals; its interfaces accept client credentials only and name no acting person. | D32, F8, section 11.1 |
+| Text-only agent steps run in the backend; steps that touch code or an SAP system run in the customer's CI runner. The backend holds no SAP credentials. | D9, NFR-03 |
+| ABAP code is written through ARC-1, which is a third-party project used unchanged; repositories are in complete abapGit format. | D7, D17, D28, D36 |
+| The Cloud ALM client logic is shared with calmcp. | D17, NFR-15 |
+| The owner's projects are TypeScript on Node.js with ESM, Biome, Vitest and npm. | calmcp conventions |
+
+## 3. Solution strategy
+
+Ten choices shape everything else. Each is recorded as a decision in section 9.
+
+1. **A modular monolith with ports and adapters.** One backend process holds the domain (templates, runs, gates, audit) in a core that knows no vendor. Cloud ALM, git providers, agents, SAP deployment, secrets and identity are ports with exchangeable adapters. One installation per customer does not justify distributed services; clean module boundaries keep a later split possible.
+2. **Durable execution on the database.** A run is rows in the database, not a process in memory. Every transition is one database transaction that changes the state and enqueues what has to happen next (transactional outbox). Workers pick the work up, are idempotent, and can die at any point.
+3. **The agent proposes; a trusted step applies.** An agent job in the CI runner has no credential to push, to reach an SAP system or to call ECF with authority. It returns a patch and a structured result. ECF validates the patch against policy and commits it itself. This removes whole classes of attack instead of detecting them.
+4. **Governing files come from a protected place.** Workflow definitions, check configuration, agent roles and templates are read from the protected branch or from a central repository pinned by commit, never from the branch a run works on.
+5. **Separate jobs for separate trust.** The job that runs the agent has the model key and no SAP access. The job that deploys and checks has SAP access and no agent. They share nothing but files that ECF has validated.
+6. **No long-lived shared secrets between CI and ECF.** A CI job proves who it is with the identity token its CI system issues for that job; ECF checks that token against the run it started.
+7. **Cloud ALM is read, compared and written back through one shared client**, extracted from calmcp, so that its hard-won knowledge of the interfaces lives in one place.
+8. **Process templates are data with a published schema.** A template is validated the same way in the customer's repository and in ECF, and a run is pinned to the template revision it started with.
+9. **The audit record is ECF's own, append-only and tamper-evident.** Platform audit services are an additional sink, not the record.
+10. **Platform services behind ports.** PostgreSQL, the secret store, the identity provider and telemetry export are chosen so that BTP and a plain container use the same code path with different configuration.
+
+## 4. Context
+
+```mermaid
+flowchart LR
+  subgraph People
+    RO[Requirement owner]
+    AR[Architect / approver]
+    DEV[Developer]
+    ADM[Administrator / auditor]
+  end
+  ECF[[Enterprise Cloud Factory]]
+  CALM[(SAP Cloud ALM)]
+  GH[(GitHub: repositories, pull requests, Actions)]
+  RUN[CI runner in the customer network]
+  SAP[(SAP systems)]
+  LLM[(Model endpoint)]
+  IDP[(Identity provider)]
+
+  RO & AR -->|work in| CALM
+  AR & DEV -->|review and merge| GH
+  People -->|sign in, work list, run and diff views| ECF
+  ECF -->|read at intervals, write back| CALM
+  ECF -->|API as GitHub App| GH
+  GH -->|webhooks| ECF
+  GH -->|jobs| RUN
+  RUN -->|results, authenticated by job identity| ECF
+  RUN -->|ARC-1| SAP
+  RUN -->|agent calls| LLM
+  ECF -->|text-only steps| LLM
+  ECF -.->|sign-in| IDP
+```
+
+Trust zones and what crosses them:
+
+| Zone | Contains | Holds which secrets | May initiate calls to |
+| --- | --- | --- | --- |
+| Z1 ECF backend | Domain, database, UI | Cloud ALM client, GitHub App key, model key for text steps | Cloud ALM, GitHub, model endpoint, identity provider |
+| Z2 Git provider | Repositories, pull requests, pipelines | Environment secrets for runner jobs | Z1 (webhooks), Z3 (jobs) |
+| Z3a Runner, agent job | Checked-out code as data, agent | Model key only | Model endpoint; Z1 for reporting |
+| Z3b Runner, system job | ARC-1, checks | SAP credentials only | SAP systems; Z1 for reporting |
+| Z4 SAP systems | Sandbox, development | n/a | none |
+| Z5 Model endpoint | Agent provider or the customer's gateway | n/a | none |
+
+No zone outside Z1 can write to Cloud ALM or commit to git. No zone that runs an agent can reach an
+SAP system.
+
+## 5. Building blocks
+
+### 5.1 Deployable units
+
+```mermaid
+flowchart TB
+  subgraph BTP[SAP BTP Cloud Foundry, or a container platform]
+    AR[Application router] --> SRV
+    UI[Fiori UI, served from the HTML5 repository] --> AR
+    SRV[ECF backend, CAP Node.js, 2+ instances]
+    DB[(PostgreSQL)]
+    SRV --- DB
+    DEP[Database deployer, runs at deployment]
+    DEP --- DB
+  end
+  subgraph Customer[Customer CI]
+    WF[Central workflows repository, pinned by commit]
+    IMG[ECF step runner image, pinned by digest]
+  end
+  SRV <--> GH[(GitHub)]
+  GH --> WF --> IMG
+```
+
+| Unit | Technology | Scaling and state |
+| --- | --- | --- |
+| Backend | CAP Node.js 10 on Node 24, TypeScript compiled before deployment | Stateless processes, two or more instances; all state in PostgreSQL |
+| Database | PostgreSQL, through `@cap-js/postgres` | One instance per installation; backups by the platform |
+| Database deployer | CAP's generated deployer, automatic schema evolution for non-lossy changes | Runs once per deployment |
+| Application router | Standalone SAP application router | Stateless; sign-in, sessions, CSRF protection, content security policy |
+| UI | Fiori elements for OData V4 in TypeScript, with custom pages where needed | Static content |
+| Step runner | A container image with the ECF step CLI, the pinned agent CLI, ARC-1 CLI and the check tools | Runs per job on the customer's runner; no state |
+| Workflows | Reusable pipeline definitions in a central repository of the customer's organisation, pinned by commit | Versioned with the step runner image |
+
+### 5.2 Modules of the backend
+
+```mermaid
+flowchart TB
+  subgraph Inbound[Inbound adapters]
+    OD[OData services for the UI]
+    HK[Webhook endpoint]
+    RC[Runner callback endpoint]
+    SCH[Scheduled tasks]
+  end
+  subgraph Core[Core domain, no vendor imports]
+    TPL[Template model and validator]
+    ENG[Run engine: state machine, triggers, gates]
+    POL[Policy: separation of duties, patch rules, budgets]
+    AUD[Audit record]
+    VIS[Visibility: what is written to work items]
+  end
+  subgraph Ports
+    P1[WorkItemPort]
+    P2[GitProviderPort]
+    P3[AgentPort]
+    P4[SecretPort]
+    P5[IdentityPort]
+    P6[ArtifactStorePort]
+  end
+  subgraph Outbound[Outbound adapters]
+    A1[Cloud ALM client, shared with calmcp]
+    A2[GitHub App adapter]
+    A3[Claude Messages adapter for text steps]
+    A4[Credential Store or environment]
+    A5[XSUAA]
+    A6[Database, later object store]
+  end
+  Inbound --> Core --> Ports --> Outbound
+```
+
+| Module | Responsibility | Does not |
+| --- | --- | --- |
+| Template model | Parse and validate templates against the published schema; compile a template revision into a stage graph; resolve layered configuration. | Execute anything |
+| Run engine | Start runs on triggers, move them through stages, evaluate gates, bound rework loops, mark runs outdated. | Call external systems directly |
+| Policy | Decide whether an action is allowed: who may start, who may approve, whether a patch may be applied, whether a budget is exceeded. | Hold state |
+| Audit | Append events; chain them; export. | Update or delete |
+| Visibility | Render activity entries, status entries and links in their fixed layouts. | Decide when to write |
+| Work item port | Read changed work items, read one item, write fields, comments, links and documents, with conflict check and sanitised text. | Know about runs |
+| Git provider port | Branches, commits, pull requests, diffs, pipeline trigger and read, protection rules, webhook normalisation, capabilities. | Know about Cloud ALM |
+| Agent port | Run one agent step from its definition and return a validated result with usage. | Decide what happens next |
+
+The core depends on ports only. An architecture test in the build fails when a core module imports
+an adapter, CAP runtime types or a vendor SDK.
+
+### 5.3 Step runner
+
+The step runner is one command-line program in a container image. Each step is a subcommand with a
+machine-readable definition (STEP-01). It detects the CI system through one internal interface
+(STEP-02), runs without the backend being reachable, writes its result as files, and reports back in
+a separate, repeatable action (STEP-03).
+
+| Step | Trust class | Needs | Produces |
+| --- | --- | --- | --- |
+| `checkout` | Trusted | Read token for one repository | Code of the head commit as data; governing files from the protected ref |
+| `offline-checks` | Trusted | Nothing | Findings in the common format; standard formats |
+| `agent` | Untrusted | Model key | A patch, a structured result, a transcript |
+| `deploy` | Trusted | SAP credentials | Per-object deployment report, transport request |
+| `system-checks` | Trusted | SAP credentials | Syntax, activation, ATC and ABAP Unit results |
+| `report` | Trusted | Job identity token | Upload of results to ECF |
+
+"Untrusted" means: the step's output is treated as data from an unknown author. Only the `agent`
+step is untrusted, and it is the only step that sees a model key.
+
+### 5.4 Source layout of ECF
+
+The repository is `github.com/consetto/enterprisecloudfactory`. It is one repository with npm workspaces, following the conventions of calmcp (ESM, strict TypeScript,
+Biome, Vitest, npm lock file):
+
+| Path | Content |
+| --- | --- |
+| `srv/` | CAP services, handlers, inbound adapters |
+| `db/` | Domain model in CDS |
+| `app/` | Fiori UI |
+| `packages/core/` | Core domain as plain TypeScript, no CAP imports |
+| `packages/adapter-*/` | One package per outbound adapter |
+| `packages/template-schema/` | JSON Schema of templates and step definitions, published for customers |
+| `packages/step-runner/` | Step CLI and container image |
+| `workflows/` | Reusable workflow definitions for the central repository |
+| `templates/` | Standard process templates |
+| `docs/` | Requirements, this document, decision records, operations guide |
+
+The shared Cloud ALM client lives in the calmcp repository as its own package and is consumed as a
+versioned dependency.
+
+## 6. Domain model
+
+```mermaid
+erDiagram
+  Project ||--o{ Repository : has
+  Project ||--o{ TemplateActivation : uses
+  TemplateRevision ||--o{ TemplateActivation : activated_as
+  TemplateActivation ||--o{ Run : starts
+  Run ||--o{ StageInstance : contains
+  StageInstance ||--o{ StepExecution : contains
+  StepExecution ||--o{ Artifact : produces
+  StepExecution ||--o{ Finding : reports
+  StepExecution ||--o| AgentInvocation : records
+  StageInstance ||--o{ Decision : gated_by
+  Run ||--o{ ExternalLink : links
+  Run }o--|| WorkItemState : driven_by
+  Project ||--o{ ProjectAccess : grants
+  Run ||--o{ AuditEvent : logs
+```
+
+| Entity | Content | Notes |
+| --- | --- | --- |
+| Project | Cloud ALM project id and name, environments, deployment owners | One row per connected project |
+| Repository | Provider, owner, name, immutable provider id, default branch, technology, manifest location | Identified by the provider's immutable id, not by name |
+| TemplateRevision | Repository, path, commit, parsed content, schema version, validation result | Immutable |
+| TemplateActivation | Project, template revision, narrowing rules, who activated it and when | Overlap check at activation (TPL-03) |
+| WorkItemState | Type, ids, last read fields, change time, hash, time of last full comparison | Basis for transition detection (CALM-03) |
+| Run | Driving work item, template revision, state, phase, accountable person, budgets used | One active run per work item and template |
+| StageInstance | Stage of the template, state, iteration count, entered and left | |
+| StepExecution | Step, attempt, state, runner job reference, image version, start and end, idempotency key | |
+| AgentInvocation | Agent product and version, model, endpoint, hash of instructions and inputs, usage, cost, transcript pointer | AI-08 |
+| Artifact | Kind, store, pointer (commit and path, document id, or row), hash, revision | Content of large artifacts stays in git or Cloud ALM |
+| Finding | Origin, severity, file, line, text, suggested fix, resolution state, locator record | COD-04, COD-13 |
+| Decision | Gate, person, channel, exact revision decided on, outcome, comment, time, evidence reference | GOV-01, GOV-12 |
+| ExternalLink | Pull request, pipeline run, transport request, Cloud ALM object, with ids | RUN-07 |
+| ProjectAccess | Project, user, role, origin (derived or manual), valid from and to | NFR-01, D30 |
+| IdentityMapping | Git account id, ECF user, how it was verified | GOV-11 |
+| ProcessedDelivery | Source, delivery id, received, outcome | Idempotency for webhooks and callbacks |
+| AuditEvent | Sequence, time, actor, action, subject, details, hash of the previous event, own hash | Append-only, chained |
+
+Persistence rules:
+
+- Schema changes follow expand and contract: a deployment only adds; removal happens one release later. This keeps a deployment with two live versions safe (NFR-19).
+- The database role of the backend has no update or delete right on `AuditEvent`. Inserts go through one module that computes the chain hash. A scheduled task verifies the chain and raises an alert when it breaks.
+- Personal data (names, email addresses, git accounts) is annotated in the model, so that export and deletion after retention are driven by the model, not by hand (NFR-21).
+
+## 7. Runtime
+
+### 7.1 Durable execution
+
+```mermaid
+stateDiagram-v2
+  [*] --> Waiting: trigger matched
+  Waiting --> Running: stage entered
+  Running --> AwaitingStep: step dispatched
+  AwaitingStep --> Running: result received
+  AwaitingStep --> Running: timeout, retry or fail
+  Running --> AwaitingDecision: gate needs a person
+  AwaitingDecision --> Running: decision recorded
+  Running --> Rework: gate rejected, limit not reached
+  Rework --> Running
+  Running --> Paused: credential refused or paused by a contributor
+  Paused --> Running
+  Running --> Completed: last stage complete
+  Running --> Stopped: cancelled, limit reached, work item withdrawn
+  Completed --> [*]
+  Stopped --> [*]
+```
+
+Rules that make this reliable:
+
+| Rule | Mechanism |
+| --- | --- |
+| State and intent change together | The handler updates run tables and enqueues the next events in one transaction, using CAP's persistent event queue. |
+| Work is done at least once, effects once | Every outbound action carries an idempotency key derived from run, step and attempt. Adapters look for the effect before repeating it: an existing branch, pull request, comment marker or check run. |
+| One reader of Cloud ALM | Reading at intervals is a named scheduled task, which the platform keeps single across instances. Its handler still tolerates overlap. |
+| Nothing waits in memory | A run that waits for a person or a job is only a row. It resumes on an event: a decision, a webhook, a callback, or a state read from Cloud ALM. |
+| Every wait has a limit | Each step and gate has a deadline row; a scheduled task turns an expired deadline into an event (RUN-06, TPL-04). |
+| Failures are visible | A message that keeps failing is parked after the retry limit and shown in an administrator view with the reason; nothing is dropped silently. |
+| External calls are bounded | Cloud ALM calls pass a token bucket set to a share of the tenant limit (CALM-11). Git provider calls respect primary and secondary limits and use conditional requests. |
+
+### 7.2 Reading Cloud ALM
+
+1. Every interval (one minute by default), per connected project: read tasks changed since the last read; once for the tenant: read features changed since the last read. The spike measured two requests and half a second for one project.
+2. Compare each returned object with its stored state; derive transitions; store the new state. Changes ECF made itself are recognised by comparing with what it wrote (CALM-08).
+3. For each transition, ask the run engine whether a template trigger matches; start or advance runs.
+4. At a longer interval, read the watched objects completely, to catch tags, comments and links, which do not move the change time (section 11.1 of the requirements), and deletions.
+5. For work items a run is waiting on, read their comments at the short interval, because an answer given as a comment does not move the change time either.
+
+### 7.3 A text-only agent step
+
+The backend builds the task from the step definition: role text and review criteria from the
+protected revision of the template repository, the work item text marked as untrusted data, and the
+result schema. It calls the model endpoint through the agent port with structured output, validates
+the answer against the schema, records the invocation, and hands the result to the run engine.
+Requirement review in M1 runs this way.
+
+### 7.4 A repository agent step
+
+```mermaid
+sequenceDiagram
+  participant E as ECF backend
+  participant G as GitHub
+  participant J as Runner: agent job
+  participant M as Model endpoint
+  E->>G: dispatch workflow on the default branch (run, step, head commit, correlation id)
+  G->>J: start job from the pinned central workflow
+  J->>G: checkout head commit as data, governing files from protected ref
+  J->>M: agent works: reads, edits a scratch copy, runs allowed check commands
+  J->>J: produce patch, structured result, transcript
+  J->>G: store as job artifacts
+  J->>E: report with job identity token (run, step, artifact digests)
+  E->>G: verify token claims against the dispatch, fetch artifacts
+  E->>E: validate result against schema and patch against policy
+  E->>G: commit patch to the run's branch as the ECF App, expected head pinned
+  E->>G: open or update pull request, write check run with findings
+```
+
+What the agent job can and cannot do:
+
+| Aspect | Design |
+| --- | --- |
+| Credentials | Model key only. The job's repository token is read-only. No SAP credentials, no ECF secret. |
+| Instructions | Role, project knowledge and permitted commands come from the protected ref, passed to the agent as files outside the working copy. Project settings, hooks, agent definitions and tool servers found in the working copy are not loaded. |
+| Tools | File reading and editing inside the working copy; a fixed list of check commands; no web tools. Permission prompts are denied, not asked. |
+| Isolation | Shell commands run in the agent's sandbox, and the job fails if the sandbox is unavailable. The job runs in a container on a single-use runner. Network egress is limited to the model endpoint by the customer's network, which the installation guide requires and the step verifies where it can. |
+| Limits | Maximum turns, a cost limit and the job timeout, all from the step definition. |
+| Output | A patch against the head commit, a result that must match the schema, and the transcript. Nothing else leaves the job. |
+
+Patch policy applied by ECF before committing (GOV-09, DEP-21):
+
+- The patch applies cleanly to the recorded head commit, and the branch head is still that commit.
+- No path under the governing locations is touched: pipeline definitions, check configuration, agent roles, templates, the manifest. A change to these needs its own pull request by a person.
+- Every path lies in a folder the manifest maps, and inside the scope the step was given.
+- Size and file-count limits hold; no binary content unless the step allows it.
+- A rejected patch fails the step with the reason; it is never applied in part.
+
+The inner loop of generation (COD-02) happens inside the agent job: the agent runs the allowed
+offline checks on its scratch copy as often as its limits permit. The outer loop is ECF's: system
+checks or a reviewer reject, the stage returns to generation, and the next agent job receives the
+findings. For the reference agent, the earlier session can be resumed, which is an optimisation and
+not relied on.
+
+### 7.5 Deployment and system checks
+
+A separate job, started only for a revision ECF committed itself:
+
+1. `checkout` the revision; read the manifest from the protected ref.
+2. Compute the changed objects from the difference between the revision and the base of its branch (DEP-21): abapGit file names map files to objects.
+3. Pre-check: every changed object is of a type the adapter can write; the work item is still open in Cloud ALM (DEP-08); no other open run has deployed a different version of the same object to this system (RUN-13). Otherwise stop without writing.
+4. Translate each object from its abapGit files into ARC-1 write calls; create, change and delete in dependency order, with a where-used check before every deletion (DEP-04); activate together.
+5. Run syntax check, ATC and ABAP Unit on the changed objects through ARC-1's check commands, which return documented exit codes and standard report formats.
+6. Report per object and per check. An exit code that means "incomplete" is never read as passed (COD-08).
+
+Which system this job may target follows D34: a sandbox by default; the development system only for
+an approved revision, unless the template allows otherwise.
+
+### 7.6 Human decisions
+
+| Channel | How ECF learns of it | How the person is identified |
+| --- | --- | --- |
+| Pull request | Review and merge webhooks, confirmed by reading the pull request | Git account mapped to an ECF user (section 8.2); a review by an unmapped account or by an App does not count |
+| Cloud ALM | Reading the approval state or status | Not possible today; recorded as "decided in Cloud ALM". Allowed only for gates that do not lead to a merge, a Cloud ALM approval write or a deployment (GOV-11) |
+| ECF UI | An OData action | The signed-in user |
+
+An approval is stored with the exact commit. A later commit on the branch voids it (GOV-12); the
+git provider is configured to dismiss stale approvals as well, so that both sides agree.
+
+## 8. Cross-cutting concepts
+
+### 8.1 Security architecture
+
+Threats and the control that answers each:
+
+| Threat | Control |
+| --- | --- |
+| Text in a work item, file or comment instructs the agent | Such text is passed as marked data, never as instruction. More important: the agent has nothing to misuse. It has no push credential, no SAP access and no authority towards ECF; its output passes schema validation, patch policy, checks and a human gate. |
+| A branch rewrites its own pipeline, checks or agent role | Pipelines are dispatched on the default branch and call a central workflow pinned by commit. Runner groups accept only that workflow. Governing files are read from the protected ref. The ECF App has no permission to change workflow files. The patch policy rejects such paths. |
+| Forged or replayed webhook | Signature check with a constant-time comparison; delivery id stored and refused on repeat; processing after acknowledgement; missed deliveries fetched from the provider. A webhook is a hint: ECF reads the object again before acting. |
+| Forged or replayed runner callback | The job identity token is verified: issuer, audience, expiry, repository id, the pinned workflow reference, run id and attempt, commit, and a token id not seen before, all matched against the dispatch ECF recorded. |
+| A person's or the agent's approval is abused | Agents and Apps cannot approve. Approvals are bound to a commit. Separation of duties is evaluated by the policy module at the moment of decision. ECF never merges. |
+| Stolen long-lived credential | The GitHub App issues tokens for one hour, narrowed per task to one repository and the needed permissions. The App key and model keys sit in the secret store, behind a port. SAP credentials exist only in the CI system's environment secrets. |
+| A poisoned result reaches Cloud ALM | Every text written to Cloud ALM passes the sanitiser shared with calmcp; no secrets, raw logs or full sources are written (VIS-17). |
+| Data leaves to a model endpoint the customer did not approve | An allow-list of agent products, models and endpoints per installation and project; the endpoint is recorded with every invocation (AI-10, NFR-06). |
+| A compromised dependency or image | Lock files, dependency review, pinned actions and image digests, a software bill of materials and provenance for every release. |
+
+Endpoint classes of the backend:
+
+| Class | Path family | Protection |
+| --- | --- | --- |
+| UI services | OData, through the application router | User sign-in, CSRF token, role and project checks |
+| Webhooks | One route per provider | Signature, body size limit, rate limit, raw body kept for verification |
+| Runner callbacks | One versioned route family | Job identity token, rate limit |
+| Health | Liveness | Anonymous, no detail |
+| Operations | Readiness detail, metrics | Authenticated |
+
+### 8.2 Identity and authorisation
+
+- **People** sign in through XSUAA at the application router (D29, D33). The backend uses CAP's standard authentication, so that changing the mechanism is configuration. CAP's own documentation now advises new projects to start with IAS; ECF keeps XSUAA as decided and isolates the choice.
+- **Roles** are CDS roles, delivered as role templates and role collections: viewer, contributor, approver, process owner, administrator, auditor (NFR-01).
+- **Project access** is an ECF table. Entities carry a restriction that lets a user read only rows of projects the table grants. Because such restrictions do not cover every case in CAP, each action that changes state checks access again in its handler.
+- **Git accounts** are mapped to users through the organisation's single sign-on identity where the provider exposes it, otherwise by a mapping an administrator confirms.
+- **CI jobs** authenticate with their job identity token and receive nothing more than the right to report for their own run and step.
+
+### 8.3 Secrets
+
+| Secret | Where it lives | Rotation |
+| --- | --- | --- |
+| Cloud ALM client | BTP Destination service, used through the shared client | In the destination |
+| GitHub App private key, webhook secret | Secret store behind the secret port: SAP Credential Store on BTP, environment or a vault elsewhere | Two keys overlapping |
+| Model key for text steps | Secret store | By replacement |
+| Model key for agent jobs, SAP credentials | Environment secrets of the CI system, never in ECF | By the customer |
+
+### 8.4 Audit and evidence
+
+Three layers, each with one purpose:
+
+1. **Audit record** in ECF's database: every trigger, transition, decision, write to an external system and configuration change, chained by hash. This is the record auditors read (GOV-05).
+2. **Evidence** per run: the artifacts, findings and decisions, each pointing to its origin by commit, document or tool record (COD-09, COD-13).
+3. **Platform audit log** as an additional sink for security events such as sign-in failures and configuration changes. Its retention and message size make it unsuitable as the record of approvals.
+
+Agent transcripts are large and contain code. They stay as job artifacts in the git provider under
+its retention, with digest and pointer in the audit record; a later release may copy them to an
+object store.
+
+### 8.5 Observability and operations
+
+| Concern | Design |
+| --- | --- |
+| Logs | Structured JSON with correlation id, run and step id. No secrets, no work item text. |
+| Traces and metrics | OpenTelemetry through CAP's telemetry plugin, exported over OTLP: to SAP Cloud Logging on BTP, to any collector elsewhere. |
+| Product metrics | Reading lag, queue depth, parked messages, step durations, gate waiting time, rework rate, cost per run. |
+| Alerts | Reading lag above twice the interval, parked messages, broken audit chain, credential close to expiry, budget exhausted. |
+| Health | Liveness without detail; readiness checks database and queue. |
+| Deployment | Multi-target application archive; blue-green deployment for the backend; schema changes by expand and contract. |
+| Backup and restore | Database backups by the platform. After a restore ECF starts in a reconciliation mode: it compares its state with Cloud ALM and git and lists differences before any run continues (NFR-20). |
+| Upgrade | Runs keep their template revision and step image version (NFR-19). The step runner image and the workflows are versioned together and referenced by digest and commit. |
+| Kill switch | One setting that stops dispatching agent steps and deployments; running jobs are cancelled through the git provider (AI-11). |
+
+### 8.6 Configuration and extensibility
+
+- Configuration is layered: built-in defaults, organisation defaults, template, project, run (TPL-16). ECF shows the origin of every effective value.
+- Adapters register against a port with a declared capability set (GIT-03, AI-15). Template validation rejects a step whose adapter lacks a needed capability.
+- New technologies add checks and a mapping of files to deployable objects; they do not change the core (TEC-07).
+
+### 8.7 Quality assurance of ECF itself
+
+| Level | What |
+| --- | --- |
+| Unit | Core domain without CAP or network: template validation, state machine, policy, patch rules |
+| Contract | Each adapter against recorded and mocked interfaces; the Cloud ALM client also against the test tenant |
+| Integration | CAP services with mock users and an in-memory or containerised database |
+| End to end | A scripted run against a test repository, the test tenant and A4H |
+| Security | Tests that try to change governing files, replay callbacks, approve as the wrong person, and apply patches outside scope; each must fail |
+| Agent quality | A reference set of requirements, designs and diffs with known defects, run per agent adapter (AI-03) |
+| Architecture | A build check that the core imports no adapter or vendor package |
+
+## 9. Architecture decisions
+
+| ID | Decision | Why | Alternatives set aside |
+| --- | --- | --- | --- |
+| AD-01 | CAP Node.js 10 with TypeScript, compiled before deployment, Node 24 | Same language as calmcp and ARC-1; CAP's Node runtime has the event queue and scheduling ECF needs | CAP Java: no decisive advantage for this workload |
+| AD-02 | PostgreSQL on every platform | The documented production path on BTP and the same engine in a container; multitenancy, which PostgreSQL lacks in CAP, is not needed | SAP HANA Cloud: not available off BTP |
+| AD-03 | Modular monolith with ports and adapters | One installation per customer; clear boundaries without distributed operation | Microservices: operational cost without benefit at this size |
+| AD-04 | Durable execution with CAP's persistent event queue and scheduled tasks; run state in own tables | No additional infrastructure; survives restarts; works off BTP | Redis-backed queue, BTP Job Scheduling (BTP only), a workflow engine such as Temporal or SAP Build Process Automation |
+| AD-05 | Own interpreter for declarative templates with a published schema | Fixed step types and bounded loops are a small language; a general process engine would import concepts ECF forbids, such as scripting | BPMN engine |
+| AD-06 | GitHub App without permission to change workflow files; tokens narrowed per task | Short-lived, scoped, not tied to a person; required for check runs | Personal access tokens |
+| AD-07 | The agent returns a patch; ECF commits it as the App after policy checks | The agent needs no write credential at all; one place enforces what may change | The agent pushes to the branch with a scoped token |
+| AD-08 | Pipelines are dispatched on the default branch and call a central workflow pinned by commit; runner groups accept only it | A branch cannot change its own pipeline | Pull-request-triggered pipelines from the branch |
+| AD-09 | CI jobs authenticate to ECF with their job identity token | No stored shared secret; claims bind the callback to the dispatched run | A secret per repository |
+| AD-10 | Separate agent job and system job with disjoint secrets | An agent never holds SAP access; a deployment never runs with an agent | One job for both |
+| AD-11 | Reference agent: Claude Code CLI, pinned, in its bare mode with external role files, schema-validated output, sandbox required. Text steps: the Messages interface with structured output. | Documented controls for CI; portable to other CI systems because it is a command, not a provider-specific action | The provider's GitHub Action (GitHub only) |
+| AD-12 | Cloud ALM through a client package extracted from calmcp, with a token bucket added | One place for interface knowledge (NFR-15) | A second client |
+| AD-13 | ABAP deployment by ARC-1's command line at a pinned version, driven by an ECF translator from abapGit files | ARC-1 is used unchanged (D17); its commands have documented exit codes and report formats | ARC-1's library interface, which is marked experimental |
+| AD-14 | Fiori elements for OData V4 with custom pages; standalone application router | Matches Cloud ALM's look with little own UI code; no dependency on a launchpad subscription | Freestyle UI5 throughout; managed application router |
+| AD-15 | Own append-only, chained audit table; platform audit log as a second sink | The product's record must outlive platform retention and be exportable | Platform audit log as the record |
+| AD-16 | Secrets, identity and artifact storage behind ports | BTP services on BTP, ordinary equivalents elsewhere | Direct use of BTP services in the core |
+| AD-17 | Schema changes by expand and contract; blue-green deployment | Two versions can run against one database | Downtime deployments |
+
+## 10. Design of the first milestone
+
+### 10.1 What M1 delivers
+
+One standard template, end to end, for ABAP on A4H with GitHub cloud:
+
+```mermaid
+flowchart LR
+  A[Requirement set to Ready for Approval in Cloud ALM] --> B[AI requirement review, in the backend]
+  B --> C[Activity entry on the requirement]
+  C --> D{Person approves in Cloud ALM}
+  D -->|Approved| E[AI drafts the design, runner]
+  E --> F[Design pull request]
+  F --> G{Architect approves and merges}
+  G --> H[ECF creates the feature and links it]
+  H --> I[AI generates code with offline checks, runner]
+  I --> J[Code pull request]
+  J --> K[Independent AI review, runner]
+  K --> L[Deployment to A4H and system checks, runner]
+  L --> M{Developer approves and merges}
+  M --> N[Activity entries and links, run ends]
+  K -->|findings| I
+  L -->|failures| I
+  D -->|Rejected| X[Run stops]
+  B -->|approach: standard or configuration| Y[Hand-over: no development needed, run ends]
+```
+
+| Stage | Trigger | Step | Where | Gate | Written to Cloud ALM |
+| --- | --- | --- | --- | --- | --- |
+| Requirement review | Approval state "Ready for Approval" | Agent, review | Backend | Person sets Approved in Cloud ALM (D35) | Comment on the requirement, link to the run, tag |
+| Design | Approval state Approved | Agent, generate; returns the design file as a patch | Runner, agent job | Architect approves and merges the design pull request | Comment on the requirement |
+| Feature | Design merged | Cloud ALM update | Backend | none | Feature created, linked to the requirement, with link and run id |
+| Implementation | Feature created | Agent, generate, with the offline checks as its inner loop | Runner, agent job | Offline checks pass | nothing yet |
+| Review | Patch committed | Agent, review, fresh context | Runner, agent job | No blocking finding | nothing yet |
+| System check | Review passed | Deploy, then syntax, activation, ATC, ABAP Unit | Runner, system job | All checks ran and passed | nothing yet |
+| Approval | System check passed | Human approval in the pull request | GitHub | Developer approves the exact commit and merges | Comment on the requirement; feature keeps its links (D26) |
+
+The review also determines the solution approach (REQ-07, D38). When SAP standard or configuration
+covers the requirement, the run does not enter the design stage: it records the approach and its
+reasons on the requirement and ends with a hand-over. The configuration path itself (proposal, gate,
+verification by reading the system, requirements section 7.15) follows after M1; it reuses the run
+engine, the text step and the system job, and adds no new building block.
+
+In M1, A4H is sandbox and development system at once, which the template states through the setting
+of D34. Runs end with the delivery phase.
+
+### 10.2 M1 scope by building block
+
+| Building block | In M1 | After M1 |
+| --- | --- | --- |
+| Run engine | Triggers on Cloud ALM transitions and git events, stages, gates, bounded rework, deadlines, cancel and retry | Outdated runs, tracking phase, pause on refused credentials |
+| Templates | Schema, validator, one standard template, activation per project by configuration | Layered configuration, activation conditions, further templates |
+| Cloud ALM | Reading at intervals with state store, requirement and feature, write-back of comment, link, tag, feature creation; shared client package | Full comparison of all watched objects, other task types, documents |
+| GitHub | App, webhooks, branch and pull request, patch commit, dispatch, artifacts, check run, protection check, account mapping by administrator | Enterprise Server, single sign-on identity lookup |
+| Agents | Claude Code in the runner; Messages interface in the backend; invocation record; limits; kill switch | Second adapter, conformance set |
+| ABAP | abapGit reader for the M1 object types; ARC-1 deploy, activate, ATC, ABAP Unit; one transport request per work item; abaplint and transpiled unit tests | Further object types, sandbox restore, drift report |
+| UI | Work list, run view, diff view with findings | Review views, administration, template and audit views |
+| Security | Everything in section 8.1 | n/a |
+| Operations | Logs, health, parked-message view, audit record with chain | Metrics export, alerts, reconciliation mode |
+
+M1 object types for ABAP: classes, interfaces, CDS views, access controls, metadata extensions,
+behaviour definitions, service definitions and bindings, tables, data elements, domains and message
+classes. Enhancement implementations, which carry BAdI implementations, follow directly after M1:
+ARC-1 can write them, and the translation from abapGit's file is the part to build.
+
+### 10.3 The abapGit translator
+
+D36 fixes complete abapGit format; ARC-1 neither reads nor writes abapGit's metadata files. ECF
+therefore owns the translation in the system job:
+
+| Kind of object | In abapGit | What ARC-1 takes | Translation |
+| --- | --- | --- | --- |
+| Source-based: classes, interfaces, CDS, behaviour and service definitions | Source file plus a small metadata file | Source, description, package | Read description and attributes from the metadata file; pass the source unchanged |
+| Tables | Metadata file only | Source in the table definition language | Generate the definition from the metadata; the lossy direction to watch |
+| Data elements, domains, message classes | Metadata file only | Structured parameters | Map fields |
+| Service bindings, enhancement implementations | Metadata file | Structured parameters or JSON | Map fields; after M1 for enhancements |
+
+**Result of spike SP-2 (2026-11-28, A4H).** A prototype of the translator read abapGit-format files
+of a small package and wrote them through ARC-1:
+
+| Question | Result |
+| --- | --- |
+| Can abapGit's metadata be turned into what ARC-1 takes? | Yes for a domain with fixed values, two data elements (one typed by the domain), a transparent table and a structure. No attribute in the files was left without a counterpart. A generic XML reader was enough; no abapGit-specific parser was needed. |
+| Is anything lost for tables? | Not in this sample. After deployment the system's dictionary matched the files field by field: order, key, data element or built-in type with length, not-null, table class, delivery class, maintenance flag, enhancement category, data class and size category. |
+| How large is the translator? | About 150 lines for these four kinds of object. The table definition is generated from the metadata; the system reformats it but the content is the same. |
+| Transportable package and transport request? | Works. The request must carry the target that belongs to the package's transport layer; a request without target is refused for such a package. The objects were recorded in the request. |
+
+What the spike found beyond the question:
+
+- **The system rejects metadata that looks valid offline.** Two labels in a sample data element were longer than their declared length. Activation failed with a clear message, and the tables using that data element then failed with an unspecific one. The adapter has to report the first cause of a chain, and an offline check of label lengths is worth adding.
+- **Technical settings of a table are a separate write and a separate activation.**
+- **A deletion in a transportable package leaves a directory entry marked as deleted until its transport request is released.** When the request is deleted instead, the entry stays and the package cannot be removed. Deletions therefore belong in the work item's transport request and travel with it, and a sandbox that is restored by deleting should use local packages.
+- **Object types outside the translator were reported before anything was written** (a search help, a table type, a view), as DEP-04 requires. Of these, ARC-1 can write table types; classic views and search helps are not in its list of writable types.
+
+Still open: foreign keys, search help assignments, currency and quantity reference fields, includes
+and appends, indexes and texts in further languages, none of which the sample contained; and the
+comparison with files written by abapGit itself. The samples were abapGit-format files from the
+workspace, and at least one was written by hand. abapGit on A4H is installed as its standalone
+program, which offers no interface to call from outside.
+
+The reverse direction, from system to abapGit files, is needed when a project is first brought into
+git. In M1 this is done once with abapGit itself, outside ECF. Whether an existing open-source
+parser of abapGit files can carry the reading side is the first question of spike SP-2.
+
+### 10.4 Build order
+
+Each package ends with something that runs and is tested.
+
+| # | Work package | Contains | Depends on |
+| --- | --- | --- | --- |
+| 0 | Spikes | Section 12 | none |
+| 1 | Foundation | Repository, build, quality gates, CAP skeleton on PostgreSQL, deployment to BTP, sign-in, roles, audit table with chain, structured logs | none |
+| 2 | Cloud ALM client | Extraction from calmcp into a package, token bucket, contract tests against the tenant | none |
+| 3 | Reading and state | Scheduled reading, state store, transition detection, own-write recognition | 1, 2 |
+| 4 | Templates and run engine | Schema, validator, engine with durable execution, deadlines, parked messages | 1 |
+| 5 | Text step and visibility | Agent port, Messages adapter, requirement review, activity entry, link, tag | 3, 4 |
+| 6 | GitHub adapter | App, webhooks, tokens, branch, pull request, dispatch, artifacts, check run, protection check | 1 |
+| 7 | Step runner and workflows | Step CLI, image, central workflow, job identity verification, agent step with patch output, patch policy and commit | 4, 6 |
+| 8 | ABAP offline | abaplint, transpiled unit tests, common finding format | 7 |
+| 9 | ABAP system | abapGit translator, deploy through ARC-1, activation, ATC, ABAP Unit, transport request | 7 |
+| 10 | UI | Work list, run view, diff view with findings | 4, 6 |
+| 11 | Hardening and end to end | Security tests, end-to-end run, installation guide | all |
+
+Packages 2, 4 and 6 can start in parallel after the foundation. The first demonstrable result is
+package 5: a requirement reviewed in Cloud ALM without any code.
+
+### 10.5 Done means
+
+- The end-to-end run of 10.1 passes on the test tenant, a test repository and A4H, started only by changes in Cloud ALM and decisions in Cloud ALM and GitHub.
+- Every security test of section 8.7 fails the attack.
+- Killing a backend instance at any point of the run changes nothing in the outcome.
+- The audit record of the run verifies, and the run view shows every artifact, finding and decision with its origin.
+- A second person can install ECF from the guide.
+
+## 11. Points confirmed by the product owner
+
+All eight were confirmed on 2026-11-28 as proposed.
+
+| # | Point | Confirmed as |
+| --- | --- | --- |
+| 1 | **Run tokens.** D29 says CI runners use run tokens issued by ECF. The design has the job prove itself with the identity token of its CI system, and ECF then grants the right to report for that run. No secret is stored in the repository. | Confirm this as the way run tokens are obtained. For CI systems without such tokens, a stored secret per repository remains the fallback. |
+| 2 | **The agent does not push.** It returns a patch and ECF commits it. COD-01 said generation happens "on a branch"; the branch still exists, but only ECF writes to it. | Confirm. It is the strongest single control in the design. |
+| 3 | **A central workflows repository** in the customer's GitHub organisation, and runner groups restricted to it. This is set-up work for every customer. | Confirm; the installation guide automates what it can. |
+| 4 | **PostgreSQL** instead of SAP HANA Cloud. Prices and plans on BTP were not verified. | Confirm PostgreSQL; check the BTP plan before the foundation package. |
+| 5 | **XSUAA stays** although CAP's documentation now advises new projects to start with IAS. | Keep D29; the choice is isolated and can change later. |
+| 6 | **BAdI implementations directly after M1**, not inside it. | Confirm, or move them in at the cost of a larger translator. |
+| 7 | **The design draft runs in the runner**, because it needs the repository and the system context; D9 placed text-only steps in the backend. | Confirm that a design draft counts as a step that reads a repository. |
+| 8 | **First import of an existing project into git** is done once with abapGit outside ECF. | Confirm for M1. |
+
+## 12. Spikes before and during M1
+
+| ID | Question | Blocks |
+| --- | --- | --- |
+| SP-1 | CAP event queue and scheduled tasks on PostgreSQL with two instances: no overlap of the reader, behaviour when an instance dies mid-step, behaviour during blue-green deployment, model calls of several minutes inside a handler. | Packages 3, 4 |
+| SP-2 | abapGit translator. **Run on 2026-11-28, result in section 10.3:** feasible for domains, data elements, tables and structures, with a transportable package and a transport request. Remaining: table features the sample lacked (foreign keys, reference fields, includes, indexes, further languages) and the comparison with files written by abapGit itself. | Package 9, no longer blocking its start |
+| SP-3 | GitHub trust chain: dispatch on the default branch calling a pinned central workflow; runner group restricted to it; claims of the job identity token in that set-up; whether a push that touches workflow files is refused for every token involved; whether an App's review counts towards required approvals. | Package 7 |
+| SP-4 | Agent in the runner: the sandbox inside a container on a single-use runner; role files from outside the working copy; patch as output; behaviour at the turn and cost limits; names of the error states in the result. | Package 7 |
+| SP-5 | Diff view: the editor inside a Fiori elements custom page behind the application router's content security policy, with its workers served from the same origin; CDS highlighting. | Package 10 |
+| SP-6 | Raw request body for webhook signatures inside CAP, body size limits, and rate limiting at application level. | Package 6 |
+| SP-7 | Transport state through ARC-1 (requirements S9) and how a custom field shows in the Cloud ALM UI (requirements S10). | After M1 |
+
+## 13. Risks of the design
+
+| Risk | Effect | Answer |
+| --- | --- | --- |
+| The abapGit translator meets table features the spike did not cover: foreign keys, reference fields, includes, indexes. | Tables with these features cannot be deployed until the translator handles them. | The spike showed the basic translation to be small and without loss. The pre-check stops before writing and names the feature; the features are added by need. |
+| Deletions in transportable packages leave directory entries until their transport is released (SP-2). | A sandbox cannot be restored cleanly by deleting; an abandoned run leaves traces. | Sandbox packages are local; deletions stay in the work item's transport request; ECF lists what an abandoned run left behind. |
+| The event queue behaves differently under two instances or blue-green than documented. | Double execution or stalls. | SP-1; all handlers idempotent by design; a fallback is one worker instance. |
+| The patch round trip makes the generation loop slow. | Longer runs, higher cost. | The inner loop stays inside the job; only its result travels. |
+| Customers cannot restrict runner groups or network egress as required. | The agent job's isolation is weaker than designed. | The step verifies what it can and reports the rest in the run; the installation guide states the residual risk. |
+| CAP's TypeScript typings lag behind releases. | Friction in the backend. | Core domain is plain TypeScript; CAP types are confined to `srv/`. |
+| Provider features used here are missing on GitHub Enterprise Server. | Enterprise Server follows later than planned. | Capabilities are declared per adapter; SP-3 notes what each feature needs. |
+
+## 14. Sources
+
+Fact-finding of 2026-11-28; details and links are in the session record of that day.
+
+- CAP: release schedule and versions, event queues and scheduling, PostgreSQL and schema evolution, authorisation and authentication, audit logging, telemetry, deployment to Cloud Foundry and health checks: https://cap.cloud.sap/docs/
+- SAP application router and Fiori elements custom sections: https://github.com/SAP-docs/sapui5 ; blue-green deployment and audit retention: https://github.com/SAP-docs/btp-cloud-platform ; Credential Store: https://github.com/SAP-docs/btp-credential-store
+- GitHub Apps, permissions and installation tokens: https://docs.github.com/en/rest/apps/apps ; job identity tokens: https://docs.github.com/en/actions/reference/security/oidc ; workflow triggers: https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows ; rulesets: https://docs.github.com/en/rest/repos/rules ; secure use of Actions and self-hosted runners: https://docs.github.com/en/actions/reference/security/secure-use ; webhooks: https://docs.github.com/en/webhooks/using-webhooks/best-practices-for-using-webhooks ; check runs: https://docs.github.com/en/rest/checks/runs ; agentic workflows: https://github.blog/changelog/2026-10-28-github-agentic-workflows-generally-available/
+- Claude Code in automation: https://code.claude.com/docs/en/headless.md , https://code.claude.com/docs/en/permissions.md , https://code.claude.com/docs/en/sandboxing.md , https://code.claude.com/docs/en/settings.md ; structured outputs: https://platform.claude.com/docs/en/build-with-claude/structured-outputs.md ; models: https://platform.claude.com/docs/en/models/overview.md
+- calmcp and ARC-1: read in `../calmcp` and `../arc-1`; ARC-1 command line and exit codes in `../arc-1/docs_page/cli-guide.md`; the statement that ARC-1 does not emit abapGit metadata files in `../arc-1/skills/setup-abap-mirror/SKILL.md`.

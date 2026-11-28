@@ -1,0 +1,755 @@
+# Enterprise Cloud Factory: Requirements
+
+| | |
+| --- | --- |
+| Status | Draft 1.0 for review, consolidated |
+| Date | 2026-11-28 |
+| History | Drafts 0.1 to 0.11 were written in dialogue with the product owner. This draft consolidates them: requirement ids are renumbered (see the appendix), every requirement is checked against the 38 decisions of section 3, and superseded text is removed. |
+| Scope of this document | What the product must do and under which constraints. No architecture decisions beyond those needed to state the requirements, and no code. |
+| Basis | Initial goals of the product owner, 38 decisions (section 3), a feasibility study (section 4, sources in section 12), and earlier research notes (`research-software-factory.md`). |
+
+## 1. Purpose and goals
+
+Enterprise Cloud Factory (ECF) is an open-source software factory for SAP and non-SAP
+development. It takes work items from SAP Cloud ALM, runs them through a configurable process of
+AI steps, automated checks and human approvals, keeps all code in git, and reports the result back
+to Cloud ALM.
+
+Goals:
+
+1. **Review requirements automatically** for clarity, completeness and feasibility before work starts.
+2. **Review, and optionally draft, the proposed solution** (technical design) before code is written.
+3. **Evaluate code before it reaches the target SAP system**, and optionally generate it.
+4. **Keep Cloud ALM the system of record** for work items and git the system of record for code.
+5. **Let each project define its own process** through process templates: which stages exist, what
+   triggers them, who or what performs them, where their results are stored.
+6. **Show people what changed**: source and diff, ordered by relevance, next to the AI findings.
+7. **Stay independent** of a single git provider, CI system, AI agent or SAP technology.
+8. **Feel like part of Cloud ALM.** ECF looks and reads like Cloud ALM, and what the agents did is
+   visible in Cloud ALM itself as far as its interfaces allow, so that people who never open ECF
+   still see the AI-based lifecycle of their work items.
+
+Non-goals:
+
+- Replacing Cloud ALM, the git provider's pull request UI, or the customer's transport management.
+- Replacing Cloud ALM's deployment of ABAP transports to quality, pre-production and production
+  (section 3, D11). ECF tracks it and does not perform it.
+- Fully autonomous delivery without human approval. A template may reduce gates, but an agent
+  never approves, merges or releases (GOV-03).
+- A hosted multi-tenant service. ECF is installed per customer (D14).
+- A clone of Project Piper or a general CI/CD library. ECF is an AI software factory (D18).
+
+## 2. Terms
+
+| Term | Meaning |
+| --- | --- |
+| Work item | A Cloud ALM object that a run belongs to: a task of any type (requirement, user story, defect, project task, ...) or a feature. |
+| Process template | A versioned, declarative description of a process: stages, triggers, steps, actors, gates, artifact stores, Cloud ALM write-backs. |
+| Run | One execution of a process template for exactly one driving work item, pinned to one template version. A run may create or link further work items, among them one feature. |
+| Stage | A phase of a run, such as requirement review or code evaluation. Contains one or more steps. |
+| Step | One unit of work in a stage: agent step, check step, human approval, Cloud ALM update, pipeline trigger, notification. |
+| Gate | The condition at the end of a stage that must hold before the run continues: check results, one or more human approvals, or both. |
+| Pipeline | A CI pipeline of the git provider. ECF's own flow is a run of a process template and is not called a pipeline. |
+| Contributor | A person who may start, cancel and retry runs and request rework (NFR-01). |
+| Requester | The person who started a stage or asked for a rework. |
+| Accountable person | The person who answers for a change an agent wrote: the requester of the generating stage, unless the template names someone else. |
+| Artifact | A result of a step: review report, technical design, diff, check result, evidence. |
+| Artifact store | Where an artifact is kept: git, Cloud ALM document, feature description, task comment, library entry, or the ECF database. A feature description is a store only for features ECF created. |
+| Agent adapter | The component that runs one AI agent product for an agent step and returns a result in the ECF result format. |
+| Git provider adapter | The component that talks to one git/CI product (GitHub, Forgejo, GitLab, ...). |
+| Technology adapter | The component that knows one development technology: file format, checks, tests, relevance rules for diffs. |
+| Deployment adapter | The component that brings code from git into an SAP system or runtime: ARC-1, abapGit pull, Cloud Foundry deployment. |
+| Manifest | A file in an ABAP repository that maps each folder to its package. |
+| Sandbox | An SAP system, client or package used only to validate a change before it enters the development system. |
+| Environment | A named deployment target of a project in its delivery order, for example development, quality, pre-production, production. |
+| Activity entry | What ECF writes to a work item in Cloud ALM after a stage: what was done, by whom, with which result. |
+| Status entry | One entry per work item that ECF keeps up to date with the current stage and the pending decision. |
+| Deployment owner | Who moves a technology's changes beyond development: Cloud ALM (transports) or ECF (pipelines of the git provider). Set per technology in the template. |
+
+## 3. Decisions taken
+
+These were decided by the product owner on 2026-11-28 and are binding for this document. Where a
+later decision changed an earlier one, the row states what holds now.
+
+| ID | Topic | Decision |
+| --- | --- | --- |
+| D1 | Product model | Open-source project, installed and operated by the customer. |
+| D2 | AI involvement | Configurable per template and stage: AI generates, AI reviews, or no AI; with or without a human gate. |
+| D3 | ABAP landscapes | On-premise S/4HANA, S/4HANA Cloud Private Edition, SAP BTP ABAP Environment. S/4HANA Cloud Public Edition later, if it proves feasible. |
+| D4 | This document | Markdown in the repository. |
+| D5 | Driving objects | The template decides. Requirements and features are mandatory; user stories, defects and other task types must be possible. Documents and library objects are used for documentation and technical design. |
+| D6 | Place of approval | The template decides per gate: ECF UI, Cloud ALM status change, or pull request review. |
+| D7 | ABAP write path | Pluggable. Agents write files to git only; a deployment adapter brings them into the system. Two adapters: ARC-1 through the ADT interfaces, and abapGit pull as the channel SAP names as endorsed. ECF starts with ARC-1 (D28, D31). |
+| D8 | Meaning of "before the system" | The template decides which checks run at which gate and against which target (offline, sandbox, development system). |
+| D9 | Agent runtime | Split by step type: text-only steps run in the ECF backend; steps that touch code or an SAP system run in the customer's CI runner. Running every step in CI runners is a later template option. |
+| D10 | AI provider | Agent-agnostic: an agent step is defined by task, inputs and result format; the customer chooses the agent product. |
+| D11 | End of a run | ECF follows a feature until it is deployed to production. Up to the development system ECF acts itself: the change is reviewed, checked and present there, the feature is set to a testing status and linked to its evidence. Beyond that the deployment owner differs by technology. **ABAP:** Cloud ALM deploys the transports to quality, where used pre-production, and production; ECF does not deploy but knows and shows the status. **Non-SAP code:** ECF reads the feature status and triggers the pipeline that deploys to the matching environment. The decision to move a feature forward is always taken by people in Cloud ALM. |
+| D12 | Technologies in release 1 | ABAP, CAP and UI5/Fiori, generic non-SAP code. SAP Integration Suite is specified here and delivered later. |
+| D13 | Licence | Apache-2.0. |
+| D14 | Tenancy | One ECF installation serves one customer and one Cloud ALM tenant, with many projects. |
+| D15 | First milestone | No milestone without code. Git integration and work on real code are essential from the first milestone on (section 9). |
+| D16 | Work that starts in git | Not in release 1. It shall be possible later, for example to link a pull request to a defect or a patch; the design must not prevent it. |
+| D17 | Reuse of own and foreign projects | The Cloud ALM client logic of calmcp is shared with ECF as a library; calmcp may be changed to make that easier, since both are projects of the same owner. ARC-1 is a third-party project and is used unchanged, as the deployment adapter ECF starts with (D28) and for reading transport state (D27). ECF gets its own MCP server so that developers can pull information from it directly; a later release is acceptable. |
+| D18 | Project Piper | Concepts only, and only those that serve an AI software factory. No code is taken over. |
+| D19 | Agent products | Claude is the reference. GitHub Copilot is the candidate for the second adapter. Support for SAP agents that customers build in Joule Studio: see D23. |
+| D20 | Storage of process templates | In git. |
+| D21 | Repository layout | Configurable per project: one repository for the project, or several. |
+| D22 | Deployment triggers | Which feature status deploys non-SAP code to which environment, including pre-production by tag, is configured in the template. For CAP and UI5/Fiori the template decides who deploys. |
+| D23 | Joule Studio agents | On the roadmap, not in release 1. Details are decided later (F23, AI-18 to AI-20). |
+| D24 | Language | Release 1 starts with English: the UI and the texts ECF writes. Further languages later. |
+| D25 | Default visibility in Cloud ALM | The standard templates start with links, activity entries, the status entry, tags and reports as documents. Work items per agent stage are not part of the default. |
+| D26 | Activity on features | As long as Cloud ALM offers no comments on features through its interface, ECF writes no activity for a feature into Cloud ALM. The activity is kept in ECF; the feature carries the link to it. No substitute is built. |
+| D27 | Transport state | ECF reads the state of ABAP transports from the SAP systems through ARC-1, since the Cloud ALM Features API gives transport ids only. |
+| D28 | One repository per project | ECF starts with one repository for the whole project, so that a feature touching several packages is one branch and one pull request. The package of each ABAP object comes from a manifest in the repository, and the objects are written through ARC-1. The abapGit path needs one root package per repository, hence several repositories or a common super-package; that constraint is accepted for it. |
+| D29 | Sign-in | The same model as calmcp and ARC-1: the backend accepts tokens and checks them with exchangeable verifiers. On BTP, XSUAA with role collections. Outside BTP, tokens of any OpenID Connect provider, checked against the provider's published keys, tested with IAS first. CI runners use run tokens issued by ECF; other machine callers use API keys. Local development runs without sign-in on the local address only. |
+| D30 | First set-up and project access | Outside BTP, ECF has a local administrator account for the first set-up, to be disabled afterwards. Which Cloud ALM projects a person may see in ECF is derived from the Cloud ALM project team, matched by email, and can be overridden by hand. |
+| D31 | SAP API Policy and ARC-1 | Set aside for now. ARC-1 is widely used; ECF builds on it without waiting for a statement from SAP. The risk stays listed (R1). |
+| D32 | Change detection in Cloud ALM | ECF reads the Cloud ALM interfaces at intervals. Webhooks are not needed for release 1 and may be added later to shorten the delay. |
+| D33 | Platform of the first milestone | SAP BTP Cloud Foundry with XSUAA sign-in, GitHub cloud, and the on-premise ABAP system A4H. |
+| D34 | Unapproved code and the development system | By default, code that no person has approved is not written into the development system; it may go to a sandbox. A template can allow it explicitly for those who want it. |
+| D35 | Requirement approval in the first milestone | The person approves the requirement in Cloud ALM as today, informed by the AI review in the comment. ECF reads the approval state and does not write it in the first milestone. |
+| D36 | File format of ABAP repositories | Complete abapGit format, including its metadata files. |
+| D37 | Diff view in the first milestone | The first milestone includes a basic diff view of ECF's own: side by side, with ABAP highlighting and the findings marked at their line. Ordering by relevance, summaries and the comparison of iterations follow in release 1. Approval of code stays in the pull request. |
+| D38 | Requirements without code | A requirement may need no development: in the best case SAP standard covers it and it is met by configuration (customizing). The agents shall find this out before anything is designed or written, and the factory shall support the configuration path. |
+
+## 4. Feasibility summary
+
+Researched on 2026-11-28. "Verified" means read in a primary source or in the local Cloud ALM
+OpenAPI specifications; "reported" means secondary sources only; "open" means it needs a spike
+(section 11).
+
+| # | Topic | Verdict | Finding and consequence |
+| --- | --- | --- | --- |
+| F1 | Cloud ALM read/write of work items | Feasible (verified) | Tasks API: full create/read/update for all task types, comments, tags, relations, 20 custom fields. Features API (beta): create, read, update including status on a fixed transition list. |
+| F2 | Cloud ALM change events | Available (verified); not used in release 1 | External API Management sends webhooks: `TASK.CREATED/UPDATED/DELETED`, `FEATURE.CREATED/UPDATED/DELETED`, `WORKFLOW.STARTED/CANCELED/PING`. The payload holds the full object but no previous values, and retry behaviour is undocumented, so a receiver needs its own state and a second way to find changes. Release 1 reads Cloud ALM at intervals instead (D32). |
+| F3 | Events for documents, test cases, library objects | Not available (verified) | These can be artifact stores, and can be watched only by reading their modification time at intervals. |
+| F4 | Custom statuses in Cloud ALM | Not available (no evidence found) | Templates must map stages onto the fixed statuses, refined by tags or custom fields. ECF keeps its own stage state. |
+| F5 | Requirement approval | Feasible (verified on the tenant, section 11.1) | A requirement in "Ready for Approval" can be set to Approved or Rejected through the Tasks API; the decision is then final in Cloud ALM. This fits a requirement review gate directly. Cloud ALM also offers a workflow hook for it (`WORKFLOW.STARTED`), which needs webhooks and is not used in release 1. |
+| F6 | Cloud ALM documents as design store | Partial (verified) | Documents can be created and deleted, not edited: title and body cannot be changed through the API, and images are removed when a body is read. Each design revision is therefore a new document. |
+| F7 | Transports and deployment in Cloud ALM | Not available via API (verified) | Transports can be read, not assigned or deployed; "Ready for Production" cannot be set through the API, but every feature status can be read. "Ready for Production" to "Deployed" can be set. This supports D11: ECF tracks ABAP deployment, and for other technologies reacts to the status people set. The live service metadata (2026-11-28) describes a transport of a feature by its id only, without system or import state: the Features API does not tell which environment a transport has reached. ECF reads the state of transports from the SAP systems instead (D27). |
+| F8 | Identity in Cloud ALM | Technical user only (verified) | No named-user flow. Cloud ALM shows the API's technical user as the author, so ECF must hold the audit trail of who decided what. |
+| F9 | Cloud ALM limits and defects | Verified | 500 requests per 5 seconds per tenant, shared with all clients. No optimistic locking. Rich text is not fully sanitised by the server. Changes made through the API fire events only with header `X-Calm-Notification: true`. |
+| F10 | Triggering pipelines from outside | Feasible (verified) | GitHub `workflow_dispatch` (returns the run id since February 2026), Forgejo workflow dispatch endpoint, GitLab pipeline triggers with inputs. Forgejo has no check runs, deployments or app identity; these must be optional capabilities. |
+| F11 | ABAP in git | Partial (verified) | On-premise and private cloud: abapGit or gCTS; abapGit and gCTS repository formats differ. abapGit has no built-in remote interface, so a pull triggered from outside needs a wrapper; community wrappers exist (an HTTP handler aimed at AI coding tools, RFC function modules, a command line client), and abapGit itself gained a pull class that runs without UI in October 2026, not yet in a release. BTP ABAP Environment: SAP's documentation for software components with the customer's own git states that changing code in the remote repository and importing it is not allowed. Code written outside the system therefore cannot come in through software component pull there. ARC-1 writes objects through the ADT interfaces without abapGit, and its git tool can trigger an abapGit pull where abapGit's ADT backend is installed. |
+| F12 | Writing ABAP through ADT | Technically feasible, policy risk (verified) | SAP API Policy 4.2026a and its FAQ treat ADT APIs as internal, usable only through endorsed channels (Eclipse ADT, abapGit, SAP tooling). Direct ADT clients are not named. The product owner has set the question aside for now (D31). |
+| F13 | Checking ABAP without a system | Partial (verified) | Offline: abaplint (245 rules), ABAP cleaner, unit tests in the transpiler, AI review. System required: compiler syntax check, activation, ATC, ABAP Unit, release-state checks. |
+| F14 | LLM quality on ABAP | Verified (one benchmark) | First-attempt success about 20 to 25 percent, about 75 percent after five rounds of compiler feedback. Generation needs a bounded feedback loop with real checks. |
+| F15 | Project Piper | Not usable as a dependency; a source of concepts (verified) | Archived on 2026-12-31 with critical fixes only until then; the GitHub Action is already archived. ECF must ship its own CI steps. The repository stays readable. ECF takes over selected concepts and no code (D18, section 4.1). |
+| F16 | CAP and UI5/Fiori | Feasible (verified) | File-native, with `cds lint`, UI5 linter, and SAP's official MCP servers for CAP, UI5 and Fiori. |
+| F17 | Integration Suite | Partial (verified) | SAP's native git feature is UI-driven and not automatable. Automation goes through the design-time artifact API (15 requests per second). BPMN and mapping XML diff poorly as text. |
+| F18 | ECF UI as CAP application | Feasible, diff view partial (verified) | CAP offers persistent queues and scheduling. UI5 has no diff control; a custom control is needed. Endpoints that git providers and CI runners call need their own check outside the user login. |
+| F19 | Market gap | Inference | No product found is driven by Cloud ALM status, with customer-defined gates, neutral towards git providers, covering ABAP and non-SAP code. |
+| F20 | Showing ECF's work inside Cloud ALM | Partial (verified in the API specifications; display in the Cloud ALM UI open, S10) | **Tasks of all types:** comments can be created, changed and deleted; links (name up to 500 characters, `https` only) can be created, changed and deleted; tags and 20 custom fields are writable. **Features:** links and external references (an id chosen by the caller plus a name) can be created and deleted, not changed; tags are read-only. Comments on features exist in the Cloud ALM UI and are announced for the API (product owner, 2026-11-28); the Features API specification 1.0.6 read for this study does not contain them yet, and neither does the live service metadata of a tenant in region eu20, read on 2026-11-28. **Documents and library entries:** links and tags. **Projects:** external integration items with title, type, external id and link. Consequence: the activity of agents is easy to show on tasks; on features it will be equally easy once the comments interface is released, and is kept in ECF until then (D26). |
+| F21 | Sign-in on and off BTP | Feasible; off BTP only with own implementation (verified, licence terms open) | Cloud ALM users sign in through the customer's Identity Authentication tenant (IAS), which can stand in front of a corporate identity provider. The Cloud ALM interfaces identify people by a user id that is normally the email address, with no further stable id, and carry no per-user authorisation. CAP supports IAS and XSUAA out of the box and recommends IAS for new projects; it has no built-in support for other OpenID Connect providers, and the SAP application router and Authorization Management Service depend on BTP service instances. Outside BTP, sign-in, sessions and role mapping are ECF's own implementation whichever provider is used. Whether IAS may be used for a non-SAP application without charge is not verified. Decided in D29. |
+| F22 | Several ABAP packages in one repository | Partial (verified) | abapGit maps one repository to one root package with its sub-packages. Several unrelated top-level packages in one repository are not supported, and a system refuses two abapGit repositories on the same git address. A request for this was declined in 2019 and a newer one is open with low priority. What exists: one super-package with sub-packages (folder logic "full" allows any sub-package names), several namespaces per repository, and since September 2026, unreleased, binding sub-folders of one repository to different systems. gCTS can hold several packages in one repository (secondary sources only). BTP ABAP Environment: one software component equals one repository with one structure package. With ARC-1 as deployment adapter the limit does not apply (D28). |
+| F23 | Agent products besides the reference | Partial (verified; availability statements of SAP conflict) | **Joule Studio agents** (new edition): reachable without the Joule chat through SAP's Agent Gateway with the Agent2Agent protocol (A2A 0.3.0), custom agents included. SAP announced general availability for October 2026, while other SAP pages of the same week still say it is not yet generally available. Invoking an agent needs the token of a named user; a pure service identity is only allowed for discovery. The agents call SAP interfaces as tools and have no access to files, git or a shell, so they suit text-only steps (feasibility review, design review), not code steps. The new edition does not yet support external MCP servers, document grounding or S/4HANA Private Edition; the classic edition has those but no documented way to be called from outside. No enforcement of a result schema. **GitHub Copilot CLI:** runs without interaction on any checked-out repository, also outside GitHub, and suits both step types. It has no result-schema option, and an identity that is not a person's exists only inside GitHub Actions or with the customer's own model key. Copilot's cloud agent and code review work on GitHub repositories only. **A2A** is at version 1.0 under the Linux Foundation, with SAP, Microsoft and Google among others in the steering committee; Claude Code and Copilot do not speak it natively. |
+
+### 4.1 Concepts adopted from Project Piper
+
+Read in the repository `SAP/jenkins-library` at commit `9d368f4` (2026-11-11). Piper solved the
+problem of running the same SAP delivery steps on several CI systems. ECF takes over only the
+concepts that serve an AI software factory, and no code (D18). A concept in this table is a
+candidate, not a commitment: it is dropped where the factory does not need it.
+
+| # | Piper concept | Where in Piper | Adopted as |
+| --- | --- | --- | --- |
+| P1 | Every step is described by a metadata file: parameters with their scope, secrets, outputs, container. Code scaffolding and documentation are generated from it. | `resources/metadata/*.yaml` (118 steps) | STEP-01 |
+| P2 | One step runner detects the CI system it runs in (Jenkins, Azure DevOps, GitHub Actions, unknown) and offers the steps the same way everywhere. | `pkg/orchestrator` | STEP-02, GIT-05 |
+| P3 | Layered configuration: step parameter, stage, step, general, custom defaults shared across projects, built-in defaults. | `documentation/docs/configuration.md` | TPL-16 |
+| P4 | Steps in a stage become active by conditions: a configuration key is set, or the repository contains files of a pattern. | `resources/com.sap.piper/pipeline/stageDefaults.yml` | TPL-17 |
+| P5 | Steps hand named values to later steps through a shared pipeline environment (commit id, transport request id, artifact version). | `pkg/piperenv` | RUN-10 |
+| P6 | A fixed, named stage vocabulary with documented extension points, instead of free-form pipelines. | `documentation/docs/stages/` | TPL-18 |
+| P7 | Throwaway system: create a BTP ABAP Environment system, clone the repositories, run ATC and ABAP Unit, delete the system. | ABAP environment pipeline: Prepare System, Clone Repositories, ATC, AUnit, Post | COD-07, S7 |
+| P8 | Pull an exact commit into the system; a repository list names several software components with branch and commit. | `abapEnvironmentPullGitRepo` (`commitID`, `repositories`) | DEP-06 |
+| P9 | Roll back to a given commit, to the last commit marked successful, or to the previously active one. | `gctsRollback` | DEP-10 |
+| P10 | Checks run on a selectable scope of objects, for example only what changed. | `gctsExecuteABAPQualityChecks` (`scope`) | COD-11 |
+| P11 | Check results are written in a standard format (Checkstyle) with a severity threshold that fails the step. | `abapEnvironmentRunATCCheck` (`failOnSeverity`), `gctsExecuteABAPQualityChecks` | COD-12 |
+| P12 | Traceability ids live in git commit messages as labelled lines and are read back from the log between two refs. | `transportRequestReqIDFromGit`, `transportRequestDocIDFromGit` | GIT-11 |
+| P13 | Before uploading, check in the change management tool that the change is still in development. | `isChangeInDevelopment` | DEP-08 |
+| P14 | Verify that branch protection rules and mandatory status checks are in place. | `githubCheckBranchProtection` | GIT-13 |
+| P15 | Each tool result gets a record that locates it in the tool's backend (tool, instance, keys, URL); a summary of all scan results is produced as Markdown. | `pkg/toolrecord`, `pipelineCreateScanSummary` | COD-13 |
+| P16 | Security and compliance scanners are optional steps of dedicated stages. | Security and Compliance stages | COD-14 |
+| P17 | Knowledge of which SAP interfaces a pipeline calls: the BTP ABAP Environment communication scenarios (software components `SAP_COM_0948`, ATC `SAP_COM_0901`, ABAP Unit `SAP_COM_0735`), gCTS, Cloud Transport Management, Integration Suite design-time artifacts. | `pkg/abaputils`, `pkg/gcts`, `pkg/tms`, `pkg/cpi` | Read as documentation for TEC-02, TEC-09, TEC-10 and spike S3; nothing is copied |
+
+Not adopted: the Jenkins shared library and its Groovy stage extensions (ECF templates allow no
+scripting, TPL-06); the breadth of 118 steps (ECF keeps a small set and adds through adapters);
+telemetry that is on by default.
+
+## 5. Users and roles
+
+The table lists whom ECF serves. The roles ECF enforces for authorisation are those of NFR-01; a
+person can hold several of them.
+
+| Person or actor | Uses ECF to |
+| --- | --- |
+| Requirement owner (business analyst, functional consultant) | See AI review findings on a requirement, answer open questions, resubmit. |
+| Solution architect | Review or author the technical design, approve the solution gate. |
+| Developer | Follow or perform implementation, inspect diffs and check results, fix findings. |
+| Reviewer / approver | Decide at a gate, with findings and diff in view. |
+| Tester | See what was delivered for a feature and its evidence. |
+| Process owner | Create, version and assign process templates. |
+| Administrator | Connect Cloud ALM, git providers, SAP systems, agents; manage users, secrets, budgets. |
+| Auditor | Read the complete history of a run without being able to change anything. |
+| AI agent | Non-human actor with its own identity; performs agent steps only. |
+
+## 6. System context
+
+ECF consists of a backend with its own user interface, and a portable step runner that executes
+inside the customer's CI system. It connects to four kinds of external systems.
+
+| External system | Direction | Purpose |
+| --- | --- | --- |
+| SAP Cloud ALM | out: API, read at intervals and written (webhooks later) | Work items, status, comments, documents, links. |
+| Git provider and its CI (GitHub; later Forgejo, GitLab, others) | in: webhooks; out: API | Repositories, branches, pull requests, diffs, pipeline triggers, pipeline results. |
+| SAP systems and runtimes | from the CI runner through a deployment adapter; transport state read through ARC-1 | Sandbox and development systems, BTP runtimes; later systems for reading only. |
+| AI agents and model endpoints | from backend and CI runner, through an agent adapter | Review and generation. |
+
+ECF's backend holds no SAP credentials and needs no direct network path to the customer's SAP
+systems (D9). Where it reads transport state, it does so through an ARC-1 endpoint that the customer
+operates and secures (DEP-11).
+
+## 7. Functional requirements
+
+Release column: **M1** = first milestone, which is part of release 1 (section 9.1); **1** = rest of
+release 1; **L** = later. Where a requirement is split, the cell says which part belongs where.
+Wording: "shall" is mandatory for the stated release.
+
+### 7.1 Cloud ALM integration
+
+| ID | Requirement | Rel. |
+| --- | --- | --- |
+| CALM-01 | ECF shall connect to one Cloud ALM tenant through OAuth 2.0 client credentials of a Cloud ALM API service instance, and shall report which API scopes are missing for the configured templates. | M1 |
+| CALM-02 | ECF shall detect changes in Cloud ALM by reading its interfaces at a configurable interval, one minute by default (D32): tasks per connected project by their change time, features by their modification time. It shall need no inbound connection from Cloud ALM and no set-up in Cloud ALM beyond the API service instance. | M1 |
+| CALM-03 | ECF shall store the last known state of every watched work item and derive transitions (status, sub-status, approval state, tags, custom fields, assignee) by comparing an incoming state with the stored one. | M1 |
+| CALM-04 | Because some changes do not move the change time of an object (tested on 2026-11-28: tags, comments and links of a task, and links of a feature) and deletions do not appear in a read by change time, ECF shall in addition compare the watched objects completely at a longer, configurable interval. Processing shall be idempotent: reading the same state twice has the same result as reading it once. | 1 |
+| CALM-05 | ECF shall support as driving objects: requirements, user stories, defects, project tasks, sub-tasks and other task types, and features. The template names the type. | M1 requirement and feature; 1 other types |
+| CALM-06 | ECF shall follow and create the links between work items that a template needs: requirement to user story or task, task to feature, task or feature to document, feature to URL. | M1 |
+| CALM-07 | ECF shall write back to Cloud ALM as configured in the template: status and approval state within the transitions Cloud ALM allows, comments on tasks, and on features once the interface offers them (VIS-06), tags, custom fields, feature fields, new documents, library entries, URL references to pull request, pipeline run and ECF run. | M1 |
+| CALM-08 | ECF shall recognise changes it made itself, by comparing what it reads with what it wrote, and shall never trigger a run from its own write unless the template says so. | M1 |
+| CALM-09 | ECF shall read an object again immediately before updating it and report a conflict if it changed since ECF last read it. Cloud ALM offers no locking, so this narrows the window in which a newer edit can be overwritten and does not close it. | M1 |
+| CALM-10 | ECF shall write only sanitised rich text to Cloud ALM: no active content, no references to hosts other than Cloud ALM and configured hosts, and no loss of images in a feature description it updates. | M1 |
+| CALM-11 | ECF shall stay within the Cloud ALM rate limit with a configurable share of the tenant's budget, and shall queue and retry reads; a write that Cloud ALM may have processed shall not be repeated before ECF has read whether it took effect. | M1 |
+| CALM-12 | ECF shall name the acting person or agent in every Cloud ALM comment or document it writes, because Cloud ALM records only the technical user. | M1 |
+| CALM-13 | ECF shall act on the approval state of a requirement as read from Cloud ALM. Where the person approves in Cloud ALM, ECF continues when it reads Approved, stops when it reads Rejected, and records that the decision was taken in Cloud ALM (D35). Where the template has the decision taken in ECF, ECF sets Approved or Rejected only on the recorded decision of a person (GOV-10). | M1 reading; 1 writing |
+| CALM-14 | ECF shall treat text read from Cloud ALM as untrusted input to AI agents (AI-09). | M1 |
+| CALM-15 | ECF shall follow the feature of a run until it is deployed to production or withdrawn: read its status and its assigned transports with their state, by reading at intervals, and keep the history of these changes with their time. | 1 |
+| CALM-16 | ECF shall determine which environment a feature has reached from two sources: the feature status and transport ids from Cloud ALM, and the state of those transports read from the SAP systems (DEP-11). Where no SAP system is connected for reading, ECF shall show the feature status only and say so. | 1 |
+| CALM-17 | ECF shall warn when a feature of a run has reached a testing status without an assigned transport although the run produced one, and when a feature moves forward while a gate of its run is still open. | 1 |
+| CALM-18 | ECF shall be able to receive Cloud ALM webhooks for tasks and features as an addition that shortens the delay. Reading at intervals stays in place and stays the basis, so that a missed or duplicated webhook changes nothing in the result. With webhooks, ECF shall also support Cloud ALM's workflow hooks for requirements and features. | L |
+| CALM-19 | ECF shall watch documents and library objects by reading at intervals and allow them as triggers. | L |
+
+### 7.2 Process templates
+
+| ID | Requirement | Rel. |
+| --- | --- | --- |
+| TPL-01 | A process template shall be a declarative text document stored in a git repository (D20). ECF loads a template from a named revision, validates it and activates it; the revision is the template version. Changes to a template go through the repository's normal review. | M1 |
+| TPL-02 | Templates shall be versioned. A run stays on the version it started with; a new version applies to new runs only. | M1 |
+| TPL-03 | A template shall be assignable to a Cloud ALM project, optionally narrowed by work item type, tag, custom field or workstream, so that one project can use several templates. ECF shall reject an activation that would let two templates match the same work item. | M1 per project; 1 narrowing |
+| TPL-04 | A template shall define an ordered list of stages. Per stage: entry trigger, steps, gate, target on rejection, time limit and escalation. | M1 |
+| TPL-05 | An entry trigger shall be one of: a Cloud ALM transition of a named object type (status, approval state, tag or custom field reaching a value), completion of a previous stage, a git event (pull request opened, updated, merged), a manual start in the ECF UI. | M1 |
+| TPL-06 | Step types shall be a fixed set: agent step (mode generate or review), check step, pipeline trigger, human approval, Cloud ALM update, notification. Arbitrary scripting inside a template is not supported. | M1 |
+| TPL-07 | Per agent step the template shall define: purpose, agent adapter, instructions and review criteria (or a reference to them), inputs, the artifact produced and its store, the maximum number of rework iterations, a cost limit. | M1 |
+| TPL-08 | Per human approval the template shall define: who decides (Cloud ALM role, team, assignee, or named ECF role), how many approvals are needed, and the channel: ECF UI, Cloud ALM status change, or pull request review. | M1 pull request, and the approval state in Cloud ALM for requirements; 1 other channels |
+| TPL-09 | Per artifact the template shall define the store: file in git (path pattern), new Cloud ALM document (type, linked object), description of a feature ECF creates, task comment, library entry, or ECF database only. | M1 git and task comment; 1 other stores |
+| TPL-10 | Per check step the template shall define the checks, the target (offline, sandbox, development system), and which findings block the gate. | M1 |
+| TPL-11 | A template shall map its stages to Cloud ALM statuses, tags or custom fields, so that the position of the run is visible in Cloud ALM. | M1 |
+| TPL-12 | A template shall define where a rejected stage returns to. Rework loops shall be bounded; when the bound is reached the run stops and a person is notified. | M1 |
+| TPL-13 | A template shall be able to trigger a named pipeline of the git provider with parameters when a Cloud ALM transition occurs, independent of any AI step. | M1 |
+| TPL-14 | ECF shall validate a template before activation: unknown objects, statuses Cloud ALM does not allow, missing adapters, missing API scopes, unreachable stages, human approvals without an approver, and gates that lead to an approval in Cloud ALM, a merge or a deployment without a human approval (GOV-10). | M1 |
+| TPL-15 | ECF shall ship standard templates: full ABAP feature process, review-only process, defect fix, generic code change. | M1 one template; 1 the others |
+| TPL-16 | Configuration shall be layered, the more specific level winning: run parameters, project, template, organisation defaults shared by all projects of an installation, built-in defaults. ECF shall show for every effective value which level it came from. | 1 |
+| TPL-17 | A step shall be able to state an activation condition: a configuration value is set, or the repository contains files of a pattern. One template can then serve repositories of different technologies; steps that do not apply are shown as not applicable, not as passed. | 1 |
+| TPL-18 | The standard templates shall use one documented stage vocabulary. Customers adapt them by configuration and by adding steps at documented extension points, so that a new version of a standard template can be taken over without redoing the changes. | 1 |
+| TPL-19 | A template shall name the project's environments in delivery order and, per technology, the deployment owner: Cloud ALM or ECF. | 1 |
+| TPL-20 | For technologies owned by ECF, the template shall map a feature status to an environment and to the pipeline that deploys to it, with its parameters, and shall define the Cloud ALM write-back on success and on failure. For an environment that has no status of its own, such as pre-production, the template names a tag or custom field instead (D22). | 1 |
+| TPL-21 | For technologies owned by Cloud ALM, the template shall define which feature status counts as reached for which environment, for display and for closing the run. | 1 |
+| TPL-24 | A template shall route a run by the solution approach of REQ-07: to the development stages, to the configuration stages (7.15), or to its end with a hand-over. | M1 development and hand-over; 1 configuration stages |
+| TPL-22 | A template shall be able to place every agent step in the CI runner. | L |
+| TPL-23 | Parallel stages, dependencies between work items, and graphical template modelling. | L |
+
+### 7.3 Runs and orchestration
+
+| ID | Requirement | Rel. |
+| --- | --- | --- |
+| RUN-01 | ECF shall start a run when a trigger matches, and shall keep at most one active run per work item and template. | M1 |
+| RUN-02 | A run shall survive restarts of ECF and waiting times of days at a human gate. | M1 |
+| RUN-03 | ECF shall record every step with start, end, actor, inputs, result, artifacts and cost. | M1 |
+| RUN-04 | A contributor shall be able to pause, resume and cancel a run, and retry a failed step. | M1 |
+| RUN-05 | If the work item changes in a way that invalidates earlier stages (for example the requirement text after its review), ECF shall mark the run as outdated and act as the template defines: continue, return to a stage, or stop. The template names the fields whose change outdates which stage. | 1 |
+| RUN-06 | ECF shall notify the people named in the template when a decision is due, a run fails or a time limit expires. Channels: email and links in Cloud ALM comments in release 1; chat tools later. | 1 |
+| RUN-07 | A run shall link all objects that belong together: work items, branch, pull request, commits, pipeline runs, transports, documents. | M1 |
+| RUN-08 | A run shall have two phases. The delivery phase ends when the last stage of the template is complete. A run that has a feature then stays in the tracking phase until the feature reaches the final status the template names or is withdrawn; in tracking, ECF acts only where it is the deployment owner. A run without a feature ends with its delivery phase. | 1 |
+| RUN-09 | When one feature contains changes of several technologies with different deployment owners, the run shall show the status per technology and environment and shall flag when they diverge, for example ABAP in production while the related non-SAP part is still in quality. | 1 |
+| RUN-10 | Steps shall pass named, typed values to later steps through the run context, for example commit id, pull request number, transport request, build version, sandbox identifier. The values are declared in the step definition (STEP-01), recorded with the run, and never contain secrets. | M1 |
+| RUN-11 | Starting a stage in which an agent generates a design or code shall be limited to the roles the template names. A change of a work item by someone without that role shall not start generation. | M1 |
+| RUN-12 | A person shall be able to ask the agent for a change by a comment in the channel of the current gate: in the pull request or in the ECF UI in release 1, in Cloud ALM later. Only a person who may start generation (RUN-11) can request it; comments of others are not acted on. Such a request counts as a rework iteration, is recorded with its author, and leads to a new review. | M1 pull request; 1 ECF UI |
+| RUN-13 | ECF shall warn when an open run changes files or ABAP objects that another open run, or a transport request of someone else, also contains, and shall name the other run or transport. ECF shall refuse to deploy an object to a system while another open run has deployed a different version of the same object there. | 1 |
+| RUN-14 | When the driving work item is deleted, withdrawn or moved to another project, ECF shall stop the run, say why, and leave in place what the run created. | 1 |
+| RUN-15 | When a pull request of a run is closed without merging, ECF shall treat the stage as rejected and act as the template defines. | 1 |
+| RUN-16 | ECF shall check its credentials for Cloud ALM, git and agents ahead of their expiry and warn the administrator. When a credential is refused, the affected runs shall pause, not fail. | 1 |
+
+### 7.4 Requirement review
+
+| ID | Requirement | Rel. |
+| --- | --- | --- |
+| REQ-01 | ECF shall review a requirement for clarity, completeness, testable acceptance criteria, contradictions and duplicates within the project. | M1 |
+| REQ-02 | ECF shall assess feasibility against the target landscape: fit to standard, clean core level of the likely solution, affected objects and interfaces, available released APIs, rough effort class, risks. The system context comes from the system context document (TEC-08) and the repository. | M1 |
+| REQ-03 | The result shall be structured: verdict (ready, needs clarification, not feasible), findings with severity, open questions to the requirement owner, assumptions made. | M1 |
+| REQ-04 | The review criteria shall be configurable per template and may reference project guidelines stored in git. | M1 |
+| REQ-05 | The requirement owner shall be able to answer open questions and request a new review; ECF shall show what changed between reviews. | 1 |
+| REQ-06 | ECF shall publish the result where the template says, by default as a task comment with a link to the full report. | M1 |
+| REQ-07 | Before anything is designed, the review shall determine the solution approach and give its reasons: covered by SAP standard as it is; covered by configuration; extension within the standard's extension points; custom development; not feasible. It shall prefer the earlier of these where the requirement allows it, name the standard function or configuration area it means, and say what a person has to confirm. | M1 |
+| REQ-08 | ECF shall record the approach on the requirement in Cloud ALM: in the activity entry, and in Cloud ALM's own classification of the requirement (fit, gap and the others it offers) where the template names that field. | M1 activity entry; 1 classification field |
+
+### 7.5 Solution proposal and review
+
+| ID | Requirement | Rel. |
+| --- | --- | --- |
+| SOL-01 | ECF shall draft a technical design from an approved requirement when the template asks for generation: affected and new objects, data model, interfaces, authorisations, test approach, alternatives considered, open points. | M1 |
+| SOL-02 | ECF shall review a technical design, AI-written or human-written, against the requirement, project guidelines, clean core rules and the existing code base. | 1 |
+| SOL-03 | When the design is stored in git, it shall be proposed as a pull request: reviewers comment on single lines, the approval is the approval of the pull request, and merging makes it the approved design that later stages refer to by revision. The standard templates use this form. | M1 |
+| SOL-04 | The design shall be stored where the template says. For Cloud ALM documents ECF shall create a new document per revision, link it to the work item, and mark earlier revisions as superseded by a tag. | 1 |
+| SOL-05 | The standard templates shall keep the design in git (SOL-03) and publish each approved revision to Cloud ALM as a document (SOL-04), because Cloud ALM documents cannot be edited through the API. | 1 |
+| SOL-06 | ECF shall be able to create the Cloud ALM objects that follow from an approved design: feature, user stories, library entries (developments, interfaces), each linked to the requirement. | M1 feature; 1 other objects |
+| SOL-07 | A human-written design that exists as a Cloud ALM document shall be readable as input, with a warning when the document contains images that the API does not return. | 1 |
+
+### 7.6 Code generation and evaluation
+
+| ID | Requirement | Rel. |
+| --- | --- | --- |
+| COD-01 | Generation shall happen on a branch of the work item, as files in git, and lead to a pull request. An agent shall never write to a protected branch. | M1 |
+| COD-02 | Generation shall run in a bounded loop with real check results as feedback (lint, tests, and system checks where the template provides a target), until the checks pass or the iteration limit is reached. | M1 |
+| COD-03 | ECF shall evaluate code regardless of who wrote it. Human-written pull requests shall pass the same gates. | M1 |
+| COD-04 | AI code review shall check the diff against the requirement's acceptance criteria and the approved design, and report findings with file, line, severity and a suggested fix. | M1 |
+| COD-05 | Check steps shall run the checks of the technology adapter (7.8) and collect the results in one common format. | M1 |
+| COD-06 | The template decides which checks form which gate (D8). ECF shall support three targets: offline in the CI runner, sandbox, development system. By default a revision that no person has approved goes to a sandbox only; writing it into the development system is possible only where the template allows it explicitly, and ECF shows that setting when the template is activated and in every run that uses it (D34). | M1 offline and development system; 1 sandbox |
+| COD-07 | When a sandbox is used, ECF shall deploy the branch to it, run the system checks, and restore the sandbox afterwards. Supported kinds: a permanent sandbox restored to its last good revision (DEP-10), and for BTP ABAP Environment a throwaway system created for the run and deleted afterwards. | 1 permanent, L throwaway |
+| COD-08 | A gate shall state clearly which checks did not run. A check that was unavailable or failed to execute is never counted as passed. | M1 |
+| COD-09 | ECF shall produce an evidence summary per run: requirement, design revision, diff, check results, review findings and their resolution, approvals. | 1 |
+| COD-10 | ECF shall label AI-written commits and pull requests as such and name the accountable person. | M1 |
+| COD-11 | System checks shall run on a selectable scope: by default the objects changed by the work item, optionally their package, the whole repository, or objects that use the changed ones. The scope used is part of the result. | M1 |
+| COD-12 | Check results shall be read and written in standard formats (Checkstyle, JUnit XML, SARIF) besides the common ECF format, so that the git provider can show them natively and customer tools can deliver results without an adapter. The blocking severity is set per gate (TPL-10). | 1 |
+| COD-13 | Every check result shall carry a record that locates it at its origin: tool, instance, identifiers, direct link. The evidence summary (COD-09) shall also be available as Markdown for pull requests and Cloud ALM. | 1 |
+| COD-14 | Security, licence and dependency scans shall be possible as optional check steps: in release 1 by running a customer-defined tool and reading its result in a standard format; dedicated integrations later. | 1 generic, L dedicated |
+
+### 7.7 Git and CI
+
+| ID | Requirement | Rel. |
+| --- | --- | --- |
+| GIT-01 | All code and, where configured, designs and templates shall be stored in git repositories owned by the customer. | M1 |
+| GIT-02 | ECF shall access git and CI only through a git provider adapter with a defined minimum: read file, create branch, compare two refs, create/read/merge pull request, list changed files, comment on a pull request, set and read commit status, trigger a pipeline with parameters, read a pipeline run, verify and normalise webhooks, report capabilities. | M1 |
+| GIT-03 | Capabilities beyond the minimum shall be optional and reported by the adapter: check runs with annotations, deployments and environments, native approval rules, run id returned on trigger, app identity. ECF shall work without them, for example by passing a correlation id to find a triggered run. | 1 |
+| GIT-04 | Release 1 shall deliver the adapter for GitHub (cloud and Enterprise Server). | M1 GitHub cloud; 1 Enterprise Server |
+| GIT-05 | ECF shall provide its CI steps as one portable container image called from a thin pipeline definition per provider, so that the same step runs on every supported CI system (7.13). ECF shall not depend on Project Piper and contains none of its code (D18). | M1 |
+| GIT-06 | ECF shall trigger pipelines on Cloud ALM transitions as defined in the template (TPL-13) and pass work item id, run id and template parameters. | M1 |
+| GIT-07 | ECF shall receive pipeline results through webhook or callback and shall also be able to poll for them. | M1 |
+| GIT-08 | The repository layout shall be configurable per Cloud ALM project (D21), with one repository for the whole project as the standard (D28). What a layout may contain depends on the deployment adapter: with the ARC-1 adapter a repository may hold any number of ABAP packages; with the abapGit adapter it holds one root package with its sub-packages (F22). ECF shall check a configured layout against the adapters of the project and reject one they cannot serve. Where a work item changes several repositories, each gets its own branch and pull request within one run. | M1 |
+| GIT-09 | An ABAP repository shall contain a manifest that maps each folder to its package, with software component, transport layer and target system where they differ. Each package folder shall be a complete abapGit tree in itself, with abapGit's metadata files (D36), so that it can later be pulled by abapGit or split off without restructuring. ECF shall refuse to write an object whose folder the manifest does not map. | M1 |
+| GIT-10 | Branch and commit naming shall include the Cloud ALM display id of the work item. | M1 |
+| GIT-11 | Commits made within a run shall carry labelled lines in the commit message for the Cloud ALM display id, the ECF run and, once known, the transport request. ECF shall be able to rebuild the links of a run from the git log alone, and shall recognise these labels in commits written by people. | M1 |
+| GIT-12 | ECF shall respect the provider's branch protection and never bypass it. | M1 |
+| GIT-13 | ECF shall verify, when a template is activated for a repository and again before a generation step, that the target branch is protected and that the checks the template relies on are mandatory there. If not, ECF shall refuse to generate and say what is missing. Where a provider cannot report this, ECF shall say that it could not verify it. | M1 |
+| GIT-14 | Adapters for Forgejo and GitLab. Further providers (Azure DevOps, Bitbucket) on demand. | L |
+| GIT-15 | Starting a run from git without a Cloud ALM work item, for example from a pull request for a patch, and linking it to a defect or other work item afterwards (D16). | L |
+
+### 7.8 Technology adapters
+
+A technology adapter contributes: recognised file types, offline checks, tests, system checks,
+relevance rules for the diff view, and context for agents.
+
+| ID | Requirement | Rel. |
+| --- | --- | --- |
+| TEC-01 | **ABAP.** Repository format: complete abapGit format including its metadata files (D36), with the manifest of GIT-09, for on-premise, private cloud and BTP ABAP Environment. Offline: abaplint with the project's configuration, ABAP cleaner, unit tests in the transpiler where the code allows. System: syntax check, activation, ATC, ABAP Unit with coverage. Scope: ABAP Cloud (RAP, CDS, classes, interfaces) and classic objects, as far as the deployment adapter in use can write them (DEP-04). | M1 |
+| TEC-02 | **BTP ABAP Environment** in particular: ABAP Cloud objects only; one software component has one structure package, which the manifest reflects. Software component pull cannot bring in code authored in git (F11), so the ARC-1 adapter is used; an abapGit adapter there depends on S3. | 1 |
+| TEC-03 | **CAP** (Node.js and Java): `cds lint`, build, unit and integration tests; deployment to a development space. | 1 |
+| TEC-04 | **UI5/Fiori**: UI5 linter, build, unit and integration tests; deployment to Cloud Foundry or the ABAP repository. | 1 |
+| TEC-05 | **Generic code**: build, lint and test commands defined by the project; results mapped to the common format. | 1 |
+| TEC-06 | ECF shall detect differences between git and the SAP system (changes made directly in the system, SAP Notes) and report them before deploying. | 1 (report), L (reconcile) |
+| TEC-07 | New technology adapters shall be addable without changing the ECF core. | 1 |
+| TEC-08 | For every target SAP system ECF shall keep a system context document in the repository: release, installed components, available features, constraints such as the ABAP language version in force. It is produced through the CI runner, refreshed on request and on a schedule, and given to agents as grounding (REQ-02, AI-07). | M1 |
+| TEC-09 | **ABAP via gCTS** as repository format and transport path. | L |
+| TEC-10 | **SAP Integration Suite**: synchronise integration flows between tenant and git through the design-time API, rule checks on the files, script unit tests, and a readable comparison of flow models and mappings. | L |
+| TEC-11 | **S/4HANA Cloud Public Edition** developer extensibility, after a feasibility spike. | L |
+
+### 7.9 Deployment adapters
+
+| ID | Requirement | Rel. |
+| --- | --- | --- |
+| DEP-01 | Code shall reach an SAP system only through a deployment adapter that runs in the customer's CI runner. | M1 |
+| DEP-02 | ECF shall provide two ABAP deployment adapters (D7): ARC-1, and abapGit pull as the channel SAP names as endorsed, for on-premise and private cloud, and for BTP ABAP Environment if spike S3 shows a permitted way. How an abapGit pull is triggered from the CI runner differs per landscape and is settled in spikes S2 and S3. | M1 ARC-1; 1 abapGit |
+| DEP-03 | The ARC-1 adapter uses the ADT interfaces of the SAP system. ECF's documentation shall say so and point to SAP's API Policy, so that each customer can judge it for themselves (D31). No separate activation step is required. | M1 |
+| DEP-04 | The ARC-1 adapter shall write the objects of a revision from the abapGit-format files into the packages the manifest names (GIT-09), translating abapGit's metadata files into what ARC-1 writes: create missing packages, create and change objects, delete and rename exactly the objects that the revision deletes or renames compared with the base of its branch, never an object the run did not change, delete in an order that respects dependencies and refuse a deletion that would leave another object in the system unusable (the system itself does not refuse it, section 11.1), and activate in an order that respects dependencies. Before writing anything it shall check that every changed file is of an object type it can write, and stop with a list of those it cannot. | M1 |
+| DEP-05 | An adapter shall report per object what was created, changed, activated or failed, and the transport request used. | M1 |
+| DEP-06 | A deployment adapter shall bring an exact commit into the system, not "the latest". When a run spans several repositories or software components, a revision list shall name each with its revision, and the adapter shall deploy them in the stated order. | M1 |
+| DEP-07 | Transport handling: use or create a transport request per work item according to project rules, and show its number in the run and in Cloud ALM. Assigning the transport to the feature remains a manual step in Cloud ALM, which ECF shall point out to the user. | M1 |
+| DEP-08 | Before deploying to the development system, ECF shall check in Cloud ALM that the work item is still in a status that allows implementation, and shall stop if it was withdrawn, closed or moved on. | M1 |
+| DEP-09 | An ABAP deployment adapter shall support the targets sandbox and development system only. ECF shall not import ABAP into quality, pre-production or production; Cloud ALM does that (D11). | M1 |
+| DEP-10 | A deployment adapter shall be able to restore a system to a named revision. After a failed deployment or failed system checks, ECF shall restore the last revision that passed, where the adapter supports it, and report clearly when it cannot. With the ARC-1 adapter, restoring means deploying the earlier revision, including the deletion of objects created since. | 1 sandbox, L development system |
+| DEP-11 | ECF shall read the state of the transports of a feature from the SAP systems through ARC-1, read-only (D27): in the development system whether a request is modifiable or released, and in each later system of the delivery order whether it has arrived. The customer connects the systems to be asked. ECF's backend still needs no network path into the customer's network: it asks an ARC-1 instance the customer operates, or a step in the CI runner does. DEP-03 applies to this reading as well. | 1 |
+| DEP-12 | CAP and UI5 deployment to a development space or system through standard tooling. | 1 |
+| DEP-13 | For CAP and UI5/Fiori the template chooses the deployment owner: Cloud ALM, when the project transports them through Cloud Transport Management, or ECF pipelines. | 1 |
+| DEP-14 | For technologies whose deployment owner is ECF, ECF shall trigger the deployment pipeline of the environment that matches the feature status (TPL-20) when the feature reaches that status, once per status change and revision. | 1 |
+| DEP-15 | A deployment to a later environment shall use exactly the revision, and where the project builds one the build result, that passed the gates of the run. ECF shall refuse to trigger when the approved revision is not the one on the protected branch the template names for delivery. | 1 |
+| DEP-16 | Deployment to production shall be triggered only by a status change that a person made in Cloud ALM, never by an agent and never by ECF's own write. ECF shall read the feature again from Cloud ALM immediately before triggering and act on that state only. It shall record who changed the status as far as Cloud ALM exposes it, and the time. | 1 |
+| DEP-17 | ECF shall report the result of each deployment back: pipeline run linked on the feature, and the status set where Cloud ALM allows it through the API, for example "Ready for Production" to "Deployed". A failed deployment shall leave the status unchanged, notify the responsible people, and be retriable by a contributor. | 1 |
+| DEP-18 | ECF shall use the git provider's environment and deployment functions (protection rules, required reviewers, deployment records) where the adapter reports them, and work without them otherwise. | 1 |
+| DEP-19 | For a repository with several root packages, ECF shall derive one mirror repository per root package that abapGit can pull, kept up to date from the project repository and never edited directly. | L |
+| DEP-20 | ECF performing ABAP deployment beyond development itself (gCTS, software components, Cloud Transport Management). | L |
+| DEP-21 | The unit of checking and deployment is the change of one run, not the repository. Offline checks report on, system checks run on, and deployment writes only the objects the branch changed compared with its base; the transport request of the work item contains only those objects. Nothing is deployed again when the pull request is merged. Deploying a whole repository is a separate operation that a contributor starts explicitly, for filling or restoring a sandbox or setting up a system. | M1 change scope; 1 whole-repository operation |
+
+### 7.10 User interface
+
+| ID | Requirement | Rel. |
+| --- | --- | --- |
+| UI-01 | ECF shall have its own web UI, separate from Cloud ALM, built as an SAP CAP application with a Fiori UI. | M1 |
+| UI-02 | ECF shall follow the visual design of Cloud ALM: SAP Fiori with the Horizon theme, in the light and dark variants Cloud ALM offers, built with the same UI framework so that controls look and behave the same. | M1 |
+| UI-03 | ECF shall follow the structure of Cloud ALM: a home page with tiles per area, a header with a project selector that scopes every view, lists with filter bar and saved views, and object pages with header facts and sections. | 1 |
+| UI-04 | ECF shall use Cloud ALM's vocabulary and identifiers wherever it shows Cloud ALM concepts: object type names, status and priority names with the same colours, display ids, and the names of project, scope, release, timebox, workstream, team and role. ECF shall introduce own terms only for own concepts (run, stage, gate, template, agent). | M1 |
+| UI-05 | Every Cloud ALM object shown in ECF shall open in Cloud ALM with one click, and ECF shall show how current the displayed Cloud ALM data is. | M1 |
+| UI-06 | ECF shall remain recognisable as a separate product: own name and icon, no SAP logos or product names as its branding, and a statement that it is not an SAP product. | M1 |
+| UI-07 | Work list: runs waiting for the signed-in user's decision, with age and time limit. | M1 |
+| UI-08 | Run view: stages and steps with status, actor, duration, cost, artifacts, and links to the Cloud ALM object, pull request and pipeline run. | M1 |
+| UI-09 | Review view for requirement and design: source text, AI findings beside it, open questions, decision with comment. | 1 |
+| UI-10 | Code view: source and side-by-side or unified diff with syntax highlighting, including ABAP and CDS. The view wraps an existing open-source editor that brings a diff view and ABAP highlighting (D37). | M1; CDS highlighting may follow in 1 |
+| UI-11 | The code view shall present the most relevant changes first: business logic before generated or metadata files, files with findings before files without, with a short AI summary per file and for the whole change. The full diff stays reachable. | 1 |
+| UI-12 | Findings from checks and AI review shall be shown at the affected line, with their resolution state. | M1 |
+| UI-13 | Diff between two iterations of the same pull request, and between two revisions of a design. | 1 |
+| UI-14 | Template management: list the templates loaded from git, view, validate, activate, assign, compare versions. Templates are edited in their git repository (D20). | 1 |
+| UI-15 | Administration: connections, adapters, roles, secrets references, budgets, kill switch. | 1 |
+| UI-16 | Audit view: complete read-only history of a run, exportable. | 1 |
+| UI-17 | Deep links from Cloud ALM comments and pull requests into the matching ECF view. | M1 |
+| UI-18 | Deployment view per run and per feature: environments in delivery order, status per technology, deployment owner, transports or pipeline runs behind each entry, time of each change, and divergence warnings (RUN-09). | 1 |
+| UI-19 | Overview across features of a project: which feature is in which environment, filterable by release, status and technology. | 1 |
+| UI-20 | Dashboards: lead time per stage, rework rate, findings by category, cost per work item. | L |
+| UI-21 | Guided, form-based template editor that writes to the template repository. | L |
+
+### 7.11 AI agents
+
+| ID | Requirement | Rel. |
+| --- | --- | --- |
+| AI-01 | An agent step shall be defined independently of the agent product: task description, inputs, permitted tools, a result schema, limits for time, iterations and cost. | M1 |
+| AI-02 | Agent products shall be connected through agent adapters. An adapter starts the agent without user interaction, passes the task, and returns a result that ECF validates against the schema. An invalid result is a failed step. | M1 |
+| AI-03 | Release 1 shall deliver the reference adapter, Claude Code in headless mode (D19), and document how to build others. ECF shall provide a conformance test set that an adapter must pass to be listed as supported. The set includes requirements, designs and diffs with known defects, and ECF reports per adapter how many of them its reviews find. | M1 adapter; 1 conformance tests |
+| AI-04 | The model endpoint of an adapter shall be configurable, so that customers can use a gateway such as SAP AI Core generative AI hub or a cloud provider's regional endpoint. | M1 |
+| AI-05 | Text-only steps run in the ECF backend; steps that read or write a repository or reach an SAP system run in the CI runner (D9). | M1 |
+| AI-06 | Agents shall receive only the access a step needs: read-only repository access for reviews, write access to the work item's branch for generation, no access to secrets of other steps. Where the CI system allows it, an agent step shall reach only the network hosts its step definition names. | M1 |
+| AI-07 | Project knowledge for agents (guidelines, naming rules, architecture notes, review checklists) shall live in git and be referenced by the template. | M1 |
+| AI-08 | ECF shall record per agent step: agent product and version, model identifier, endpoint, instructions, a hash and reference of the inputs, the result, token usage and cost. | M1 |
+| AI-09 | ECF shall treat work item text, documents, repository content and comments in pull requests as untrusted data for agents: such content shall not be able to change an agent's permissions or targets, and results that are written to Cloud ALM or git pass the checks of CALM-10 and the gates of the template. | M1 |
+| AI-10 | An administrator shall be able to restrict which agent products, models and model endpoints may be used, per installation and per project. | 1 |
+| AI-11 | ECF shall enforce cost and time budgets per step, run and project, and offer a kill switch that stops all agent activity and every deployment ECF would trigger. | M1 limits per step and kill switch; 1 budgets per run and project |
+| AI-12 | A reviewing agent shall be independent of the generating agent: a separate execution with a fresh context that receives the requirement, the approved design and the diff, and nothing of the generator's reasoning. The template may require a different agent product or model for the review. | M1 |
+| AI-13 | The roles agents take (for example architect, developer, reviewer) shall be defined as text in a repository and referenced by the template, so that a developer's local agent session and the factory work from the same definitions. | M1 |
+| AI-14 | Agents run by the factory shall use credentials of the organisation (API key or cloud provider identity), not with a person's subscription. ECF shall state per agent adapter which licence conditions apply to automated use. | M1 |
+| AI-15 | Every agent adapter shall declare what it can do: step types (text-only, repository), enforcement of the result schema, reporting of cost, an identity that is not a person's, control of permitted tools. Template validation (TPL-14) shall reject a step assigned to an adapter that lacks a capability the step needs. | 1 |
+| AI-16 | Where an agent product does not enforce the result schema, the adapter shall state the schema in the task, validate the answer, ask again a bounded number of times, and fail the step if the answer stays invalid. Where a product reports no cost, ECF shall show the cost as unknown and limit the step by time and iterations. | 1 |
+| AI-17 | A second agent adapter for both step types, with GitHub Copilot CLI as the candidate (D19). On CI systems other than GitHub Actions it shall be offered only with credentials that satisfy AI-14. | 1, after the first milestone |
+| AI-18 | ECF shall provide an adapter for agents that offer the Agent2Agent protocol, for text-only steps, tolerant of protocol versions 0.3 and 1.0. ECF's own step definition (AI-01) stays the internal contract; the protocol is one way to reach an agent. | L (D23) |
+| AI-19 | Through AI-18, ECF shall support agents that customers build in Joule Studio, reached through SAP's Agent Gateway: find the agents offered to ECF, let a template assign one to a text-only step, pass the work item text and context in the request, and treat the answer as in AI-16. | L (D23) |
+| AI-20 | Because a Joule Studio agent is invoked as a named user and acts with that user's SAP authorisations, the template shall define whose identity is used, by default the person who started the stage. ECF shall obtain that person's consent through their sign-in, record the identity with the step, and never use one person's identity for another person's request. | L (D23) |
+| AI-21 | ECF shall offer an MCP server through which developers' AI tools can read from ECF: the work items of a run with their context, the approved design, findings, check results and run status. Read-only at first; access follows the user's ECF authorisations. | L |
+
+### 7.12 Governance and audit
+
+| ID | Requirement | Rel. |
+| --- | --- | --- |
+| GOV-01 | Every decision at a gate shall be recorded with person, time, the exact artifact revision decided on, and comment, whichever channel was used. | M1 |
+| GOV-02 | ECF shall enforce separation of duties as configured: the approver of a gate differs from the requester, and from the person who started the agent step being approved. | 1 |
+| GOV-03 | An agent shall not approve a gate, merge a pull request, release a transport or change a template. | M1 |
+| GOV-04 | Every AI-authored change shall have a named accountable person. | M1 |
+| GOV-05 | The audit record shall be append-only for all roles, retained for a configurable period, and exportable in a documented format. | M1 record; 1 retention and export |
+| GOV-06 | ECF shall show which template version, agent versions and models produced each artifact. | 1 |
+| GOV-07 | ECF shall mark AI-generated text as such wherever it publishes it (Cloud ALM, pull requests, documents). | M1 |
+| GOV-08 | Forwarding of audit events to an external log or GRC system. | L |
+| GOV-09 | The files that govern a run shall be taken from the protected branch, not from the branch the run works on: the manifest, the pipeline definitions of the git provider, check configuration, agent role texts, project knowledge the template refers to, and templates. A change to one of them shall not take effect in the run that makes it, shall be shown separately in the review, and needs the approval of the role the template names for it. | M1 |
+| GOV-10 | A gate whose passing leads to an approval written to Cloud ALM, a merge or a deployment shall contain a human approval. | M1 |
+| GOV-11 | ECF shall know who took a decision in every channel. In the ECF UI: from the sign-in. In a pull request: by mapping the git account to an ECF user, through a verified email address or a mapping an administrator maintains; a review by an account that is not mapped does not count. In Cloud ALM: a status change counts as a decision only where ECF can read who made it (S9); until then a template shall not use that channel for a gate that GOV-10 covers. | M1 pull request; 1 other channels |
+| GOV-12 | A human approval is bound to the exact revision it was given for; a later commit on the branch voids it. A pull request is merged by a person, or by the git provider's own rule once the required approvals exist, never by an agent step. The revision delivered to the development system is the approved one. | M1 |
+
+### 7.13 CI step runner
+
+The step runner is the part of ECF that executes inside the customer's CI system (GIT-05). Its
+design follows Project Piper (4.1, P1 to P5).
+
+| ID | Requirement | Rel. |
+| --- | --- | --- |
+| STEP-01 | Every step shall have a machine-readable definition: purpose, parameters with type, default and the configuration levels they may be set on, secrets it needs, values it reads from and writes to the run context, result files, and the container it runs in. Documentation, parameter validation and template validation (TPL-14) shall be derived from this one definition. | M1 |
+| STEP-02 | The step runner shall detect the CI system it runs in and obtain run metadata (run link, branch, pull request, commit, triggering user) through one internal interface. It shall also run outside any CI system, so that a developer can execute a step locally with the same result. | M1 |
+| STEP-03 | A step shall be callable on its own, without ECF's backend being reachable, and report its result as files and exit status. Reporting back to ECF is a separate, retriable action. | M1 |
+| STEP-04 | A step shall receive secrets only from the CI system's secret store, shall never write them to logs, results or the run context, and shall mask them in output. | M1 |
+| STEP-05 | Steps shall be versioned together with the container image. A run records the image version of every step; a template may pin a version. | M1 |
+| STEP-06 | The built-in steps shall be: checkout and manifest, offline checks per technology, deploy and restore through a deployment adapter, system checks, agent step, publish results. Everything else is a customer-defined command step with a declared result format. | M1 |
+| STEP-07 | Fetching secrets from an external secret manager the customer configures. | L |
+
+### 7.14 Visibility in Cloud ALM
+
+Cloud ALM is where most project members look. This section defines what they find there about
+ECF's work. It builds on what the Cloud ALM interfaces allow (F20).
+
+| ID | Requirement | Rel. |
+| --- | --- | --- |
+| VIS-01 | Every object ECF creates in Cloud ALM shall carry a link back to ECF, to the view of the run and artifact it came from: tasks of all types, features, documents and library entries. The link shall be created together with the object where the interface allows it, so that no ECF-created object exists without it. | M1 |
+| VIS-02 | Every existing Cloud ALM object a run works on shall receive the link to its run when the run starts. ECF shall not add the same link twice. | M1 |
+| VIS-03 | Features shall additionally carry the ECF run id as an external reference, so that the relation can be read by machines and survives a renamed link. | M1 |
+| VIS-04 | Objects created by ECF shall be recognisable as such in Cloud ALM without opening them, by a tag where the object type allows tags, and in the object itself by a line naming the agent, the run and the accountable person (CALM-12, GOV-07). | M1 |
+| VIS-05 | After every stage of a run ECF shall write an activity entry to the driving work item: what was done, by which actor (agent product and model, or person), the result, the main findings in short, what happens next and who is asked to act, and the link to the details. On tasks this is a comment. For features, ECF writes no activity entry into Cloud ALM as long as its interface offers no comments on features; the activity is kept in ECF and reached through the link on the feature (D26). Once the interface offers them, the entry is a feature comment (VIS-06). | M1 |
+| VIS-06 | ECF shall find out per tenant, from the service metadata, whether comments on features can be written through the interface, and use them as soon as they can, without a change to the templates. From then on activity entries and the status entry (VIS-09) of a feature are feature comments. For runs still open at that moment ECF shall be able to publish the earlier entries as feature comments (VIS-16). | 1 |
+| VIS-07 | An activity entry shall be understandable on its own, for a reader who has no access to ECF: it states the substance, not only a link. | M1 |
+| VIS-08 | Rework loops shall not flood Cloud ALM: one entry per stage, with the iterations summarised in it. The template may raise or lower the level of detail. | M1 |
+| VIS-09 | On tasks ECF shall keep one status entry up to date that shows the current stage, the pending decision and who it waits for, and the last result, so that the present state is visible without reading the history. | 1 |
+| VIS-10 | The position of a run shall be visible in Cloud ALM lists and usable in its filters: through the mapped status (TPL-11), and on tasks through tags and custom fields named in the template. On features, through the mapped status only, because feature tags cannot be written (F20). | 1 |
+| VIS-11 | Full results shall be publishable as Cloud ALM documents linked to the work item: requirement review report, technical design, evidence summary. A new revision is a new document; ECF marks the earlier one as superseded by a tag (SOL-04). | 1 |
+| VIS-12 | Where the template asks for it, ECF shall represent agent work as work items: one task or sub-task per agent stage under the requirement or assigned to the feature, assigned to the accountable person, with status, dates and result, so that agent work appears in Cloud ALM's task lists, boards and analytics. | 1 |
+| VIS-13 | The template shall choose a visibility level: links and status only; standard (plus activity entries, the status entry, tags, reports as documents); detailed (plus work items per agent stage). The standard templates use the standard level (D25). | 1 |
+| VIS-14 | ECF shall register itself on each connected Cloud ALM project as an external integration item that links to the project's overview in ECF. | 1 |
+| VIS-15 | ECF shall change in Cloud ALM only the fields a template names (status, approval state, custom fields) and the comments, links, tags and documents it created itself. It shall never change or remove text written by people; it writes the description of a feature only for features it created. | M1 |
+| VIS-16 | When a write to Cloud ALM fails, the run shall continue or stop as the template defines; ECF shall retry, list what is not yet visible in Cloud ALM, and be able to publish the record of a run again without creating duplicates. | 1 |
+| VIS-17 | ECF shall not write secrets, full prompts, raw logs or complete source files to Cloud ALM. Short excerpts are allowed where a finding needs them. | M1 |
+| VIS-18 | Links into ECF shall be permanent `https` addresses. A Cloud ALM user without access to ECF shall get a page that says what the link points to and how to obtain access. | M1 links; 1 page for users without access |
+| VIS-19 | When a run is cancelled or its work item withdrawn, ECF shall say so in the status entry and close the work items it created for agent stages. | 1 |
+| VIS-20 | Texts that ECF writes into Cloud ALM (comments, documents, link names) shall follow one fixed, documented layout per kind. | M1 |
+| VIS-21 | Publishing results of AI-run tests as test executions in Cloud ALM test management. | L |
+
+### 7.15 Configuration instead of code
+
+For requirements that SAP standard covers through configuration (D38). Configuration is not kept in
+git; its evidence is the approved proposal, the transport request and what was read from the system.
+
+| ID | Requirement | Rel. |
+| --- | --- | --- |
+| CFG-01 | For a requirement to be met by configuration, ECF shall draft a configuration proposal: the settings to make, where they are made, their values, the organisational units affected, dependencies, test steps, and what it could not determine. | 1 |
+| CFG-02 | The proposal shall be stored where the template says, by default as a Cloud ALM library entry for configuration linked to the requirement, and shall pass a human gate like a design. | 1 |
+| CFG-03 | ECF shall ground the proposal in the present configuration of the system by reading configuration tables, read-only, through ARC-1 in the CI runner. Only tables on a list the customer maintains may be read, and the proposal states what was read. | 1 |
+| CFG-04 | The configuration is made by a person in the system. ECF shall create the work item for it with the approved proposal and, where the template asks for it, a customizing transport request. | 1 |
+| CFG-05 | When the person reports completion, ECF shall read the settings again, compare them with the approved proposal, and report every difference. A setting it cannot read is reported as not verified, never as correct. | 1 |
+| CFG-06 | ECF writing configuration itself, where an interface exists for it. | L |
+
+## 8. Non-functional requirements
+
+| ID | Requirement | Rel. |
+| --- | --- | --- |
+| NFR-01 Security | Users sign in through the customer's identity provider, by the mechanisms of NFR-02. Authorisation is role-based (viewer, contributor, approver, process owner, administrator, auditor) and can be limited per Cloud ALM project; on BTP the roles are role collections, outside BTP they are mapped from claims of the token or assigned in ECF. Because ECF reads Cloud ALM with a technical user, it shall not show a person content of a Cloud ALM project that person has no access to in ECF; access per project is derived from the Cloud ALM project team, matched by email without regard to case, refreshed at least once an hour, and can be overridden by an administrator in both directions (D30). A person whose email matches no team member sees no project until access is granted by hand. | M1 roles; 1 project access from the team |
+| NFR-02 Sign-in mechanisms | As decided in D29. The backend accepts a token on every request and checks it with the verifier configured for the installation: XSUAA on BTP, or an OpenID Connect provider outside BTP. The browser UI obtains the token through the platform's application router on BTP and by itself outside BTP. A run token for a CI runner is issued per run, limited to that run's reporting, and expires with it. API keys are long random secrets, each bound to a role and revocable; an API key cannot hold the approver role. With no mechanism configured ECF refuses to start, except in local development, where it answers on the local address only. Outside BTP, a local administrator account exists for the first set-up (D30); ECF asks for it to be disabled once a person with the administrator role has signed in through the identity provider, and shows a warning as long as it is active. Every decision at a gate records the identifier and email from the token (GOV-01). | M1 XSUAA on BTP; 1 other mechanisms |
+| NFR-03 Secrets | ECF stores no SAP system credentials in its backend. Credentials for SAP systems live in the CI system's secret store; credentials for Cloud ALM, git and model endpoints are held in the platform's credential service, never in templates or logs. | M1 |
+| NFR-04 Least privilege | Tokens for git and Cloud ALM carry the smallest scope the configured templates need; ECF reports unused scopes. | 1 |
+| NFR-05 Inbound calls | Endpoints that git providers and CI runners call verify a signature, shared secret or run token, reject replays, and are limited in rate. | M1 |
+| NFR-06 Data protection | ECF documents which data leaves the installation for which agent and endpoint. Sending source code or work item text to an endpoint requires that the endpoint is on the allow-list (AI-10). | 1 |
+| NFR-07 Deployment | ECF runs on SAP BTP Cloud Foundry and as a container outside BTP. Features that need a BTP service have a documented alternative. | M1 BTP Cloud Foundry; 1 container |
+| NFR-08 Connectivity | No inbound connection into the customer's network is required. On-premise systems are reached from self-hosted CI runners. | M1 |
+| NFR-09 Reliability | Changes read from Cloud ALM and events received from git providers are processed at least once and idempotently. No trigger is lost by a restart. A failed external call is retried with backoff where repeating is safe. | M1 |
+| NFR-10 Performance | A Cloud ALM change that moves the change time of its object is reflected in ECF within the reading interval, one minute by default; other changes within the interval of the full comparison (CALM-04). Reading 50 projects at the default interval shall use less than five percent of the tenant's request limit. UI pages for a run with 500 changed files open within three seconds, loading file contents on demand. | 1 |
+| NFR-11 Scale | One installation handles at least 50 Cloud ALM projects, 200 concurrent runs and 20 concurrent agent steps. These figures are assumptions to be confirmed (A3). | 1 |
+| NFR-12 Observability | Structured logs, health endpoint, metrics for queue length, step duration, failure rate and cost. | M1 logs; 1 metrics |
+| NFR-13 Extensibility | Git provider, technology, deployment and agent adapters have documented, versioned interfaces and can be added without changing the core. | 1 |
+| NFR-14 Open source | Published under Apache-2.0 (D13) with contribution guide, security policy and versioning policy. All dependencies have compatible licences. | M1 |
+| NFR-15 Shared Cloud ALM client | ECF and calmcp use the same library for access to Cloud ALM (D17), so that knowledge about the behaviour of the Cloud ALM interfaces is maintained in one place. | M1 |
+| NFR-16 Compatibility | ECF states which Cloud ALM API versions it was tested with and detects changes that affect it. It reads the live service metadata for this, which can be ahead of the published specification (seen on 2026-11-28: an entity set in the Features service that specification 1.0.6 does not list). | 1 |
+| NFR-17 Usability | UI and the texts ECF writes into Cloud ALM, git and pull requests in English in release 1 (D24), prepared for translation. Work items written in other languages are read as they are. Accessible to the level of the Fiori guidelines, including the diff view. | M1 |
+| NFR-18 Honesty of results | No result is presented as complete or passed when part of it is missing, truncated or unverified. | M1 |
+| NFR-19 Upgrade | An upgrade of ECF shall not change runs in flight: they continue on their template version and the step versions they started with. | 1 |
+| NFR-20 Backup and restore | ECF's database holds the only complete record of decisions. ECF shall document its backup and restore, and after a restore shall compare its state with Cloud ALM and git before it acts on any run. | 1 |
+| NFR-21 Personal data | ECF shall document which personal data it holds, export it for a person on request, and delete or pseudonymise it after the retention period. Within the retention period the audit record keeps names (GOV-05). | 1 |
+
+## 9. Release scope
+
+| Release 1 | Later |
+| --- | --- |
+| Cloud ALM: tasks of all types and features as drivers; documents, comments, library entries as stores; change detection by reading at intervals; requirement approval by approval state | Webhooks; Cloud ALM workflow hooks; documents and library objects as triggers |
+| Process templates as versioned text with validation; four standard templates | Parallel stages, cross-item dependencies, graphical and form-based editors |
+| Requirement review, design drafting and review, code generation and evaluation, each switchable per template | All agent steps in CI runners as a template option |
+| GitHub | Forgejo, GitLab, others |
+| ABAP (on-premise, private cloud, BTP ABAP Environment), CAP, UI5/Fiori, generic code | Integration Suite, gCTS, S/4HANA Cloud Public Edition |
+| ABAP: deployment to sandbox and development system through ARC-1 and through abapGit pull; tracking of the feature and its transports through quality, pre-production and production | ECF importing ABAP beyond development itself |
+| Non-SAP code: deployment pipelines per environment triggered from the feature status, with write-back; CAP and UI5/Fiori by template choice | |
+| Visibility in Cloud ALM: links back to ECF on every created and processed object, activity entries per stage and a status entry on tasks (on features once Cloud ALM offers comments), tags and custom fields, reports as documents, optional work items per agent stage | AI test results as Cloud ALM test executions |
+| UI in the look, structure and vocabulary of Cloud ALM: work list, run view, review views, relevance-ordered diff, template and administration views, audit view | Dashboards, external audit forwarding, chat notifications |
+| One reference agent adapter and a second one, conformance tests, configurable model endpoint | Agents built in Joule Studio through the Agent2Agent protocol (D23); further verified agent adapters |
+| | ECF's own MCP server; work that starts in git; mirror repositories for abapGit; secrets from an external secret manager |
+
+### 9.1 First milestone
+
+Decided in D15: the first milestone works on real code. It is a thin slice through the whole
+process for one technology, not a broad first stage.
+
+The milestone is cut by requirement id in the release column of sections 7 and 8: 117 requirements
+belong to it in full and 24 in part. The cut follows the table below and adds the rules that must
+hold from the first day: an agent never approves or merges, text from work items and repositories is
+untrusted, secrets stay in the CI system, and no result is shown as passed that did not run. The
+milestone runs on SAP BTP Cloud Foundry with XSUAA sign-in, against GitHub cloud and the on-premise
+ABAP system A4H (D33).
+
+| In the first milestone | Follows within release 1 |
+| --- | --- |
+| Cloud ALM connection, read at intervals; requirement and feature as drivers | Other task types as drivers |
+| One standard template, loaded from git: requirement review, design as pull request, code generation on a branch, offline checks, independent AI code review; the requirement is approved in Cloud ALM, the design and the code in the pull request | Further standard templates; approvals in the ECF UI and by Cloud ALM status |
+| GitHub with the check of branch protection; one repository per project; ABAP in abapGit format with abaplint and transpiled unit tests | CAP, UI5/Fiori, generic code |
+| Deployment to the development system through ARC-1 with one transport request per work item, activation, ATC and ABAP Unit | abapGit adapter; sandbox; deployment tracking and triggers |
+| Reference agent adapter | Second adapter |
+| Set-up by configuration: connections to Cloud ALM, GitHub and ARC-1, activation of the template; XSUAA sign-in | Administration and template views; other sign-in mechanisms |
+| Links and activity entries in Cloud ALM | Status entry, tags, custom fields, reports as documents |
+| UI: work list, run view, diff with findings | Review views, template and administration views, audit view, deployment views |
+
+With D28 the first milestone reaches the development system through ARC-1, the path already shown
+to work in the manual flow (`../demo/RUNSHEET.md`). The abapGit adapter follows, because it is the
+less proven of the two (R2). A4H is the only ABAP system of the first milestone and serves as sandbox and
+as development system; the milestone's template states this through the setting of D34. Runs of the first milestone end with their delivery phase, because
+tracking follows later (RUN-08).
+
+## 10. Assumptions, constraints and risks
+
+Assumptions:
+
+| ID | Assumption |
+| --- | --- |
+| A1 | Customers that want system checks before the development system provide a sandbox. |
+| A2 | Customers with on-premise or private cloud systems operate self-hosted CI runners with network access to those systems. |
+| A3 | The scale figures in NFR-11. |
+| A4 | Customers operate ARC-1 and connect to it, for reading, the systems after development whose transport state ECF shall show (D27). |
+| A5 | The identity provider in front of ECF delivers the email address that Cloud ALM uses for the same person (D30, S11). |
+
+Constraints from the feasibility study that the design cannot remove: F4, F6, F7, F8, F9, F15 and,
+for the abapGit adapter, F22.
+
+Risks:
+
+| ID | Risk | Effect | Mitigation |
+| --- | --- | --- | --- |
+| R1 | SAP API Policy excludes direct ADT access by AI agents, and the ARC-1 adapter is the path ECF starts with (D28). Accepted for now by the product owner (D31). | The starting path for ABAP may be unusable for customers who follow the policy strictly. | Agents never call SAP themselves: they write files, and the adapter deploys after the gates. Stated in the documentation (DEP-03). abapGit adapter as the endorsed alternative, kept reachable by GIT-09. |
+| R2 | The abapGit adapter, the path SAP names as endorsed, is unproven on every ABAP landscape: a pull triggered from outside needs an ABAP-side wrapper or abapGit's ADT backend, abapGit's own pull without UI is not yet released, and software component pull is ruled out for code authored in git (F11). | Customers who cannot use ARC-1 have no ABAP path until it is proven. | ECF starts with ARC-1 (D28); spikes S2 and S3; evaluate ARC-1's git tool and the community wrappers before writing an own one; gCTS as alternative on-premise. |
+| R3 | Reading at intervals shows a change up to one interval late, and misses changes that do not move an object's change time. Tested: status, title, custom field and approval state of a task and the priority of a feature move it; tags, comments and links do not. | A trigger on a tag fires only at the full comparison, and an answer given as a comment is not noticed by change time. | Templates trigger on status, approval state or custom fields; CALM-04 full comparison; ECF reads the comments of work items it waits on; webhooks later (CALM-18). |
+| R4 | Features API is beta and has shown defects. | Write-backs fail or change behaviour. | CALM-09 to CALM-11, NFR-16, tested API matrix. |
+| R5 | AI-generated ABAP quality is low without system feedback. | Offline-only templates produce code that fails on activation. | COD-02; standard templates include a system check before the approval gate; COD-08 keeps gaps visible. |
+| R6 | Agent-agnostic design: quality differs by agent. | Unpredictable results, support load. | AI-02 schema validation, AI-03 conformance tests, list of verified adapters. |
+| R7 | Reviewers approve without reading. | Controls exist on paper only. | UI-11 relevance ordering, COD-09 evidence, GOV-01 records the exact revision; dashboards later. |
+| R8 | No UI5 diff control exists. | Custom control with accessibility work. | Spike S6. |
+| R9 | Fixed Cloud ALM statuses do not match a customer's process. | Templates cannot be expressed. | TPL-11 tags and custom fields; ECF holds the detailed stage state. |
+| R10 | Git and SAP system drift apart. | Deployments overwrite direct changes. | TEC-06. |
+| R11 | Model and agent products change quickly. | Adapters break. | AI-04 configurable endpoint, NFR-13 versioned interfaces. |
+| R12 | The Features API exposes the feature status and the ids of the assigned transports, but not the system a transport has reached or its import state (checked in the live metadata, 2026-11-28). | ECF cannot tell quality from pre-production for ABAP. | DEP-11 reads the transport state from the SAP systems through ARC-1; CALM-16 states what ECF can show without it; spike S9; mapping by status in TPL-21. |
+| R13 | The fixed feature statuses have no step between "Successfully Tested" and "Ready for Production", so a pre-production deployment of non-SAP code has no status of its own to trigger on. | Pre-production cannot be triggered from the status alone. | The template names a tag or custom field for it (D22, TPL-20); whether such a change is seen in time is part of S1. Alternatively deploy to pre-production and production from the same status with a gate of the git provider in between (DEP-18). |
+| R14 | A feature with ABAP and non-SAP parts is deployed by two owners at different times. | Parts of one feature reach production out of step. | RUN-09 divergence warning; DEP-14 triggers from the same status change Cloud ALM uses. |
+| R15 | A production deployment is triggered by a status change. | A wrong reading could deploy. | ECF acts only on state it has read from Cloud ALM itself (D32) and reads the feature again immediately before triggering (DEP-16). If webhooks are added later, an event alone never triggers a deployment. |
+| R16 | Comments on features are not yet in the Cloud ALM interface (live metadata checked on 2026-11-28), and the release date is not known. | Until then the activity of agents on a feature is visible in ECF only (D26), although features drive build and deployment. | Link from the feature to ECF (VIS-01 to VIS-03); activity entries on requirements and user stories are unaffected; VIS-06 switches by itself. |
+| R17 | ECF writes much into Cloud ALM. | Comments and tasks created by agents bury the entries of people; analytics count agent tasks as project work. | VIS-08 one entry per stage, VIS-13 visibility levels, VIS-04 marking so that ECF objects can be filtered out. |
+| R18 | Everything ECF writes appears under one technical user, and work items for agent stages need an assignee, while Cloud ALM has no agent users. | Readers cannot see from Cloud ALM's own author field who or what acted. | CALM-12 and VIS-04 name the actor in the text; assign agent work items to the accountable person; name the service instance recognisably; S10. |
+| R19 | A project starts with one repository and several root packages (D28) and later wants or needs the abapGit path. | abapGit cannot pull that layout (F22). | GIT-09 keeps each package folder a complete abapGit tree; then either a common super-package, or mirror repositories per root package (DEP-19), or several repositories. |
+| R20 | Joule Studio agents can be invoked only as a named user, SAP's statements on general availability conflict, the set-up is a manual administrator task in SAP for Me, and the edition that can be called from outside lacks external MCP servers and document grounding. Pricing after the promotional period (ends 2026-12-31) is not known. | Support depends on SAP's delivery, which is why it is on the roadmap (D23); steps run with a person's authorisations; the agent cannot read ECF or git on its own. | AI-18 to AI-20 as later requirements; spike S12 when the topic is taken up. |
+| R21 | GitHub Copilot CLI has no identity that is not a person's outside GitHub Actions, except with the customer's own model key. | On Forgejo and GitLab the second adapter conflicts with AI-14. | AI-17 limits where it is offered; the reference adapter remains available everywhere. |
+| R22 | The files the ARC-1 path works with are not a complete abapGit repository. In the existing manual flow they are source files with abapGit-like names, without abapGit's metadata files, and tables are kept as source where abapGit uses a metadata file (section 11.1). ARC-1 writes a defined set of object types (programs, classes, interfaces, function groups, CDS objects, behaviour and service definitions, tables, domains, data elements, message classes). | GIT-09 asks for a complete abapGit tree per package; without it the abapGit adapter cannot pull the repository, and object types outside the set cannot be deployed on the starting path. | Decided: complete abapGit format (D36), so the gap is closed by the adapter translating abapGit's metadata files (DEP-04). S2 has to prove that translation on a real project, including tables and metadata objects; DEP-04 pre-check for object types outside the set. |
+| R23 | ARC-1 can read table contents and create customizing transport requests, but its documentation shows no way to write configuration entries; SAP standard configuration is made in the system's own configuration tools. Reading configuration tables can expose business data. | The factory can propose, hand over and verify configuration, not perform it (CFG-06 stays later). | CFG-04 keeps the person in the system; CFG-03 limits reading to a list of tables; watch ARC-1 and SAP for a write interface. |
+
+## 11. Open points
+
+Spikes needed before design:
+
+| ID | Question |
+| --- | --- |
+| S1 | Reading Cloud ALM at intervals on a real tenant: which changes move the change time of a task and the modification time of a feature (status, sub-status, approval state, tags, custom fields, assignee, comments, links); how deletions show; whether the approval state of a requirement can be set through the interface without Cloud ALM's workflow integration; request volume for a realistic number of projects. Webhook behaviour is examined only when CALM-18 is taken up. |
+| S2 | ABAP deployment paths on on-premise S/4HANA. ARC-1: which object types of a real project it can write from abapGit-format files, deletions and renames, and how its files compare with abapGit's own. abapGit pull triggered from a CI runner: mechanism (ARC-1's git tool, community wrappers, abapGit's new pull class, own handler), pull of an exact commit, authorisations, transport handling, error reporting; folder logic "full" with a super-package and with namespaces. Compare with gCTS. |
+| S3 | BTP ABAP Environment: ARC-1 writing from files and running ATC and ABAP Unit there; for the abapGit adapter, which interface brings code authored in git into the system and whether an exact commit can be pulled. |
+| S5 | Agent step contract proven with two different agent products for both step types, Claude Code and GitHub Copilot CLI, one of them through SAP AI Core; result validation where the product enforces no schema. |
+| S6 | Diff view for the first milestone (D37): whether the chosen editor loads inside a Fiori application hosted on BTP (size, security policy for its background workers), CDS highlighting, and the level of accessibility it reaches. |
+| S7 | Sandbox strategy for on-premise: separate system, separate client, or throwaway package; how to restore. For BTP ABAP Environment: time and cost of a throwaway system per run compared with a permanent sandbox. |
+| S9 | Transport state on a real landscape: what ARC-1 returns for a transport in the development system and in a system it was imported into, and whether that is enough to tell the environments apart; whether a deployment by Cloud ALM changes the modification time of the feature; whether the role assignments of a feature, which the live metadata lists with user and time, show who moved it. |
+| S10 | How ECF's writes appear in the Cloud ALM UI on a real tenant: author shown for comments and objects created through the API; whether links and external references of features are displayed and clickable; whether comments on features can already be read and written through the interface, and whether they can be changed and deleted like task comments; where external integration items of a project appear; whether custom fields must be set up per project before they show; whether comments written through the API notify users; whether members of a Cloud ALM project team can be matched to ECF users. |
+| S11 | Sign-in: which token claim equals the Cloud ALM user id and assignee, for users kept in IAS and for users of a corporate identity provider behind IAS; which identifier is stable enough to store with an approval; whether an application outside BTP can be registered in IAS for sign-in and under which licence terms; session handling for the UI without the SAP application router. |
+
+### 11.1 Results of the first spikes
+
+Run on 2026-11-28 against the Cloud ALM tenant in region eu20 and the ABAP system A4H. Test objects
+in Cloud ALM are marked "ECF spike" and "safe to delete".
+
+| Spike | Result | Still open |
+| --- | --- | --- |
+| S1 Reading Cloud ALM | **Task:** status, title, a custom field and the approval state of a requirement move the change time and are found by the read with a change-time filter. Tags, a new or changed comment and a new or renamed link do not move it. **Feature:** a priority change moves the modification time (resolution one second); a new link or external reference does not. **Approval:** a requirement can be set to "Ready for Approval" and then to Approved through the interface without Cloud ALM's workflow integration; after that the interface refuses any other approval state. **Volume:** one reading cycle for one project is two requests and took half a second. | Status change of a feature, sub-status and assignee of a task, a tag change on a feature made in the UI, and deletions were not tested. |
+| S10 Visibility | A comment written through the interface carries the author "EXTERNAL_API"; comments can be changed in place. A task returns no field that says who created or changed it. Links on tasks can be renamed; a feature keeps a link and an external reference with id, name and address. Creating an external integration item on the project was refused (403) with the present service instance. The one team of the test project returned no members. **In the Cloud ALM UI:** the comment appears under "Recent Comments" with the author "API", the mark "Edited" and its formatting; the task shows "Created" and "Changed" with the author "System"; tags appear as labels on the task and the task list offers a filter by tag; the link on a task and on a feature appears under "References" with its name and opens the address. The external reference of a feature is not shown in that section. The feature page has a comments button, so comments on features exist in the UI. | Where the UI shows a custom field and whether it needs set-up per project; where an external reference of a feature appears, if anywhere; whether a comment written through the interface notifies users; which scope the external integration item needs; team members through the roles of a team. |
+| S2 Deployment through ARC-1, small case | In a local package on A4H, an interface and a class with a local test class were created from files, activated together, read back with unchanged source, changed, renamed (created under the new name, old one deleted) and deleted. ABAP Unit ran on the system and reported the passing and the failing case correctly. **Finding:** the system deleted an interface that an active class still used, without refusing. **Finding:** the files of the existing manual flow are not complete abapGit repositories (R22). | Tables, CDS objects and metadata objects from files, a transportable package with a transport request, a real project, and the comparison with files written by abapGit. |
+| abapGit translator (design spike SP-2) | Files in abapGit format (a domain, two data elements, a table, a structure) were translated into ARC-1 writes and deployed on A4H. Nothing in the files lacked a counterpart, and the dictionary matched the files field by field afterwards. A transportable package with a transport request works when the request carries the matching target. **Findings:** the system rejects labels longer than their declared length, which the files do not show offline; a deletion in a transportable package leaves a directory entry until its transport is released. Details in `architecture.md`, section 10.3. | Table features the sample lacked; comparison with files written by abapGit itself. One empty test package, ZECF_SP2, is left on A4H. |
+
+Consequences drawn in this draft: CALM-04, R3, R22, DEP-04 and F5 are updated. For GOV-11, the Tasks
+interface gives no way to read who changed a status, so the Cloud ALM channel cannot attribute a
+decision on a task today.
+
+Not in this list: S4 was dropped with D31. S8 (Cloud ALM workflow hooks) waits for webhooks
+(CALM-18), and S12 (Joule Studio agents called through the Agent Gateway) for the roadmap item (D23).
+
+Questions to the product owner: none open. The answers given are the decisions of section 3.
+
+## 12. Sources
+
+Local:
+
+- Cloud ALM OpenAPI specifications in `../calmcp/YAML/` (Tasks 1.0.31, Features 1.0.6, Documents 1.0.4, Projects, Resource Changes).
+- `../calmcp/README.md` and `../calmcp/docs/UPDATES.md`: verified API behaviour, update limits, rich text and image handling.
+- `../calm-api-findings/calm-api-findings-2026-11-04.md`: tenant-tested defects of the Cloud ALM APIs.
+- `research-software-factory.md` (this folder): earlier research on a GitHub-centred factory with Claude; source of the requirements on the design as pull request, the independent reviewer, agent roles in the repository, who may start generation, rework by comment, collisions, the system context document and organisation credentials, and of the licensing and network facts behind D9.
+- `../demo/RUNSHEET.md`: the manual flow (requirement, local ABAP files, abaplint, transpiled tests, ARC-1, ATC, document) that ECF turns into a governed process.
+
+SAP Cloud ALM:
+
+- API Guide for SAP Cloud ALM, pages on webhooks, subscriptions, external workflows, rate limits and authentication: https://help.sap.com/docs/CloudALM/fe419bfabbdc46dfbddbfd78b21483d5/
+- External API Management: https://help.sap.com/docs/cloud-alm/applicationhelp/external-api-management
+- Joule agents in Cloud ALM (operations only): https://support.sap.com/en/alm/sap-cloud-alm/operations/expert-portal/joule-agentic.html
+
+SAP development and policy:
+
+- SAP API Policy: https://help.sap.com/doc/sap-api-policy/latest/en-US/API_Policy_latest.pdf
+- SAP API Policy FAQ v1.3: https://d.dam.sap.com/x/UL9AiqH/SAP_API_Policy_FAQ_v1.3_June.pdf
+- ARC-1 on the API Policy: https://docs.arc-1-mcp.com/sap-api-policy-and-architecture/
+- abapGit documentation, background mode and API: https://docs.abapgit.org/
+- gCTS with bring-your-own-git on BTP ABAP Environment: https://developers.sap.com/tutorials/abap-environment-gcts-byog.html
+- abaplint rules: https://rules.abaplint.org/ ; ABAP cleaner: https://github.com/SAP/abap-cleaner
+- Project Piper status: https://github.com/SAP/jenkins-library , https://github.com/SAP/project-piper-action
+- Project Piper, read at commit `9d368f4` (2026-11-11) for section 4.1: `resources/metadata/`, `resources/com.sap.piper/pipeline/`, `pkg/orchestrator`, `pkg/piperenv`, `pkg/toolrecord`, `pkg/abaputils`, `pkg/gcts`, `documentation/docs/configuration.md`, `LICENSE` (Apache-2.0)
+- ABAP code generation benchmark: https://arxiv.org/abs/2601.15188
+- SAP on agentic ABAP: https://news.sap.com/2026/08/with-agentic-ai-abap-takes-evolution-to-the-next-level/
+- CAP lint: https://cap.cloud.sap/docs/tools/cds-lint/ ; UI5 linter: https://github.com/SAP/ui5-linter
+- FlashPipe for Integration Suite: https://engswee.github.io/flashpipe/flashpipe-cli.html
+
+Git providers and agents:
+
+- GitHub workflow dispatch returning run ids: https://github.blog/changelog/2026-02-19-workflow-dispatch-api-now-returns-run-ids
+- GitHub check runs: https://docs.github.com/en/rest/checks/runs
+- Forgejo Actions reference: https://forgejo.org/docs/latest/user/actions/reference/
+- GitLab pipeline triggers: https://docs.gitlab.com/ci/triggers
+- Claude Code headless mode and gateways: https://code.claude.com/docs/en/headless.md , https://code.claude.com/docs/en/llm-gateway.md
+- LiteLLM provider for SAP generative AI hub: https://docs.litellm.ai/docs/providers/sap
+
+Sign-in, abapGit and further agent products:
+
+- CAP authentication: https://cap.cloud.sap/docs/node.js/authentication , https://cap.cloud.sap/docs/guides/security/authentication
+- Cloud ALM Projects API 1.0.12 and Tasks API 1.0.31 (local specifications): user id of team members and assignees
+- MCP authorisation: https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization
+- abapGit changelog and issues: https://raw.githubusercontent.com/abapGit/abapGit/main/changelog.txt , https://github.com/abapGit/abapGit/issues/1237 , https://github.com/abapGit/abapGit/issues/7052 , https://github.com/abapGit/abapGit/pull/7883 , https://github.com/abapGit/abapGit/pull/8023
+- abapGit programming interface and background mode: https://docs.abapgit.org/development-guide/api/api.html , https://docs.abapgit.org/user-guide/repo-settings/background-mode.html
+- SAP documentation on software components and own git (repository `SAP-docs/btp-cloud-platform`): `docs/50-administration-and-ops/bring-your-own-git-994c961.md`, `docs/50-administration-and-ops/software-component-lifecycle-management-59656c2.md`
+- Joule Studio agents: https://help.sap.com/docs/joule-studio/joule-studio/agents
+- SAP Agent Gateway, invoking agents: https://help.sap.com/docs/CROSS_DOMAIN_AGENTS/4d8be6737cf24797bf753cbcc6e2288f/418a00aac347473e866cb7987119b9f9.html , https://architecture.learning.sap.com/news/2026/10/27/a2a-agent-gateway-interoperability
+- GitHub Copilot CLI: https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-programmatic-reference , https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli
+- A2A 1.0: https://a2a-protocol.org/latest/blog/2026/03/12/a2a-protocol-ships-v10-production-ready-standard-for-agent-to-agent-communication/
+
+Platform and governance:
+
+- CAP event queues: https://cap.cloud.sap/docs/node.js/event-queues.md
+- UI5 code editor control: https://ui5.github.io/docs/08_More_About_Controls/code-editor-cc467b9.html
+- EU AI Act omnibus summary: https://www.orrick.com/en/Insights/2026/07/EU-AI-Act-Update-Digital-Omnibus-Finalizes-8-Compliance-Changes
+- Prior art overview of spec-driven tools: https://martinfowler.com/articles/exploring-gen-ai/sdd-3-tools.html
+
+## Appendix: renumbered requirement ids
+
+Ids of drafts 0.1 to 0.11 that changed in this consolidation, as old → new. Ids not listed kept
+their number. Decisions, findings, risks and spikes keep their numbers; assumptions were renumbered
+(old A3, A4, A6 are now A1, A2, A3).
+
+| Area | Changed ids |
+| --- | --- |
+| CALM | 06 → 05, 08 → 06, 09 → 07, 10 → 08, 11 → 09, 12 → 10, 13 → 11, 14 → 12, 15 → 13, 16 → 14, 17 → 15, 18 → 16, 19 → 17, 05 → 18, 07 → 19 |
+| TPL | 21 → 16, 22 → 17, 23 → 18, 18 → 19, 19 → 20, 20 → 21, 16 → 22, 17 → 23 |
+| SOL | 07 → 03, 03 → 04, 04 → 05, 05 → 06, 06 → 07 |
+| GIT | 06 → 05, 07 → 06, 08 → 07, 09 → 08, 15 → 09, 12 → 11, 11 → 12, 05 → 14, 14 → 15 |
+| TEC | 04 → 03, 05 → 04, 06 → 05, 09 → 06, 10 → 07, 11 → 08, 03 → 09, 07 → 10, 08 → 11 |
+| DEP | 19 → 04, 04 → 05, 15 → 06, 06 → 07, 17 → 08, 05 → 09, 16 → 10, 18 → 11, 07 → 12, 08 → 14, 09 → 15, 10 → 16, 11 → 17, 12 → 18, 20 → 19, 14 → 20 |
+| UI | 17 → 02, 18 → 03, 19 → 04, 20 → 05, 21 → 06, 02 → 07, 03 → 08, 04 → 09, 05 → 10, 06 → 11, 07 → 12, 08 → 13, 09 → 14, 10 → 15, 11 → 16, 12 → 17, 15 → 18, 16 → 19, 13 → 20, 14 → 21, 22 → VIS-20 |
+| AI | 16 → 15, 17 → 16, 21 → 17, 15 → 21 |
+| VIS | 20 → 06, 06 → 07, 07 → 08, 08 → 09, 09 → 10, 10 → 11, 11 → 12, 12 → 13, 13 → 14, 14 → 15, 15 → 16, 16 → 17, 17 → 18, 18 → 19, 19 → 21 |
+| NFR | 18 → 02, 02 → 03, 03 → 04, 04 → 05, 05 → 06, 06 → 07, 07 → 08, 08 → 09, 09 → 10, 10 → 11, 11 → 12, 12 → 13, 13 → 14, 17 → 15, 14 → 16, 15 → 17, 16 → 18 |
