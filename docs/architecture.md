@@ -652,11 +652,35 @@ All eight were confirmed on 2026-11-28 as proposed.
 | --- | --- | --- |
 | SP-1 | CAP event queue and scheduled tasks on PostgreSQL with two instances: no overlap of the reader, behaviour when an instance dies mid-step, behaviour during blue-green deployment, model calls of several minutes inside a handler. | Packages 3, 4 |
 | SP-2 | abapGit translator. **Run on 2026-11-28, result in section 10.3:** feasible for domains, data elements, tables and structures, with a transportable package and a transport request. Remaining: table features the sample lacked (foreign keys, reference fields, includes, indexes, further languages) and the comparison with files written by abapGit itself. | Package 9, no longer blocking its start |
-| SP-3 | GitHub trust chain: dispatch on the default branch calling a pinned central workflow; runner group restricted to it; claims of the job identity token in that set-up; whether a push that touches workflow files is refused for every token involved; whether an App's review counts towards required approvals. | Package 7 |
+| SP-3 | GitHub trust chain. **Run on 2026-11-28 on GitHub-hosted runners, result in section 12.1:** dispatch, pinned step workflow, job identity token and the refusal of workflow-file pushes behave as designed. Remaining: runner groups restricted to the pinned workflow, the token on a self-hosted runner, rulesets, and whether an App's review counts towards required approvals; these need a paid GitHub plan and a registered App. | Package 7, no longer blocking its start |
 | SP-4 | Agent in the runner: the sandbox inside a container on a single-use runner; role files from outside the working copy; patch as output; behaviour at the turn and cost limits; names of the error states in the result. | Package 7 |
 | SP-5 | Diff view: the editor inside a Fiori elements custom page behind the application router's content security policy, with its workers served from the same origin; CDS highlighting. | Package 10 |
 | SP-6 | Raw request body for webhook signatures inside CAP, body size limits, and rate limiting at application level. | Package 6 |
 | SP-7 | Transport state through ARC-1 (requirements S9) and how a custom field shows in the Cloud ALM UI (requirements S10). | After M1 |
+
+### 12.1 Result of spike SP-3
+
+Run in `consetto/test-repo`, a private repository, with a dispatch workflow on the default branch
+that calls a step workflow pinned by commit.
+
+| Question | Result |
+| --- | --- |
+| Does a dispatch through the interface return the run? | Yes. With the option for run details the answer carries the run id and its addresses. |
+| What does the job identity token say? | Issuer and the audience ECF asked for; the immutable ids of repository and owner; branch and commit; `workflow_ref` naming the dispatch workflow on the default branch; `job_workflow_ref` and `job_workflow_sha` naming the step workflow **at the pinned commit**; run id and attempt; a token id; a lifetime of 300 seconds. |
+| Can the job's own token change a workflow file? | No. A push of an ordinary file was accepted, a push that touched a workflow file was refused by GitHub with the message that the workflows permission is missing. |
+| What happens when the dispatch names a branch that changed its own pipeline? | The branch's pipeline runs, including a step the branch added. This is the documented trap. The token shows it: `workflow_ref` and `job_workflow_ref` then name the branch, and `job_workflow_sha` is the branch's commit, not the pinned one. |
+| Are results retrievable with integrity? | Yes. The result file was stored as an artifact with a digest and fetched through the interface. |
+
+Consequences for the design, all of which confirm it:
+
+- ECF accepts a callback only if `job_workflow_sha` equals the commit it pinned, `workflow_ref` names the default branch, the repository id matches, and run id and commit match the dispatch it recorded. A run started from a tampered branch fails this check even though it executed.
+- The check on the callback is necessary but not sufficient: the tampered pipeline did run and could have misused whatever the job had. Restricting runners to the pinned workflow and keeping secrets in protected environments stay required, so that such a run obtains neither the model key nor SAP access.
+- The token lives five minutes. The step requests it immediately before reporting.
+
+What the spike also showed about the test set-up:
+
+- The organisation's plan does not offer branch rules for private repositories: the rules interface answered that an upgrade is needed. Required approvals, dismissal of stale approvals and the check of GIT-13 cannot be tested or used in `consetto/test-repo` as it is.
+- The repository's defaults give the job token write access and allow it to approve pull requests. The installation guide has to require read-only defaults and no approval right, and ECF has to check both settings, which the interface exposes.
 
 ## 13. Risks of the design
 
