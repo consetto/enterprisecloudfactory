@@ -679,6 +679,13 @@ Consequences for the design, all of which confirm it:
 - The check on the callback is necessary but not sufficient: the tampered pipeline did run and could have misused whatever the job had. Restricting runners to the pinned workflow and keeping secrets in protected environments stay required, so that such a run obtains neither the model key nor SAP access.
 - The token lives five minutes. The step requests it immediately before reporting.
 
+Added on 2026-11-29 with a self-hosted runner (an isolated Linux machine on the developer's Mac,
+`spikes/local-runner`): the job identity token is issued there as well and names the runner as
+self-hosted; a job reached the ABAP system A4H; the sandbox used for agent steps started with the
+network blocked and writes outside refused; the runner, registered for a single job, removed
+itself afterwards. A machine created without isolation saw every file of the Mac, so isolation of
+the runner's machine is a requirement of the installation, not a detail.
+
 What the spike also showed about the test set-up:
 
 - The organisation's plan does not offer branch rules for private repositories: the rules interface answered that an upgrade is needed. Required approvals, dismissal of stale approvals and the check of GIT-13 cannot be tested or used in `consetto/test-repo` as it is.
