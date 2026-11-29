@@ -19,11 +19,11 @@ Node.js 24 or newer.
     npm install
     npm run check     # lint, type check, tests
 
-| Path | Content |
-| --- | --- |
+| Path            | Content                                                         |
+| --------------- | --------------------------------------------------------------- |
 | `packages/core` | Core domain in plain TypeScript, without CAP or vendor packages |
-| `db` | Data model in CDS |
-| `spikes` | Throwaway code of the design spikes, kept as evidence |
-| `docs` | Requirements and architecture |
+| `db`            | Data model in CDS                                               |
+| `spikes`        | Throwaway code of the design spikes, kept as evidence           |
+| `docs`          | Requirements and architecture                                   |
 
 Licensed under Apache-2.0. Enterprise Cloud Factory is not an SAP product.
