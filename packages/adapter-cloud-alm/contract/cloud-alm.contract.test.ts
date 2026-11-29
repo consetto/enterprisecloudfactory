@@ -9,8 +9,10 @@
  * The file sets CALM_TENANT, CALM_REGION, CALM_CLIENT_ID and CALM_CLIENT_SECRET, like the env file
  * of calmcp. Use a test tenant. Never commit such a file, and never name a tenant in a test.
  */
+
+import { compareTimestamps, timestampBefore, type WorkItemKind } from '@ecf/core';
 import { describe, expect, it } from 'vitest';
-import { ConfigError, createCloudAlmClients } from '../src/index.ts';
+import { CloudAlmWorkItems, ConfigError, createCloudAlmClients } from '../src/index.ts';
 
 const envFile = process.env.ECF_CONTRACT_ENV_FILE;
 if (envFile) process.loadEnvFile(envFile);
@@ -49,7 +51,7 @@ describe.skipIf(!configured)('Cloud ALM, as Enterprise Cloud Factory reads it', 
           clientSecret: CALM_CLIENT_SECRET as string,
         },
         // A small share: these tests must not get in the way of people working in the tenant.
-        { share: { requests: 10, windowMs: 5000 } },
+        { share: { requests: 20, windowMs: 5000 } },
       )
     : undefined;
   const calm = () => clients as NonNullable<typeof clients>;
@@ -142,6 +144,86 @@ describe.skipIf(!configured)('Cloud ALM, as Enterprise Cloud Factory reads it', 
       );
       expect(newer.map((task) => task.id).sort()).toEqual(expected.map((task) => task.id).sort());
     }
+  });
+
+  describe('through the work item port', () => {
+    const port = () => new CloudAlmWorkItems(calm());
+    let projectId: string | undefined;
+
+    /** A project that has both tasks and features, found once. */
+    async function project(): Promise<string> {
+      if (projectId) return projectId;
+      const projects = (await calm().getRest('projects', '/projects')) as { id: string }[];
+      for (const candidate of projects.slice(0, 5)) {
+        const tasks = await port().readChanged('task', candidate.id);
+        const features = await port().readChanged('feature', candidate.id);
+        if (tasks.items.length > 0 && features.items.length > 0) {
+          projectId = candidate.id;
+          return candidate.id;
+        }
+      }
+      throw new Error('none of the first five projects has both tasks and features');
+    }
+
+    it('finds a project by its id, and none for an id Cloud ALM does not have', async () => {
+      const id = await project();
+      expect(await port().findProject(id)).toMatchObject({ id, name: expect.any(String) });
+      expect(await port().findProject('99999999-9999-4999-8999-999999999999')).toBeUndefined();
+    });
+
+    it.each<WorkItemKind>(['task', 'feature'])(
+      'reads every %s of a project in the names of ECF',
+      async (kind) => {
+        const id = await project();
+        const read = await port().readChanged(kind, id);
+        expect(read.complete).toBe(true);
+        expect(read.items.length).toBeGreaterThan(0);
+        for (const item of read.items) {
+          expect(item.kind).toBe(kind);
+          expect(item.projectId).toBe(id);
+          expect(item.type).toMatch(/^CALM[A-Z]+$/);
+          expect(typeof item.fields.title).toBe('string');
+          expect(typeof item.fields.status).toBe('string');
+          expect(Array.isArray(item.fields.tags)).toBe(true);
+        }
+        expect(new Set(read.items.map((item) => item.id)).size).toBe(read.items.length);
+      },
+    );
+
+    it.each<WorkItemKind>(['task', 'feature'])(
+      'reads the %ss changed after a time, and only those',
+      async (kind) => {
+        const id = await project();
+        const all = (await port().readChanged(kind, id)).items;
+        const sorted = [...all].sort((a, b) => compareTimestamps(b.changedAt, a.changedAt));
+        const newest = sorted[0] as (typeof all)[number];
+
+        // After the newest change: nothing. Cloud ALM takes the time with all its digits.
+        expect((await port().readChanged(kind, id, newest.changedAt)).items).toEqual([]);
+
+        // From one second before it: exactly the work items that changed after that bound.
+        const bound = timestampBefore(newest.changedAt, 1000);
+        const since = (await port().readChanged(kind, id, bound)).items;
+        const expected = all.filter((item) => compareTimestamps(item.changedAt, bound) > 0);
+        expect(since.map((item) => item.id).sort()).toEqual(expected.map((item) => item.id).sort());
+        expect(since.map((item) => item.id)).toContain(newest.id);
+      },
+    );
+
+    it.each<WorkItemKind>(['task', 'feature'])(
+      'reads the same %ss in several pages as in one',
+      async (kind) => {
+        const id = await project();
+        const whole = (await port().readChanged(kind, id)).items;
+        // Small pages, at most six of them, so that the read needs several requests.
+        const pageSize = Math.max(1, Math.ceil(whole.length / 3) - 1);
+        const paged = await new CloudAlmWorkItems(calm(), { pageSize }).readChanged(kind, id);
+        expect(paged.complete).toBe(true);
+        const key = (items: typeof whole) =>
+          items.map((item) => `${item.id} ${item.changedAt}`).sort();
+        expect(key([...paged.items])).toEqual(key([...whole]));
+      },
+    );
   });
 
   it('does not write: this connection was built to read', async () => {

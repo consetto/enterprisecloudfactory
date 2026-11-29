@@ -35,12 +35,19 @@ export type RunSql = (sql: string) => Promise<pg.QueryResult>;
 export function backend(options: BackendOptions = {}) {
   const env = cds.env as unknown as {
     requires: { db: { credentials: DatabaseCredentials } };
-    ecf?: { audit?: { verifyEvery?: string | false } };
+    ecf?: {
+      audit?: { verifyEvery?: string | false };
+      cloudAlm?: { readEvery?: string | false };
+    };
   };
   const schema = `ecf_test_${randomUUID().replaceAll('-', '')}`;
   const credentials = env.requires.db.credentials;
   credentials.schema = schema;
-  env.ecf = { audit: { verifyEvery: options.auditVerifyEvery ?? false } };
+  // Scheduled work runs only when a test starts it: a test decides when something is read.
+  env.ecf = {
+    audit: { verifyEvery: options.auditVerifyEvery ?? false },
+    cloudAlm: { readEvery: false },
+  };
 
   const admin = new pg.Client({
     host: credentials.host,

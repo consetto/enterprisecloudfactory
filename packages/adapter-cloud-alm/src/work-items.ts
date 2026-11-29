@@ -1,0 +1,260 @@
+/**
+ * Work items of SAP Cloud ALM for the work item port of the core domain.
+ *
+ * Here the names of Cloud ALM become the names of ECF, and here is the knowledge of how to read
+ * "everything that changed since" from interfaces that answer in pages.
+ */
+import {
+  ApiError,
+  type CalmClients,
+  isGuid,
+  type ODataCollection,
+  UnexpectedResponseError,
+} from '@consetto/calm-client';
+import {
+  type ChangedWorkItems,
+  type FieldValue,
+  isTimestamp,
+  type WorkItem,
+  type WorkItemKind,
+  type WorkItemPort,
+  type WorkItemProject,
+} from '@ecf/core';
+
+/** Rows asked for per request. */
+export const PAGE_SIZE = 500;
+
+/** How often a read of several pages is repeated to get two passes that agree. */
+const MAX_PASSES = 3;
+
+type CloudAlmRecord = Record<string, unknown>;
+
+const CUSTOM_FIELDS = Array.from({ length: 20 }, (_, n) => `customField${n + 1}`);
+
+/** Fields of a task ECF watches: ECF's name, and the name in the Tasks interface. */
+const TASK_FIELDS: readonly (readonly [string, string])[] = [
+  ['title', 'title'],
+  ['status', 'status'],
+  ['subStatus', 'subStatus'],
+  ['approvalState', 'approvalState'],
+  ['assignee', 'assigneeId'],
+  ['priority', 'priorityId'],
+  ['parent', 'parentId'],
+  ['release', 'releaseId'],
+  ['scope', 'scopeId'],
+  ['obsolete', 'obsolete'],
+  ['tags', 'tags'],
+  ...CUSTOM_FIELDS.map((name) => [name, name] as const),
+];
+
+/** Fields of a feature ECF watches: ECF's name, and the name in the Features interface. */
+const FEATURE_FIELDS: readonly (readonly [string, string])[] = [
+  ['title', 'title'],
+  ['status', 'statusCode'],
+  ['assignee', 'responsibleId'],
+  ['priority', 'priorityCode'],
+  ['release', 'releaseId'],
+  ['scope', 'scopeId'],
+  ['workstream', 'workstreamId'],
+  ['tags', 'tags'],
+];
+
+const FEATURE_SELECT = [
+  'uuid',
+  'displayId',
+  'projectId',
+  'type',
+  'modifiedAt',
+  ...FEATURE_FIELDS.map(([, name]) => name),
+].join(',');
+
+function fieldValue(record: CloudAlmRecord, name: string, where: string): FieldValue {
+  const value = record[name];
+  if (value === undefined || value === null) return null;
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+    return value;
+  }
+  if (Array.isArray(value) && value.every((entry) => typeof entry === 'string')) {
+    return value as string[];
+  }
+  throw new UnexpectedResponseError(`${where}: field "${name}" has a value ECF cannot watch`);
+}
+
+function text(record: CloudAlmRecord, name: string, where: string): string {
+  const value = record[name];
+  if (typeof value !== 'string' || value === '') {
+    throw new UnexpectedResponseError(`${where}: "${name}" is missing`);
+  }
+  return value;
+}
+
+function workItem(
+  kind: WorkItemKind,
+  record: unknown,
+  names: { id: string; changedAt: string; fields: readonly (readonly [string, string])[] },
+): WorkItem {
+  if (typeof record !== 'object' || record === null || Array.isArray(record)) {
+    throw new UnexpectedResponseError(`Cloud ALM returned a ${kind} that is not an object`);
+  }
+  const row = record as CloudAlmRecord;
+  const id = text(row, names.id, `a ${kind}`);
+  const where = `${kind} ${id}`;
+  const changedAt = text(row, names.changedAt, where);
+  if (!isTimestamp(changedAt)) {
+    throw new UnexpectedResponseError(`${where}: "${names.changedAt}" is not a time in UTC`);
+  }
+  return {
+    kind,
+    id,
+    projectId: text(row, 'projectId', where),
+    type: text(row, 'type', where),
+    // A display id is assigned by Cloud ALM; where one is missing the key stands in for it.
+    displayId: typeof row.displayId === 'string' && row.displayId !== '' ? row.displayId : id,
+    changedAt,
+    fields: Object.fromEntries(
+      names.fields.map(([field, name]) => [field, fieldValue(row, name, where)]),
+    ),
+  };
+}
+
+/** A task of Cloud ALM as ECF's work item. Exported for tests. */
+export const taskFromCloudAlm = (record: unknown): WorkItem =>
+  workItem('task', record, { id: 'id', changedAt: 'lastChangedTimestamp', fields: TASK_FIELDS });
+
+/** A feature of Cloud ALM as ECF's work item. Exported for tests. */
+export const featureFromCloudAlm = (record: unknown): WorkItem =>
+  workItem('feature', record, { id: 'uuid', changedAt: 'modifiedAt', fields: FEATURE_FIELDS });
+
+/** What two passes over the same pages must agree on: which items, and when each last changed. */
+const fingerprint = (items: readonly WorkItem[]) =>
+  items
+    .map((item) => `${item.id} ${item.changedAt}`)
+    .sort()
+    .join('\n');
+
+export class CloudAlmWorkItems implements WorkItemPort {
+  private readonly clients: CalmClients;
+  private readonly pageSize: number;
+
+  /**
+   * @param clients The connection to the tenant.
+   * @param options `pageSize` exists for tests; Cloud ALM is asked for `PAGE_SIZE` rows.
+   */
+  constructor(clients: CalmClients, options: { pageSize?: number } = {}) {
+    this.clients = clients;
+    this.pageSize = options.pageSize ?? PAGE_SIZE;
+  }
+
+  async findProject(projectId: string): Promise<WorkItemProject | undefined> {
+    if (!isGuid(projectId)) return undefined;
+    try {
+      const project = (await this.clients.getRest('projects', `/projects/${projectId}`)) as {
+        id?: unknown;
+        name?: unknown;
+      };
+      if (project?.id !== projectId) return undefined;
+      return { id: projectId, name: typeof project.name === 'string' ? project.name : projectId };
+    } catch (error) {
+      // Not there, or not shown to the technical user: for ECF both mean it cannot be connected.
+      if (error instanceof ApiError && (error.status === 404 || error.status === 403)) {
+        return undefined;
+      }
+      throw error;
+    }
+  }
+
+  async readChanged(
+    kind: WorkItemKind,
+    projectId: string,
+    since?: string,
+  ): Promise<ChangedWorkItems> {
+    // Both values become part of a request; neither may carry anything but what it claims to be.
+    if (!isGuid(projectId)) throw new TypeError(`not a project id of Cloud ALM: "${projectId}"`);
+    if (since !== undefined && !isTimestamp(since)) {
+      throw new TypeError(`not a change time: "${since}"`);
+    }
+    const readPages = () =>
+      kind === 'task' ? this.readTasks(projectId, since) : this.readFeatures(projectId, since);
+
+    // One request is one moment in Cloud ALM. Several requests are not: between them a work item
+    // can change, appear or disappear, and rows then move between pages, so that one is returned
+    // twice and another not at all. Cloud ALM offers no snapshot and, for tasks, no sort order.
+    // Two passes that return the same items with the same change times were not disturbed.
+    let pass = await readPages();
+    if (pass.pages <= 1) return { items: pass.items, complete: true };
+    for (let attempt = 1; attempt < MAX_PASSES; attempt++) {
+      const next = await readPages();
+      if (fingerprint(next.items) === fingerprint(pass.items)) {
+        return { items: next.items, complete: true };
+      }
+      pass = next;
+    }
+    return { items: pass.items, complete: false };
+  }
+
+  private async readPaged(
+    readPage: (offset: number) => Promise<unknown[]>,
+    convert: (record: unknown) => WorkItem,
+    projectId: string,
+  ): Promise<{ items: WorkItem[]; pages: number }> {
+    const byId = new Map<string, WorkItem>();
+    let pages = 0;
+    for (let offset = 0; ; offset += this.pageSize) {
+      const rows = await readPage(offset);
+      pages += 1;
+      for (const row of rows) {
+        const item = convert(row);
+        if (item.projectId !== projectId) {
+          throw new UnexpectedResponseError(
+            `Cloud ALM returned ${item.kind} ${item.id} of another project than the one asked for`,
+          );
+        }
+        byId.set(item.id, item);
+      }
+      if (rows.length < this.pageSize) break;
+    }
+    return { items: [...byId.values()], pages };
+  }
+
+  private readTasks(projectId: string, since: string | undefined) {
+    const filter =
+      since === undefined ? '' : `&lastChangedTimestamp=${encodeURIComponent(`gt:${since}`)}`;
+    return this.readPaged(
+      async (offset) => {
+        const rows = await this.clients.getRest(
+          'tasks',
+          '/tasks',
+          `?projectId=${projectId}${filter}&limit=${this.pageSize}&offset=${offset}`,
+        );
+        if (!Array.isArray(rows)) {
+          throw new UnexpectedResponseError('Cloud ALM did not return a list of tasks');
+        }
+        return rows;
+      },
+      taskFromCloudAlm,
+      projectId,
+    );
+  }
+
+  private readFeatures(projectId: string, since: string | undefined) {
+    const filter = `projectId eq ${projectId}${since === undefined ? '' : ` and modifiedAt gt ${since}`}`;
+    return this.readPaged(
+      async (offset) => {
+        const page = (await this.clients.listOData('features', 'Features', {
+          filter,
+          select: FEATURE_SELECT,
+          // A fixed order, so that pages do not overlap by themselves.
+          orderby: 'modifiedAt asc,uuid asc',
+          top: this.pageSize,
+          skip: offset,
+        })) as ODataCollection<unknown> | undefined;
+        if (!Array.isArray(page?.value)) {
+          throw new UnexpectedResponseError('Cloud ALM did not return a list of features');
+        }
+        return page.value;
+      },
+      featureFromCloudAlm,
+      projectId,
+    );
+  }
+}

@@ -6,7 +6,7 @@ keeps all code in git, and reports the result back to Cloud ALM.
 
 Status: requirements and architecture are written, three design spikes have run, and the build of the
 first milestone has started with the foundation: the workspace and its quality gates, the backend
-skeleton on PostgreSQL, the audit record, and the connection to Cloud ALM.
+skeleton on PostgreSQL, the audit record, and the reading of work items from Cloud ALM.
 
 - [Requirements](docs/requirements.md)
 - [Architecture and design of the first milestone](docs/architecture.md)
@@ -27,6 +27,17 @@ The backend runs its TypeScript sources directly; there is no build step during 
 development and in tests, users are mocked: `viewer`, `contributor`, `approver`, `process-owner`,
 `administrator` and `auditor`, each with the role of that name and an empty password. Integration
 tests run against PostgreSQL only, each test file in a database schema of its own.
+
+To let the local backend read a Cloud ALM tenant, start it with the credentials of an API service
+instance in the environment, and connect a project as the mocked administrator:
+
+    node --env-file=/path/to/env-file node_modules/@sap/cds/bin/serve.js
+    curl -u administrator: -H 'content-type: application/json' \
+      -d '{"projectId":"<id of the Cloud ALM project>"}' \
+      http://localhost:4004/odata/v4/admin/connectProject
+
+The work items of the project are then read once a minute. `/odata/v4/admin/ReadingStatus` shows
+how far the reading has come. Without credentials the backend starts and reads nothing.
 
 Contract tests check what ECF relies on in the Cloud ALM interfaces against a real tenant. They
 only read, and are skipped unless a tenant is configured:

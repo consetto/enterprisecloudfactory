@@ -317,11 +317,40 @@ Rules that make this reliable:
 
 ### 7.2 Reading Cloud ALM
 
-1. Every interval (one minute by default), per connected project: read tasks changed since the last read; once for the tenant: read features changed since the last read. The spike measured two requests and half a second for one project.
-2. Compare each returned object with its stored state; derive transitions; store the new state. Changes ECF made itself are recognised by comparing with what it wrote (CALM-08).
-3. For each transition, ask the run engine whether a template trigger matches; start or advance runs.
-4. At a longer interval, read the watched objects completely, to catch tags, comments and links, which do not move the change time (section 11.1 of the requirements), and deletions.
-5. For work items a run is waiting on, read their comments at the short interval, because an answer given as a comment does not move the change time either.
+Only work items of connected projects are read. An administrator connects a project; ECF checks
+that Cloud ALM has it, and records who connected it in the audit record.
+
+1. Every interval (one minute by default), per connected project and per kind of work item (tasks
+   of all types, and features): read what changed since the newest change seen. That is two
+   requests per project and interval. Features are read per project as well, not once for the
+   tenant, so that a project has one reading position per kind and a newly connected project
+   starts with a clean baseline.
+2. The first read of a project is the baseline: every work item is stored, and nothing is called a
+   change. What was there before ECF looked starts nothing.
+3. Compare each returned work item with its stored state by a fingerprint of the watched fields;
+   note one transition per changed field, and store states, transitions and the new position in
+   one transaction. A work item that appears after the baseline is noted once, as appeared.
+4. Changes ECF made itself are recognised by the value: a module that writes a watched field notes
+   the value it writes, and a transition to exactly that value is ECF's own (CALM-08). Each note
+   explains one transition and runs out after a quarter of an hour.
+5. For each transition, ask the run engine whether a template trigger matches; start or advance
+   runs. The transitions are stored for this; the engine reads them from work package 4 on.
+6. At a longer interval, read the watched objects completely, to catch deletions and changes that
+   move no change time on an object the short read no longer returns (release 1, CALM-04).
+7. For work items a run is waiting on, read their comments at the short interval, because an
+   answer given as a comment does not move the change time either.
+
+What makes the short read safe:
+
+| Concern | Design |
+| --- | --- |
+| A change Cloud ALM shows late | Every read reaches back two minutes behind the newest change seen. A work item returned again has the same fingerprint and yields nothing, so reading a state twice has the result of reading it once. Within that overlap the read also finds changes that move no change time, such as tags. |
+| Answers in pages | Cloud ALM answers in pages, offers no snapshot and, for tasks, no sort order. One request is one moment; several are not, and rows can move between pages while they are read. A read that needs several requests is therefore repeated until two passes return the same work items with the same change times. If they never agree, what was read is stored, but the reading position stays, and the next read asks again from the same point. |
+| Two reads at once | Each reading position has a revision. A read notes it before it asks Cloud ALM and locks the position when it stores. If the revision has moved, another read stored in the meantime and this one gives way: storing it could put an older state over a newer one. |
+| A failed read | Stores nothing and moves nothing. The reason and the number of failures in a row are kept on the reading position and shown to administrators; the next interval tries again. One project's failure does not stop the others. |
+| Time | Change times are kept and compared as Cloud ALM writes them, with up to nine fraction digits. A task's change time has more digits than a JavaScript date can hold. |
+| No waiting transaction | The request to Cloud ALM runs outside any database transaction. |
+| Names | The core domain knows work items by ECF's names for their fields (status, approval state, assignee, tags, custom fields and so on). The Cloud ALM adapter translates. A record it cannot read fails the read; it is not stored in part. |
 
 ### 7.3 A text-only agent step
 

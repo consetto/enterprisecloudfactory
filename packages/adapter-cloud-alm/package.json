@@ -12,6 +12,7 @@
     "undici": "^8.14.0"
   },
   "dependencies": {
-    "@consetto/calm-client": "https://github.com/consetto/calmcp/releases/download/calm-client-v0.1.0/consetto-calm-client-0.1.0.tgz"
+    "@consetto/calm-client": "https://github.com/consetto/calmcp/releases/download/calm-client-v0.1.0/consetto-calm-client-0.1.0.tgz",
+    "@ecf/core": "*"
   }
 }

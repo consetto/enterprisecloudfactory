@@ -1,0 +1,255 @@
+import { MockAgent } from 'undici';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  CloudAlmWorkItems,
+  createCloudAlmClients,
+  featureFromCloudAlm,
+  taskFromCloudAlm,
+} from '../src/index.ts';
+
+const API = 'https://acme.eu10.alm.cloud.sap';
+const PROJECT = '11111111-1111-1111-1111-111111111111';
+const OTHER_PROJECT = '22222222-2222-2222-2222-222222222222';
+
+/** A task as the Tasks interface returns it in a list, reduced to what matters here. */
+const task = (n: number, changes: Record<string, unknown> = {}) => ({
+  id: `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`,
+  projectId: PROJECT,
+  title: `Requirement ${n}`,
+  type: 'CALMREQU',
+  status: 'CIPREQUOPEN',
+  subStatus: 'CREATED',
+  approvalState: null,
+  assigneeId: null,
+  assigneeName: null,
+  priorityId: 30,
+  parentId: null,
+  releaseId: null,
+  scopeId: null,
+  obsolete: false,
+  displayId: `3-${n}`,
+  tags: ['ECF'],
+  customField1: null,
+  customField2: 'ecf-stage:review',
+  lastChangedTimestamp: `2026-10-28T20:56:${String(n).padStart(2, '0')}.963333100Z`,
+  ...changes,
+});
+
+describe('work items of Cloud ALM in the names of ECF', () => {
+  it('translates a task and leaves out what ECF does not watch', () => {
+    expect(taskFromCloudAlm(task(7))).toEqual({
+      kind: 'task',
+      id: '00000000-0000-0000-0000-000000000007',
+      projectId: PROJECT,
+      type: 'CALMREQU',
+      displayId: '3-7',
+      changedAt: '2026-10-28T20:56:07.963333100Z',
+      fields: expect.objectContaining({
+        title: 'Requirement 7',
+        status: 'CIPREQUOPEN',
+        subStatus: 'CREATED',
+        approvalState: null,
+        assignee: null,
+        priority: 30,
+        obsolete: false,
+        tags: ['ECF'],
+        customField2: 'ecf-stage:review',
+        customField20: null,
+      }),
+    });
+    // The name of a person is not watched: the id is enough to see that the assignee changed.
+    expect(Object.keys(taskFromCloudAlm(task(7)).fields)).not.toContain('assigneeName');
+  });
+
+  it('translates a feature', () => {
+    const feature = featureFromCloudAlm({
+      uuid: 'e0e04d33-598b-4d0e-92eb-66791487867f',
+      displayId: '6-33',
+      title: 'Delivery note in two languages',
+      projectId: PROJECT,
+      modifiedAt: '2026-11-29T19:58:56Z',
+      scopeId: null,
+      statusCode: 'IN_REALIZATION',
+      priorityCode: 30,
+      type: 'CALMFEAT',
+      responsibleId: null,
+      releaseId: null,
+      workstreamId: 'NTOP',
+      tags: [],
+    });
+    expect(feature).toMatchObject({
+      kind: 'feature',
+      id: 'e0e04d33-598b-4d0e-92eb-66791487867f',
+      type: 'CALMFEAT',
+      displayId: '6-33',
+      changedAt: '2026-11-29T19:58:56Z',
+      fields: { status: 'IN_REALIZATION', priority: 30, workstream: 'NTOP', tags: [] },
+    });
+  });
+
+  it('refuses a record it cannot read instead of storing half of it', () => {
+    expect(() => taskFromCloudAlm(task(1, { id: undefined }))).toThrow(/"id" is missing/);
+    expect(() => taskFromCloudAlm(task(1, { lastChangedTimestamp: 'yesterday' }))).toThrow(
+      /not a time in UTC/,
+    );
+    expect(() => taskFromCloudAlm(task(1, { status: { code: 'x' } }))).toThrow(/cannot watch/);
+    expect(() => taskFromCloudAlm(task(1, { tags: [1, 2] }))).toThrow(/cannot watch/);
+    expect(() => taskFromCloudAlm('<html>')).toThrow(/not an object/);
+  });
+});
+
+describe('reading changed work items', () => {
+  let agent: MockAgent;
+  let port: CloudAlmWorkItems;
+
+  beforeEach(() => {
+    agent = new MockAgent();
+    agent.disableNetConnect();
+    agent
+      .get('https://acme.authentication.eu10.hana.ondemand.com')
+      .intercept({ path: '/oauth/token', method: 'POST' })
+      .reply(200, { access_token: 'tok', expires_in: 3600 })
+      .persist();
+    const clients = createCloudAlmClients(
+      { tenant: 'acme', region: 'eu10', clientId: 'id', clientSecret: 'secret' },
+      { dispatcher: agent },
+    );
+    port = new CloudAlmWorkItems(clients, { pageSize: 2 });
+  });
+
+  afterEach(async () => {
+    // A leftover answer is a request the code did not make. The token answer may stay unused: a
+    // read that is refused before anything is sent asks for no token either.
+    const unused = agent.pendingInterceptors().filter((answer) => answer.path !== '/oauth/token');
+    expect(unused.map((answer) => answer.path)).toEqual([]);
+    await agent.close();
+  });
+
+  const tasksPage = (offset: number, since: string | undefined, rows: unknown[]) =>
+    agent
+      .get(API)
+      .intercept({
+        path:
+          `/api/calm-tasks/v1/tasks?projectId=${PROJECT}` +
+          (since ? `&lastChangedTimestamp=${encodeURIComponent(`gt:${since}`)}` : '') +
+          `&limit=2&offset=${offset}`,
+      })
+      .reply(200, rows);
+
+  it('asks for the tasks of the project changed after the given time', async () => {
+    const since = '2026-10-28T20:00:00.000Z';
+    tasksPage(0, since, [task(1)]);
+    const read = await port.readChanged('task', PROJECT, since);
+    expect(read.complete).toBe(true);
+    expect(read.items.map((item) => item.displayId)).toEqual(['3-1']);
+  });
+
+  it('reads several pages twice and accepts them when both passes agree', async () => {
+    for (let pass = 0; pass < 2; pass++) {
+      tasksPage(0, undefined, [task(1), task(2)]);
+      tasksPage(2, undefined, [task(3)]);
+    }
+    const read = await port.readChanged('task', PROJECT);
+    expect(read.complete).toBe(true);
+    expect(read.items.map((item) => item.displayId).sort()).toEqual(['3-1', '3-2', '3-3']);
+  });
+
+  it('reads again when a work item changed between the pages', async () => {
+    // First pass: task 2 is on page one. It changes; in the second and third pass both agree.
+    tasksPage(0, undefined, [task(1), task(2)]);
+    tasksPage(2, undefined, [task(3)]);
+    const changed = task(2, { status: 'CIPREQUINP', lastChangedTimestamp: '2026-10-28T21:00:00Z' });
+    for (let pass = 0; pass < 2; pass++) {
+      tasksPage(0, undefined, [task(1), task(3)]);
+      tasksPage(2, undefined, [changed]);
+    }
+    const read = await port.readChanged('task', PROJECT);
+    expect(read.complete).toBe(true);
+    expect(read.items.find((item) => item.displayId === '3-2')?.fields.status).toBe('CIPREQUINP');
+  });
+
+  it('says so when the passes never agree, and still returns what it read', async () => {
+    for (let pass = 0; pass < 3; pass++) {
+      tasksPage(0, undefined, [task(1), task(2)]);
+      tasksPage(2, undefined, [task(3, { lastChangedTimestamp: `2026-10-28T21:00:0${pass}Z` })]);
+    }
+    const read = await port.readChanged('task', PROJECT);
+    expect(read.complete).toBe(false);
+    expect(read.items).toHaveLength(3);
+  });
+
+  it('returns a work item once when a page boundary moved it into two pages', async () => {
+    for (let pass = 0; pass < 2; pass++) {
+      tasksPage(0, undefined, [task(1), task(2)]);
+      tasksPage(2, undefined, [task(2), task(3)]);
+      tasksPage(4, undefined, []);
+    }
+    const read = await port.readChanged('task', PROJECT);
+    expect(read.items).toHaveLength(3);
+  });
+
+  it('asks for the features of the project in a fixed order', async () => {
+    const since = '2026-11-29T19:00:00Z';
+    agent
+      .get(API)
+      .intercept({
+        path: (path) => {
+          const url = new URL(path, API);
+          return (
+            url.pathname === '/api/calm-features/v1/Features' &&
+            url.searchParams.get('$filter') ===
+              `projectId eq ${PROJECT} and modifiedAt gt ${since}` &&
+            url.searchParams.get('$orderby') === 'modifiedAt asc,uuid asc' &&
+            url.searchParams.get('$top') === '2' &&
+            url.searchParams.get('$skip') === '0' &&
+            (url.searchParams.get('$select') ?? '').split(',').includes('statusCode')
+          );
+        },
+      })
+      .reply(200, {
+        value: [
+          {
+            uuid: 'e0e04d33-598b-4d0e-92eb-66791487867f',
+            displayId: '6-33',
+            title: 'F',
+            projectId: PROJECT,
+            modifiedAt: '2026-11-29T19:58:56Z',
+            statusCode: 'CREATED',
+            priorityCode: 30,
+            type: 'CALMFEAT',
+            tags: [],
+          },
+        ],
+      });
+    const read = await port.readChanged('feature', PROJECT, since);
+    expect(read).toMatchObject({ complete: true, items: [{ kind: 'feature', displayId: '6-33' }] });
+  });
+
+  it('refuses a work item of another project than the one it asked for', async () => {
+    tasksPage(0, undefined, [task(1, { projectId: OTHER_PROJECT })]);
+    await expect(port.readChanged('task', PROJECT)).rejects.toThrow(/another project/);
+  });
+
+  it('refuses an answer that is no list', async () => {
+    tasksPage(0, undefined, { error: 'x' } as never);
+    await expect(port.readChanged('task', PROJECT)).rejects.toThrow(/list of tasks/);
+  });
+
+  it('sends nothing for a project id or a time that is not one', async () => {
+    // No answer is announced: a request that left would fail differently.
+    await expect(port.readChanged('task', `${PROJECT}&type=CALMDEF`)).rejects.toThrow(TypeError);
+    await expect(port.readChanged('feature', "x' or 1 eq 1")).rejects.toThrow(TypeError);
+    await expect(port.readChanged('feature', PROJECT, '2026 or 1 eq 1')).rejects.toThrow(TypeError);
+    expect(await port.findProject('../tasks')).toBeUndefined();
+  });
+
+  it('finds a project, and reports one it cannot see as not there', async () => {
+    const projects = agent.get(API);
+    projects
+      .intercept({ path: `/api/calm-projects/v1/projects/${PROJECT}` })
+      .reply(200, { id: PROJECT, name: 'Rollout' });
+    projects.intercept({ path: `/api/calm-projects/v1/projects/${OTHER_PROJECT}` }).reply(404, '');
+    expect(await port.findProject(PROJECT)).toEqual({ id: PROJECT, name: 'Rollout' });
+    expect(await port.findProject(OTHER_PROJECT)).toBeUndefined();
+  });
+});

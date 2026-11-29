@@ -111,3 +111,10 @@ export function createCloudAlmClients(
     ...transport,
   });
 }
+
+export {
+  CloudAlmWorkItems,
+  featureFromCloudAlm,
+  PAGE_SIZE,
+  taskFromCloudAlm,
+} from './work-items.ts';
