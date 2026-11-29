@@ -6,7 +6,7 @@ keeps all code in git, and reports the result back to Cloud ALM.
 
 Status: requirements and architecture are written, three design spikes have run, and the build of the
 first milestone has started with the foundation: the workspace and its quality gates, the backend
-skeleton on PostgreSQL, and the audit record.
+skeleton on PostgreSQL, the audit record, and the connection to Cloud ALM.
 
 - [Requirements](docs/requirements.md)
 - [Architecture and design of the first milestone](docs/architecture.md)
@@ -28,18 +28,27 @@ development and in tests, users are mocked: `viewer`, `contributor`, `approver`,
 `administrator` and `auditor`, each with the role of that name and an empty password. Integration
 tests run against PostgreSQL only, each test file in a database schema of its own.
 
+Contract tests check what ECF relies on in the Cloud ALM interfaces against a real tenant. They
+only read, and are skipped unless a tenant is configured:
+
+    ECF_CONTRACT_ENV_FILE=/path/to/env-file npm run test:contract
+
+The file sets `CALM_TENANT`, `CALM_REGION`, `CALM_CLIENT_ID` and `CALM_CLIENT_SECRET`. Use a test
+tenant, and never commit the file.
+
 `/health` says that the process lives, `/ready` that it can work: the database answers and is
 deployed completely. Both answer without sign-in and without detail.
 
-| Path               | Content                                                             |
-| ------------------ | ------------------------------------------------------------------- |
-| `packages/core`    | Core domain in plain TypeScript, without CAP or vendor packages     |
-| `db`               | Data model in CDS, database deployment, PostgreSQL-specific objects |
-| `srv`              | Backend: CAP services and their handlers                            |
-| `test`             | Unit tests of the model and integration tests of the backend        |
-| `dev`              | Local development environment                                       |
-| `xs-security.json` | Roles as XSUAA delivers them; kept equal to the core by a test      |
-| `spikes`           | Throwaway code of the design spikes, kept as evidence               |
-| `docs`             | Requirements and architecture                                       |
+| Path                         | Content                                                             |
+| ---------------------------- | ------------------------------------------------------------------- |
+| `packages/core`              | Core domain in plain TypeScript, without CAP or vendor packages     |
+| `packages/adapter-cloud-alm` | Connection to SAP Cloud ALM, on the client shared with calmcp       |
+| `db`                         | Data model in CDS, database deployment, PostgreSQL-specific objects |
+| `srv`                        | Backend: CAP services and their handlers                            |
+| `test`                       | Unit tests of the model and integration tests of the backend        |
+| `dev`                        | Local development environment                                       |
+| `xs-security.json`           | Roles as XSUAA delivers them; kept equal to the core by a test      |
+| `spikes`                     | Throwaway code of the design spikes, kept as evidence               |
+| `docs`                       | Requirements and architecture                                       |
 
 Licensed under Apache-2.0. Enterprise Cloud Factory is not an SAP product.

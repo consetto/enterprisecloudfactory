@@ -14,14 +14,15 @@
   "scripts": {
     "lint": "biome check .",
     "format": "biome check --write .",
-    "typecheck": "tsc -p packages/core/tsconfig.test.json && tsc -p tsconfig.json",
+    "typecheck": "tsc -p packages/core/tsconfig.test.json && tsc -p packages/adapter-cloud-alm/tsconfig.test.json && tsc -p tsconfig.json",
     "test": "vitest run --project unit",
     "check": "npm run lint && npm run typecheck && npm run test && npm run test:integration",
     "start": "cds-serve",
     "db:up": "docker compose -f dev/postgres.yml up -d --wait",
     "db:down": "docker compose -f dev/postgres.yml down",
     "db:deploy": "node db/deploy.ts",
-    "test:integration": "vitest run --project integration"
+    "test:integration": "vitest run --project integration",
+    "test:contract": "vitest run --project contract"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",

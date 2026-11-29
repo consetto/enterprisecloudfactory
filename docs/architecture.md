@@ -223,6 +223,15 @@ image, its MTA and its Desktop bundle therefore did not change. The package brin
 query building, the error types, the connection settings and the request budget. It reads only
 unless the host switches creating and updating on, repeats no write, and follows no redirect.
 
+Each version of the client is a tarball attached to a release of calmcp, tagged
+`calm-client-v<version>`. ECF names that address as its dependency and its lock file pins the hash
+of the file; publishing to npm can follow. In ECF one package, `packages/adapter-cloud-alm`, imports
+the client, and a build check fails when any other code does. That package sets what is ECF's own:
+its name in hints for operators, its share of the tenant's request limit (a fifth by default), and
+reading only unless creating or changing is switched on. Contract tests in that package check the
+interface behaviour ECF relies on against a real tenant; they only read and are skipped where no
+tenant is configured, which includes the pipeline of the ECF repository.
+
 ## 6. Domain model
 
 ```mermaid
