@@ -215,8 +215,13 @@ Biome, Vitest, npm lock file):
 | `templates/` | Standard process templates |
 | `docs/` | Requirements, this document, decision records, operations guide |
 
-The shared Cloud ALM client lives in the calmcp repository as its own package and is consumed as a
-versioned dependency.
+The shared Cloud ALM client lives in the calmcp repository and is consumed as a versioned
+dependency, the package `@consetto/calm-client`. In calmcp it is one folder that stands on its own
+(`src/client`) and is compiled twice: into calmcp itself and into the package. calmcp's Docker
+image, its MTA and its Desktop bundle therefore did not change. The package brings authentication
+(client credentials, sandbox key, BTP Destination), one HTTP client per Cloud ALM service, OData
+query building, the error types, the connection settings and the request budget. It reads only
+unless the host switches creating and updating on, repeats no write, and follows no redirect.
 
 ## 6. Domain model
 
@@ -299,7 +304,7 @@ Rules that make this reliable:
 | Failures are visible | A message that keeps failing is parked after the retry limit and shown in an administrator view with the reason; nothing is dropped silently. |
 | An instance that dies mid-step does not strand the step | The queue does not recover such a message by itself (spike SP-1, section 12.2). Recovery is the engine's: every dispatched step has a deadline, a scheduled task turns an expired deadline into a new event, and a watchdog releases queue messages that were taken and never completed. Handlers are idempotent, so the repeated attempt has no second effect. |
 | Two instances give failover, not throughput | The instance that enqueues a message processes it; the other instance takes over only what is left behind (SP-1). Sizing is by instance size, not instance count. |
-| External calls are bounded | Cloud ALM calls pass a token bucket set to a share of the tenant limit (CALM-11). Git provider calls respect primary and secondary limits and use conditional requests. |
+| External calls are bounded | Cloud ALM calls pass a request budget set to a share of the tenant limit (CALM-11): at most a given number of requests in any window of five seconds. It is a sliding window and not a token bucket, because a bucket lets through up to twice its size within one window. The budget is per process; with several instances each gets its part of the share. Git provider calls respect primary and secondary limits and use conditional requests. |
 
 ### 7.2 Reading Cloud ALM
 
@@ -505,7 +510,7 @@ How the audit record is built (in the code since the foundation package):
 | AD-09 | CI jobs authenticate to ECF with their job identity token | No stored shared secret; claims bind the callback to the dispatched run | A secret per repository |
 | AD-10 | Separate agent job and system job with disjoint secrets | An agent never holds SAP access; a deployment never runs with an agent | One job for both |
 | AD-11 | Reference agent: Claude Code CLI, pinned, in its bare mode with external role files, schema-validated output, sandbox required. Text steps: the Messages interface with structured output. | Documented controls for CI; portable to other CI systems because it is a command, not a provider-specific action | The provider's GitHub Action (GitHub only) |
-| AD-12 | Cloud ALM through a client package extracted from calmcp, with a token bucket added | One place for interface knowledge (NFR-15) | A second client |
+| AD-12 | Cloud ALM through a client package extracted from calmcp, with a request budget added | One place for interface knowledge (NFR-15) | A second client |
 | AD-13 | ABAP deployment by ARC-1's command line at a pinned version, driven by an ECF translator from abapGit files | ARC-1 is used unchanged (D17); its commands have documented exit codes and report formats | ARC-1's library interface, which is marked experimental |
 | AD-14 | Fiori elements for OData V4 with custom pages; standalone application router | Matches Cloud ALM's look with little own UI code; no dependency on a launchpad subscription | Freestyle UI5 throughout; managed application router |
 | AD-15 | Own append-only, chained audit table; platform audit log as a second sink | The product's record must outlive platform retention and be exportable | Platform audit log as the record |
@@ -624,7 +629,7 @@ Each package ends with something that runs and is tested.
 | --- | --- | --- | --- |
 | 0 | Spikes | Section 12 | none |
 | 1 | Foundation | Repository, build, quality gates, CAP skeleton on PostgreSQL, deployment to BTP, sign-in, roles, audit table with chain, structured logs | none |
-| 2 | Cloud ALM client | Extraction from calmcp into a package, token bucket, contract tests against the tenant | none |
+| 2 | Cloud ALM client | Extraction from calmcp into a package, request budget, contract tests against the tenant | none |
 | 3 | Reading and state | Scheduled reading, state store, transition detection, own-write recognition | 1, 2 |
 | 4 | Templates and run engine | Schema, validator, engine with durable execution, deadlines, parked messages | 1 |
 | 5 | Text step and visibility | Agent port, Messages adapter, requirement review, activity entry, link, tag | 3, 4 |
