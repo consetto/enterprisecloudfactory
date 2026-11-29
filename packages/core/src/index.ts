@@ -12,4 +12,5 @@ export {
   hashEvent,
   type JsonValue,
   verifyChain,
-} from './audit/chain.js';
+} from './audit/chain.ts';
+export type { AuditEntry, AuditRecorder } from './audit/recorder.ts';

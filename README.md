@@ -5,8 +5,8 @@ ALM, runs them through a configurable process of AI steps, automated checks and 
 keeps all code in git, and reports the result back to Cloud ALM.
 
 Status: requirements and architecture are written, three design spikes have run, and the build of the
-first milestone has started with the foundation: the workspace, its quality gates, and the audit
-record of the core domain.
+first milestone has started with the foundation: the workspace and its quality gates, the backend
+skeleton on PostgreSQL, and the audit record.
 
 - [Requirements](docs/requirements.md)
 - [Architecture and design of the first milestone](docs/architecture.md)
@@ -14,16 +14,28 @@ record of the core domain.
 
 ## Working on it
 
-Node.js 24 or newer.
+Node.js 24 or newer, and Docker for the local PostgreSQL.
 
     npm install
-    npm run check     # lint, type check, tests
+    npm run db:up      # PostgreSQL in a container, reachable from this machine only
+    npm run check      # lint, type check, unit tests, integration tests
 
-| Path            | Content                                                         |
-| --------------- | --------------------------------------------------------------- |
-| `packages/core` | Core domain in plain TypeScript, without CAP or vendor packages |
-| `db`            | Data model in CDS                                               |
-| `spikes`        | Throwaway code of the design spikes, kept as evidence           |
-| `docs`          | Requirements and architecture                                   |
+    npm run db:deploy  # create or update the schema of the local database
+    npm start          # the backend on http://localhost:4004
+
+The backend runs its TypeScript sources directly; there is no build step during development. In
+development and in tests, users are mocked: `viewer`, `contributor`, `approver`, `process-owner`,
+`administrator` and `auditor`, each with the role of that name and an empty password. Integration
+tests run against PostgreSQL only, each test file in a database schema of its own.
+
+| Path            | Content                                                             |
+| --------------- | ------------------------------------------------------------------- |
+| `packages/core` | Core domain in plain TypeScript, without CAP or vendor packages     |
+| `db`            | Data model in CDS, database deployment, PostgreSQL-specific objects |
+| `srv`           | Backend: CAP services and their handlers                            |
+| `test`          | Unit tests of the model and integration tests of the backend        |
+| `dev`           | Local development environment                                       |
+| `spikes`        | Throwaway code of the design spikes, kept as evidence               |
+| `docs`          | Requirements and architecture                                       |
 
 Licensed under Apache-2.0. Enterprise Cloud Factory is not an SAP product.

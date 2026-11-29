@@ -31,7 +31,7 @@ export interface AuditSubject {
 
 /** The content of an event as its author supplies it. */
 export interface AuditEventInput {
-  /** ISO 8601 timestamp in UTC. */
+  /** ISO 8601 timestamp in UTC with millisecond precision, as `Date.prototype.toISOString` writes it. */
   readonly time: string;
   readonly actor: AuditActor;
   /** A stable verb in dotted form, for example `gate.decided`. */
@@ -56,7 +56,11 @@ export type ChainHead = Pick<AuditEvent, 'sequence' | 'hash'>;
 /** The predecessor hash of the first event of a chain. */
 export const GENESIS_HASH = '0'.repeat(64);
 
-const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/;
+/**
+ * One instant has exactly one accepted text. A store may keep the time in a timestamp column and
+ * must be able to write the same text again when it reads the event.
+ */
+const ISO_UTC_MILLIS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 
 /**
@@ -89,9 +93,18 @@ export function canonicalJson(value: unknown): string {
   }
 }
 
+function isCanonicalTime(time: unknown): boolean {
+  if (typeof time !== 'string' || !ISO_UTC_MILLIS.test(time)) return false;
+  const instant = new Date(time);
+  // Rejects dates that do not exist, such as 30 February, which `Date` would move to March.
+  return !Number.isNaN(instant.getTime()) && instant.toISOString() === time;
+}
+
 function assertInput(input: AuditEventInput): void {
-  if (!ISO_UTC.test(input.time) || Number.isNaN(Date.parse(input.time))) {
-    throw new TypeError(`time must be an ISO 8601 timestamp in UTC, got "${input.time}"`);
+  if (!isCanonicalTime(input.time)) {
+    throw new TypeError(
+      `time must be an ISO 8601 timestamp in UTC with milliseconds, got "${input.time}"`,
+    );
   }
   if (!['person', 'agent', 'system'].includes(input.actor.kind)) {
     throw new TypeError(`unknown actor kind "${input.actor.kind}"`);

@@ -1,0 +1,18 @@
+# PostgreSQL for local development and the integration tests.
+# Reachable from this machine only; the credentials are the defaults in package.json and are not
+# used anywhere else.
+name: ecf-dev
+services:
+  postgres:
+    image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    container_name: ecf-dev-pg
+    environment:
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "127.0.0.1:5433:5432"
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 20

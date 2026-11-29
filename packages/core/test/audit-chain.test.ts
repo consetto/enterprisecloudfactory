@@ -10,7 +10,7 @@ import {
 } from '../src/index.ts';
 
 const input = (n: number, details?: AuditEventInput['details']): AuditEventInput => ({
-  time: `2026-11-29T10:00:${String(n).padStart(2, '0')}Z`,
+  time: `2026-11-29T10:00:${String(n).padStart(2, '0')}.000Z`,
   actor: { kind: 'person', id: 'approver@example.test' },
   action: 'gate.decided',
   subject: { type: 'run', id: `run-${n}` },
@@ -81,9 +81,14 @@ describe('appendEvent', () => {
     expect(() => appendEvent(undefined, { ...input(1), time: '29.11.2026 10:00' })).toThrow(
       TypeError,
     );
-    expect(() =>
-      appendEvent(undefined, { ...input(1), time: '2026-11-29T10:00:00+01:00' }),
-    ).toThrow(TypeError);
+    for (const time of [
+      '2026-11-29T10:00:00+01:00',
+      '2026-11-29T10:00:00Z',
+      '2026-11-29T10:00:00.0000000Z',
+      '2026-02-30T10:00:00.000Z',
+    ]) {
+      expect(() => appendEvent(undefined, { ...input(1), time }), time).toThrow(TypeError);
+    }
     expect(() => appendEvent(undefined, { ...input(1), action: '' })).toThrow(TypeError);
     expect(() =>
       appendEvent(undefined, { ...input(1), actor: { kind: 'person', id: '' } }),

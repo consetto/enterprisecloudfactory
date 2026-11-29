@@ -120,7 +120,7 @@ flowchart TB
 
 | Unit | Technology | Scaling and state |
 | --- | --- | --- |
-| Backend | CAP Node.js 10 on Node 24, TypeScript compiled before deployment | Stateless processes, two or more instances; all state in PostgreSQL |
+| Backend | CAP Node.js 10 on Node 24, TypeScript (see AD-01) | Stateless processes, two or more instances; all state in PostgreSQL |
 | Database | PostgreSQL, through `@cap-js/postgres` | One instance per installation; backups by the platform |
 | Database deployer | CAP's generated deployer, automatic schema evolution for non-lossy changes | Runs once per deployment |
 | Application router | Standalone SAP application router | Stateless; sign-in, sessions, CSRF protection, content security policy |
@@ -418,7 +418,7 @@ Endpoint classes of the backend:
 
 ### 8.2 Identity and authorisation
 
-- **People** sign in through XSUAA at the application router (D29, D33). The backend uses CAP's standard authentication, so that changing the mechanism is configuration. CAP's own documentation now advises new projects to start with IAS; ECF keeps XSUAA as decided and isolates the choice.
+- **People** sign in through XSUAA at the application router (D29, D33). Users from a configuration file exist for development and tests only; the backend refuses to start with them on Cloud Foundry or Kubernetes. The backend uses CAP's standard authentication, so that changing the mechanism is configuration. CAP's own documentation now advises new projects to start with IAS; ECF keeps XSUAA as decided and isolates the choice.
 - **Roles** are CDS roles, delivered as role templates and role collections: viewer, contributor, approver, process owner, administrator, auditor (NFR-01).
 - **Project access** is an ECF table. Entities carry a restriction that lets a user read only rows of projects the table grants. Because such restrictions do not cover every case in CAP, each action that changes state checks access again in its handler.
 - **Git accounts** are mapped to users through the organisation's single sign-on identity where the provider exposes it, otherwise by a mapping an administrator confirms.
@@ -444,6 +444,19 @@ Three layers, each with one purpose:
 Agent transcripts are large and contain code. They stay as job artifacts in the git provider under
 its retention, with digest and pointer in the audit record; a later release may copy them to an
 object store.
+
+How the audit record is built (in the code since the foundation package):
+
+| Concern | Design |
+| --- | --- |
+| Chain | Every event carries the hash of its predecessor and its own SHA-256 hash over a canonical form of its content. Sequence and hashes are computed in the core domain only. |
+| Time | Set by the store, never by the caller. One instant has exactly one accepted text (UTC with milliseconds), so the time can live in a timestamp column and still hash to the same value when read. |
+| One writer | One module of the backend writes the audit table. Other modules record through it; a build check fails when another module names the table. |
+| Atomic with the change | An event joins the transaction of the change it describes: both are stored, or neither. |
+| Concurrent appends | An append first locks one fixed row, then reads the newest event. Two transactions, on one or several instances, therefore never continue from the same predecessor. Appends are serialised; a transaction should record late and commit soon. |
+| Protection in the database | Triggers in PostgreSQL refuse update, delete and truncate of the audit table, and refuse an insert that does not continue the chain. They are deployed with the schema and can be redeployed at any time. |
+| Verification | The whole record is verified once a day by a scheduled task, and on request by an auditor. Each outcome is stored and written to the log. |
+| Limits | The owner of the database can drop the triggers; the chain then shows a change or a removal in the middle. Removing the newest events leaves a shorter chain that still verifies. For that case each verification writes the newest sequence and hash to the log, so a log system outside the database holds a copy to compare against. Comparing automatically, and the platform audit log as second sink, come with release 1. |
 
 ### 8.5 Observability and operations
 
@@ -471,7 +484,7 @@ object store.
 | --- | --- |
 | Unit | Core domain without CAP or network: template validation, state machine, policy, patch rules |
 | Contract | Each adapter against recorded and mocked interfaces; the Cloud ALM client also against the test tenant |
-| Integration | CAP services with mock users and an in-memory or containerised database |
+| Integration | CAP services with mock users on PostgreSQL in a container, each test file in a database schema of its own, deployed by the same program a deployment runs. No second database engine: the tests run on what production runs on. |
 | End to end | A scripted run against a test repository, the test tenant and A4H |
 | Security | Tests that try to change governing files, replay callbacks, approve as the wrong person, and apply patches outside scope; each must fail |
 | Agent quality | A reference set of requirements, designs and diffs with known defects, run per agent adapter (AI-03) |
@@ -481,7 +494,7 @@ object store.
 
 | ID | Decision | Why | Alternatives set aside |
 | --- | --- | --- | --- |
-| AD-01 | CAP Node.js 10 with TypeScript, compiled before deployment, Node 24 | Same language as calmcp and ARC-1; CAP's Node runtime has the event queue and scheduling ECF needs | CAP Java: no decisive advantage for this workload |
+| AD-01 | CAP Node.js 10 with TypeScript on Node 24. The sources use only syntax that Node can run directly by removing the types, so development and tests need no build; whether a deployment ships compiled JavaScript or the sources is decided with the deployment descriptor. | Same language as calmcp and ARC-1; CAP's Node runtime has the event queue and scheduling ECF needs | CAP Java: no decisive advantage for this workload |
 | AD-02 | PostgreSQL on every platform | The documented production path on BTP and the same engine in a container; multitenancy, which PostgreSQL lacks in CAP, is not needed | SAP HANA Cloud: not available off BTP |
 | AD-03 | Modular monolith with ports and adapters | One installation per customer; clear boundaries without distributed operation | Microservices: operational cost without benefit at this size |
 | AD-04 | Durable execution with CAP's persistent event queue and scheduled tasks; run state in own tables | No additional infrastructure; survives restarts; works off BTP | Redis-backed queue, BTP Job Scheduling (BTP only), a workflow engine such as Temporal or SAP Build Process Automation |
