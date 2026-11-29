@@ -1,0 +1,94 @@
+{
+  "xsappname": "ecf",
+  "tenant-mode": "dedicated",
+  "scopes": [
+    {
+      "name": "$XSAPPNAME.Viewer",
+      "description": "Sees runs, artifacts and findings of the projects they have access to."
+    },
+    {
+      "name": "$XSAPPNAME.Contributor",
+      "description": "Starts and stops runs, answers questions of agents, triggers rework."
+    },
+    {
+      "name": "$XSAPPNAME.Approver",
+      "description": "Decides at approval gates."
+    },
+    {
+      "name": "$XSAPPNAME.ProcessOwner",
+      "description": "Maintains process templates and activates their revisions."
+    },
+    {
+      "name": "$XSAPPNAME.Administrator",
+      "description": "Configures the installation: connections, project access, limits, the kill switch."
+    },
+    {
+      "name": "$XSAPPNAME.Auditor",
+      "description": "Reads the audit record and has it verified."
+    }
+  ],
+  "role-templates": [
+    {
+      "name": "Viewer",
+      "description": "Sees runs, artifacts and findings of the projects they have access to.",
+      "scope-references": ["$XSAPPNAME.Viewer"]
+    },
+    {
+      "name": "Contributor",
+      "description": "Starts and stops runs, answers questions of agents, triggers rework.",
+      "scope-references": ["$XSAPPNAME.Contributor"]
+    },
+    {
+      "name": "Approver",
+      "description": "Decides at approval gates.",
+      "scope-references": ["$XSAPPNAME.Approver"]
+    },
+    {
+      "name": "ProcessOwner",
+      "description": "Maintains process templates and activates their revisions.",
+      "scope-references": ["$XSAPPNAME.ProcessOwner"]
+    },
+    {
+      "name": "Administrator",
+      "description": "Configures the installation: connections, project access, limits, the kill switch.",
+      "scope-references": ["$XSAPPNAME.Administrator"]
+    },
+    {
+      "name": "Auditor",
+      "description": "Reads the audit record and has it verified.",
+      "scope-references": ["$XSAPPNAME.Auditor"]
+    }
+  ],
+  "role-collections": [
+    {
+      "name": "ECF Viewer",
+      "description": "Sees runs, artifacts and findings of the projects they have access to.",
+      "role-template-references": ["$XSAPPNAME.Viewer"]
+    },
+    {
+      "name": "ECF Contributor",
+      "description": "Starts and stops runs, answers questions of agents, triggers rework.",
+      "role-template-references": ["$XSAPPNAME.Contributor"]
+    },
+    {
+      "name": "ECF Approver",
+      "description": "Decides at approval gates.",
+      "role-template-references": ["$XSAPPNAME.Approver"]
+    },
+    {
+      "name": "ECF Process Owner",
+      "description": "Maintains process templates and activates their revisions.",
+      "role-template-references": ["$XSAPPNAME.ProcessOwner"]
+    },
+    {
+      "name": "ECF Administrator",
+      "description": "Configures the installation: connections, project access, limits, the kill switch.",
+      "role-template-references": ["$XSAPPNAME.Administrator"]
+    },
+    {
+      "name": "ECF Auditor",
+      "description": "Reads the audit record and has it verified.",
+      "role-template-references": ["$XSAPPNAME.Auditor"]
+    }
+  ]
+}

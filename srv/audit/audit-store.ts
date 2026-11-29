@@ -177,6 +177,12 @@ function verifyRowByRow(
   return { ok: true, count: verified, head };
 }
 
+/** Whether the database is ready for appends: the lock row of a complete deployment exists. */
+export async function auditStoreReady(): Promise<boolean> {
+  const lock = await cds.ql.SELECT.one.from(LOCK).where({ ID: LOCK_ID });
+  return lock !== undefined && lock !== null;
+}
+
 /** A row of `ecf.AuditVerifications`. */
 export interface AuditVerificationRow {
   ID: string;

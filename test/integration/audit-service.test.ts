@@ -25,6 +25,24 @@ describe('audit service', () => {
     expect(data).toEqual({ status: 'UP' });
   });
 
+  it('answers the readiness check without sign-in and without detail', async () => {
+    expect((await GET('/ready')).data).toEqual({ status: 'UP' });
+
+    // A database that was not deployed completely: the instance must not take requests.
+    await sql('DELETE FROM ecf_AuditChainLock');
+    try {
+      await GET('/ready');
+      expect.unreachable('an instance without a complete database reported ready');
+    } catch (error) {
+      const { response } = error as { response: { status: number; data: unknown } };
+      expect(response.status).toBe(503);
+      expect(response.data).toEqual({ status: 'DOWN' });
+    } finally {
+      await sql('INSERT INTO ecf_AuditChainLock (ID) VALUES (1)');
+    }
+    expect((await GET('/ready')).status).toBe(200);
+  });
+
   it('shows the record to an auditor', async () => {
     await recordAuditEvent({
       actor: { kind: 'agent', id: 'requirement-review' },

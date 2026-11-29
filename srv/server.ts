@@ -2,6 +2,7 @@
  * Start-up of the backend, on top of CAP's standard server.
  */
 import cds from '@sap/cds';
+import { readinessHandler } from './readiness.ts';
 import { unsafeSignIn } from './start-up-checks.ts';
 
 const LOG = cds.log('ecf');
@@ -15,6 +16,11 @@ function auditVerificationInterval(): string | false {
     ?.verifyEvery;
   return configured ?? '24h';
 }
+
+// Liveness is CAP's own /health. Readiness says more: the database answers and is deployed.
+cds.on('bootstrap', (app) => {
+  app.get('/ready', readinessHandler);
+});
 
 cds.once('served', async () => {
   const every = auditVerificationInterval();

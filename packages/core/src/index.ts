@@ -1,3 +1,4 @@
+export { isRole, ROLE_NAMES, ROLES, type Role } from './access/roles.ts';
 export {
   type AuditActor,
   type AuditEvent,
