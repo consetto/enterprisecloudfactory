@@ -297,6 +297,8 @@ Rules that make this reliable:
 | Nothing waits in memory | A run that waits for a person or a job is only a row. It resumes on an event: a decision, a webhook, a callback, or a state read from Cloud ALM. |
 | Every wait has a limit | Each step and gate has a deadline row; a scheduled task turns an expired deadline into an event (RUN-06, TPL-04). |
 | Failures are visible | A message that keeps failing is parked after the retry limit and shown in an administrator view with the reason; nothing is dropped silently. |
+| An instance that dies mid-step does not strand the step | The queue does not recover such a message by itself (spike SP-1, section 12.2). Recovery is the engine's: every dispatched step has a deadline, a scheduled task turns an expired deadline into a new event, and a watchdog releases queue messages that were taken and never completed. Handlers are idempotent, so the repeated attempt has no second effect. |
+| Two instances give failover, not throughput | The instance that enqueues a message processes it; the other instance takes over only what is left behind (SP-1). Sizing is by instance size, not instance count. |
 | External calls are bounded | Cloud ALM calls pass a token bucket set to a share of the tenant limit (CALM-11). Git provider calls respect primary and secondary limits and use conditional requests. |
 
 ### 7.2 Reading Cloud ALM
@@ -650,7 +652,7 @@ All eight were confirmed on 2026-11-28 as proposed.
 
 | ID | Question | Blocks |
 | --- | --- | --- |
-| SP-1 | CAP event queue and scheduled tasks on PostgreSQL with two instances: no overlap of the reader, behaviour when an instance dies mid-step, behaviour during blue-green deployment, model calls of several minutes inside a handler. | Packages 3, 4 |
+| SP-1 | CAP event queue and scheduled tasks on PostgreSQL with two instances. **Run on 2026-11-28, result in section 12.2:** exactly-once effects and a single scheduled task hold; a step interrupted by the death of its instance is not recovered by the queue, so the engine recovers it itself. Remaining: behaviour during blue-green deployment, and model calls of several minutes inside a handler. | Packages 3, 4, no longer blocking their start |
 | SP-2 | abapGit translator. **Run on 2026-11-28, result in section 10.3:** feasible for domains, data elements, tables and structures, with a transportable package and a transport request. Remaining: table features the sample lacked (foreign keys, reference fields, includes, indexes, further languages) and the comparison with files written by abapGit itself. | Package 9, no longer blocking its start |
 | SP-3 | GitHub trust chain. **Run on 2026-11-28 on GitHub-hosted runners, result in section 12.1:** dispatch, pinned step workflow, job identity token and the refusal of workflow-file pushes behave as designed. Remaining: runner groups restricted to the pinned workflow, the token on a self-hosted runner, rulesets, and whether an App's review counts towards required approvals; these need a paid GitHub plan and a registered App. | Package 7, no longer blocking its start |
 | SP-4 | Agent in the runner: the sandbox inside a container on a single-use runner; role files from outside the working copy; patch as output; behaviour at the turn and cost limits; names of the error states in the result. | Package 7 |
@@ -682,13 +684,38 @@ What the spike also showed about the test set-up:
 - The organisation's plan does not offer branch rules for private repositories: the rules interface answered that an upgrade is needed. Required approvals, dismissal of stale approvals and the check of GIT-13 cannot be tested or used in `consetto/test-repo` as it is.
 - The repository's defaults give the job token write access and allow it to approve pull requests. The installation guide has to require read-only defaults and no approval right, and ECF has to check both settings, which the interface exposes.
 
+### 12.2 Result of spike SP-1
+
+Run locally with `@sap/cds` 10.2.2 and `@cap-js/postgres` 3.1.3 on PostgreSQL 16, two instances on
+one database. The code is in `spikes/sp1-durable-execution`.
+
+| Question | Result |
+| --- | --- |
+| Is every step done exactly once with two instances alive? | Yes. 20 runs of 5 steps: 100 attempts, 100 effects, no step attempted twice, nothing left in the queue. |
+| Does the scheduled task stay single? | Yes. Both instances asked for the same named task; one row existed and one instance ran it every three seconds, with no overlap. When that instance was killed, the other ran it within 15 seconds. |
+| Is work shared between the instances? | No. The instance that received the request processed all 100 steps. |
+| What happens when an instance is killed mid-step? | The ten messages it was processing stayed marked as being processed. The surviving instance did not take them over in more than three minutes, with the queue's time-out set to 20 seconds, and also not after it had processed a new message for the same service. |
+| Why? | Read in the queue's code: taking a message sets only its status. A message that is being processed becomes available again only when the time of its last attempt is older than the time-out, and that time is written only after a failed attempt. A message whose first attempt is cut off has no such time and is never taken again. |
+| Can it be recovered? | Yes. After those ten messages were released by hand, the surviving instance completed all 40 steps in nine seconds. 50 attempts produced 40 effects and no duplicate, because the handler checks for the effect before writing it. |
+
+Consequences, taken into section 7.1:
+
+- The engine does not rely on the queue to recover an interrupted step. Its own deadlines and a watchdog do it, and idempotent handlers make the repeated attempt harmless. The watchdog changes rows in a table that belongs to CAP; it is a stopgap and the behaviour is to be reported to the CAP project.
+- A second instance is for failover, not for throughput.
+
+Not tested: two versions of the application on one database during a blue-green deployment; model
+calls of several minutes inside a handler; the same on SAP HANA. The last check, the scheduled task
+after a kill, was observed for 30 seconds instead of the planned 90, because the machine ran out of
+memory and its container engine stopped answering.
+
 ## 13. Risks of the design
 
 | Risk | Effect | Answer |
 | --- | --- | --- |
 | The abapGit translator meets table features the spike did not cover: foreign keys, reference fields, includes, indexes. | Tables with these features cannot be deployed until the translator handles them. | The spike showed the basic translation to be small and without loss. The pre-check stops before writing and names the feature; the features are added by need. |
 | Deletions in transportable packages leave directory entries until their transport is released (SP-2). | A sandbox cannot be restored cleanly by deleting; an abandoned run leaves traces. | Sandbox packages are local; deletions stay in the work item's transport request; ECF lists what an abandoned run left behind. |
-| The event queue behaves differently under two instances or blue-green than documented. | Double execution or stalls. | SP-1; all handlers idempotent by design; a fallback is one worker instance. |
+| CAP's event queue does not recover a message whose first attempt was cut off by the death of its instance (SP-1). | A step would wait forever. | Engine deadlines and a watchdog recover it; handlers are idempotent; report to the CAP project and drop the watchdog when fixed. |
+| Behaviour of the queue with two application versions during a blue-green deployment is untested. | Double execution or stalls during a deployment. | Test before the first productive deployment; until then deploy with a short stop. |
 | The patch round trip makes the generation loop slow. | Longer runs, higher cost. | The inner loop stays inside the job; only its result travels. |
 | Customers cannot restrict runner groups or network egress as required. | The agent job's isolation is weaker than designed. | The step verifies what it can and reports the rest in the run; the installation guide states the residual risk. |
 | CAP's TypeScript typings lag behind releases. | Friction in the backend. | Core domain is plain TypeScript; CAP types are confined to `srv/`. |

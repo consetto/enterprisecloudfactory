@@ -6,3 +6,4 @@ gen/
 .env
 .env.*
 !.env.example
+logs/
