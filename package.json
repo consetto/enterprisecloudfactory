@@ -1,0 +1,29 @@
+{
+  "name": "enterprise-cloud-factory",
+  "version": "0.0.0",
+  "private": true,
+  "description": "An open-source software factory for SAP and non-SAP development, integrated with SAP Cloud ALM",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "typecheck": "tsc -p packages/core/tsconfig.test.json && tsc -p tsconfig.test.json",
+    "test": "vitest run",
+    "check": "npm run lint && npm run typecheck && npm run test"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.9",
+    "@cap-js/cds-types": "^0.20.0",
+    "@sap/cds": "^10.2.2",
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

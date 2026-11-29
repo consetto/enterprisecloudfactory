@@ -1,0 +1,15 @@
+export {
+  type AuditActor,
+  type AuditEvent,
+  type AuditEventInput,
+  type AuditSubject,
+  appendEvent,
+  type ChainBreak,
+  type ChainHead,
+  type ChainVerification,
+  canonicalJson,
+  GENESIS_HASH,
+  hashEvent,
+  type JsonValue,
+  verifyChain,
+} from './audit/chain.js';
