@@ -9,6 +9,7 @@
  * describe a template that has passed that schema.
  */
 import type { Role } from '../access/roles.ts';
+import { APPROACHES, VERDICTS } from '../agents/requirement-review.ts';
 
 /** The version of the template format this code reads. */
 export const TEMPLATE_SCHEMA = 'ecf/template/v1';
@@ -68,6 +69,22 @@ interface StepBase {
   readonly limits?: StepLimits;
 }
 
+/**
+ * What an agent step can be given to read. The repository joins this list when ECF is connected
+ * to git.
+ */
+export const AGENT_INPUTS = [
+  /** The driving work item: its title and description. */
+  'work-item',
+  /** The titles of the other requirements of the project, to find duplicates. */
+  'project-requirements',
+  /** The documents linked to the work item in Cloud ALM. */
+  'linked-documents',
+  /** The work items related to it, and its links to the web by name and address. */
+  'linked-work-items',
+] as const;
+export type AgentInput = (typeof AGENT_INPUTS)[number];
+
 /** An AI agent generates something or reviews something (TPL-07, AI-01). */
 export interface AgentStep extends StepBase {
   readonly type: 'agent';
@@ -78,6 +95,10 @@ export interface AgentStep extends StepBase {
   readonly role: string;
   /** The file with the review criteria (REQ-04). */
   readonly criteria?: string;
+  /** Files with what the agent should know: guidelines, the system context (AI-07). */
+  readonly knowledge?: readonly string[];
+  /** What the agent reads beside its files. Everything its kind of step can read, when not set. */
+  readonly inputs?: readonly AgentInput[];
   /** The name of the result definition the agent's answer must match (AI-02). */
   readonly result: string;
   /** Where the result is shown to people. */
@@ -226,11 +247,8 @@ export interface ResultDefinition {
 export const RESULT_DEFINITIONS: Readonly<Record<string, ResultDefinition>> = {
   'requirement-review': {
     outputs: {
-      verdict: { type: 'enum', values: ['ready', 'needs-clarification', 'not-feasible'] },
-      approach: {
-        type: 'enum',
-        values: ['standard', 'configuration', 'extension', 'development', 'not-feasible'],
-      },
+      verdict: { type: 'enum', values: VERDICTS },
+      approach: { type: 'enum', values: APPROACHES },
     },
   },
 };

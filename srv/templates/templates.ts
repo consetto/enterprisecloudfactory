@@ -83,12 +83,16 @@ function installedResults(): Record<string, ResultDefinition> {
   return results;
 }
 
-/** The files a template refers to: the roles and criteria of its agent steps. */
+/** The files a template refers to: the roles, criteria and knowledge of its agent steps. */
 function referencedFiles(template: Template): string[] {
   const paths = template.stages.flatMap((stage) =>
     (stage.steps ?? []).flatMap((step) =>
       step.type === 'agent'
-        ? [step.role, ...(step.criteria === undefined ? [] : [step.criteria])]
+        ? [
+            step.role,
+            ...(step.criteria === undefined ? [] : [step.criteria]),
+            ...(step.knowledge ?? []),
+          ]
         : [],
     ),
   );

@@ -3,8 +3,17 @@
  */
 import path from 'node:path';
 import cds from '@sap/cds';
+import { configuredClaude, publicUrl } from './agents/claude.ts';
+import { RequirementReviewExecutor } from './agents/requirement-review.ts';
 import { configuredConnection, createWorkItemPort } from './cloud-alm/connection.ts';
-import { setTemplateSource, setWorkItemPort, templateSource, workItemPort } from './ports.ts';
+import {
+  setStepExecutor,
+  setTemplateSource,
+  setWorkItemPort,
+  stepExecutor,
+  templateSource,
+  workItemPort,
+} from './ports.ts';
 import { readinessHandler } from './readiness.ts';
 import { unsafeSignIn } from './start-up-checks.ts';
 import { FolderTemplates } from './templates/source.ts';
@@ -25,6 +34,16 @@ const settings = (): Settings => (cds.env as { ecf?: Settings }).ecf ?? {};
 // Liveness is CAP's own /health. Readiness says more: the database answers and is deployed.
 cds.on('bootstrap', (app) => {
   app.get('/ready', readinessHandler);
+  // The permanent address of a run (VIS-18), which ECF writes to work items. Until the UI
+  // exists it leads to the run as the run service returns it; sign-in is asked for there.
+  app.get('/runs/:id', (req, res) => {
+    const id = String(req.params.id);
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+      res.sendStatus(404);
+      return;
+    }
+    res.redirect(302, `/odata/v4/run/Runs(${id})?$expand=stages,steps,history,decisions`);
+  });
 });
 
 cds.once('served', async () => {
@@ -42,6 +61,25 @@ cds.once('served', async () => {
   if (!workItemPort()) {
     const connection = configuredConnection();
     if (connection) setWorkItemPort(createWorkItemPort(connection));
+  }
+  // Agent steps in the backend need a key for the model. Without one they cannot run, and a
+  // template that has one is refused when it is activated.
+  if (!stepExecutor('agent:backend')) {
+    const claude = configuredClaude();
+    if (claude) {
+      const url = publicUrl();
+      setStepExecutor(
+        'agent:backend',
+        new RequirementReviewExecutor(claude, url === undefined ? {} : { publicUrl: url }),
+      );
+      LOG.info('agent steps in the backend use the Claude API', {
+        model: claude.model,
+        endpoint: claude.endpoint,
+        writesToCloudAlm: workItemPort()?.writer !== undefined,
+      });
+    } else {
+      LOG.warn('no key for a model is configured: agent steps in the backend cannot run');
+    }
   }
   // How often the work items of connected projects are read (requirement CALM-02). `false`
   // switches the scheduled reading off.

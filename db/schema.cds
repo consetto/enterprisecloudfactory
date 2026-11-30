@@ -339,3 +339,90 @@ entity Decisions {
       /** The transition this decision was read from, when it came from Cloud ALM. */
       evidence  : Association to WorkItemTransitions;
 }
+
+/**
+ * One call of an AI agent for a step (requirement AI-08): what was asked of which model, what it
+ * cost, and how it ended. Written for every call, also for one that gave no answer.
+ */
+entity AgentInvocations {
+  key ID               : UUID;
+      run              : Association to Runs not null;
+      stage            : String(60)  not null;
+      round            : Integer     not null;
+      step             : String(60)  not null;
+      attempt          : Integer     not null;
+      product          : String(60)  not null;
+      /** The model that was asked, and the one that answered: another one when the request was passed on. */
+      model            : String(100) not null;
+      answeredBy       : String(100);
+      endpoint         : String(255) not null;
+      /** Fingerprints of the instructions, and of everything the agent was given to read. */
+      instructionsHash : String(64)  not null;
+      inputsHash       : String(64)  not null;
+      /** JSON list of what the agent was given: title, size, and whether it was untrusted material. No content. */
+      inputs           : LargeString not null;
+      /** `answered`, or why there was no answer: `declined`, `over-budget`, `no-answer`, `overdue`, `unavailable`, `invalid`. */
+      outcome          : String(20)  not null;
+      reason           : String(1000);
+      inputTokens      : Integer;
+      outputTokens     : Integer;
+      /** ECF's estimate in US dollars, from the tokens and the configured prices. Not an invoice. */
+      cost             : Decimal(12, 6);
+      costLimit        : Decimal(12, 6) not null;
+      /** The provider's identifier of the request. */
+      requestId        : String(100);
+      startedAt        : Timestamp   not null;
+      endedAt          : Timestamp   not null;
+}
+
+/**
+ * A result of a step that is kept (requirement TPL-09): here, in the database of ECF. Later
+ * stores are git and Cloud ALM documents.
+ */
+entity Artifacts {
+  key ID          : UUID;
+      run         : Association to Runs not null;
+      stage       : String(60)  not null;
+      round       : Integer     not null;
+      step        : String(60)  not null;
+      /** What it is, by the name of its result definition: `requirement-review`. */
+      kind        : String(60)  not null;
+      /** The result as canonical JSON. */
+      content     : LargeString not null;
+      hash        : String(64)  not null;
+      /** Whether an AI agent wrote it (GOV-07), and in which call. */
+      aiGenerated : Boolean     not null;
+      invocation  : Association to AgentInvocations;
+      createdAt   : Timestamp   not null;
+}
+
+/**
+ * What ECF wrote to a work item for a run: a comment, a link, a tag. Kept so that a comment is
+ * changed in place and nothing is written twice (requirements VIS-02, VIS-08, CALM-11).
+ */
+@assert.unique: {oncePerRunAndStage: [
+  run,
+  stage,
+  kind
+]}
+entity Publications {
+  key ID           : UUID;
+      run          : Association to Runs not null;
+      stage        : String(60)  not null;
+      /** `comment`, `link` or `tag`. */
+      kind         : String(10)  not null;
+      workItemKind : String(10)  not null;
+      workItem     : String(36)  not null;
+      /** The id the work item system gave what was written, where it gives one. */
+      externalId   : String(100);
+      writtenAt    : Timestamp   not null;
+      changedAt    : Timestamp;
+}
+
+/** Settings of the installation that an administrator changes while it runs. */
+entity Settings {
+  key name      : String(60);
+      value     : String(500) not null;
+      changedAt : Timestamp   not null;
+      changedBy : String(255) not null;
+}

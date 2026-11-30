@@ -16,11 +16,16 @@ import {
   type FieldValue,
   isTimestamp,
   type WorkItem,
+  type WorkItemDetail,
   type WorkItemKind,
   type WorkItemObject,
   type WorkItemPort,
   type WorkItemProject,
+  type WorkItemRef,
+  type WorkItemWriter,
 } from '@ecf/core';
+import { readFeatureDetail, readTaskDetail } from './detail.ts';
+import { CloudAlmWriter } from './writer.ts';
 
 /** Rows asked for per request. */
 export const PAGE_SIZE = 500;
@@ -139,6 +144,7 @@ const fingerprint = (items: readonly WorkItem[]) =>
 export class CloudAlmWorkItems implements WorkItemPort {
   private readonly clients: CalmClients;
   private readonly pageSize: number;
+  readonly writer?: WorkItemWriter;
 
   /**
    * @param clients The connection to the tenant.
@@ -147,6 +153,8 @@ export class CloudAlmWorkItems implements WorkItemPort {
   constructor(clients: CalmClients, options: { pageSize?: number } = {}) {
     this.clients = clients;
     this.pageSize = options.pageSize ?? PAGE_SIZE;
+    // ECF writes only where the connection was opened for creating and for changing.
+    if (clients.writeEnabled && clients.updateEnabled) this.writer = new CloudAlmWriter(clients);
   }
 
   /**
@@ -156,6 +164,12 @@ export class CloudAlmWorkItems implements WorkItemPort {
   objectOf(kind: WorkItemKind, type: string): WorkItemObject | undefined {
     if (kind === 'feature') return 'feature';
     return type === REQUIREMENT_TYPE ? 'requirement' : undefined;
+  }
+
+  readDetail(ref: WorkItemRef): Promise<WorkItemDetail | undefined> {
+    return ref.kind === 'task'
+      ? readTaskDetail(this.clients, ref, taskFromCloudAlm)
+      : readFeatureDetail(this.clients, ref, featureFromCloudAlm);
   }
 
   async findProject(projectId: string): Promise<WorkItemProject | undefined> {

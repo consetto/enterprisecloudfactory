@@ -81,21 +81,35 @@ describe('templates in a folder', () => {
 });
 
 describe('the templates delivered with ECF', () => {
-  it('are valid on an installation that can run no step yet', async () => {
+  it('are valid, with every file they refer to', async () => {
     const source = new FolderTemplates(join(ROOT, 'templates'));
     const names = await source.list();
-    expect(names).toContain('approval-only');
+    expect(names).toEqual(['approval-only', 'requirement-review']);
     for (const name of names) {
       const loaded = await source.load(name);
       const read = readTemplate(loaded?.text as string);
       expect(read.problems, name).toEqual([]);
       const template = read.template as NonNullable<typeof read.template>;
       expect(template.id, name).toBe(name);
+      const files = new Set<string>();
+      for (const step of template.stages.flatMap((stage) => stage.steps ?? [])) {
+        if (step.type !== 'agent') continue;
+        for (const path of [step.role, step.criteria, ...(step.knowledge ?? [])]) {
+          if (path !== undefined && (await loaded?.file(path)) !== undefined) files.add(path);
+        }
+      }
       const checked = validateTemplate(template, {
-        stepProblems: (step) => [`Nothing runs step "${step.id}".`],
-        fileExists: () => false,
+        stepProblems: () => [],
+        fileExists: (path) => files.has(path),
       });
       expect(checked.problems, name).toEqual([]);
     }
+  });
+
+  it('include one that needs nothing installed to run', async () => {
+    const source = new FolderTemplates(join(ROOT, 'templates'));
+    const loaded = await source.load('approval-only');
+    const { template } = readTemplate(loaded?.text as string);
+    expect(template?.stages.flatMap((stage) => stage.steps ?? [])).toEqual([]);
   });
 });

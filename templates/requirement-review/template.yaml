@@ -1,0 +1,42 @@
+# Requirement review: when a requirement is set to "Ready for Approval" in Cloud ALM, an AI agent
+# reviews it and ECF writes the review to the requirement as a comment. A person then decides on
+# the approval in Cloud ALM, as before. ECF only reads that decision.
+#
+# The review also says how the requirement is best met. Where SAP standard or configuration
+# covers it, or it is not feasible, the run ends there with a hand-over: nothing is to be built.
+#
+# What the agent is told is in the files next to this one. Adapt them to your project, above all
+# knowledge/system-context.md. The values of approvalState are written as Cloud ALM returns them.
+schema: ecf/template/v1
+id: requirement-review
+name: Requirement review
+
+start:
+  workItem: requirement
+  when: { field: approvalState, becomes: READY_4_APPR }
+
+stages:
+  - id: requirement-review
+    name: Requirement review
+    steps:
+      - id: review
+        name: AI review of the requirement
+        type: agent
+        mode: review
+        runs: backend
+        role: roles/requirement-reviewer.md
+        criteria: criteria/requirement.md
+        knowledge:
+          - knowledge/system-context.md
+          - knowledge/guidelines.md
+        inputs: [work-item, project-requirements, linked-documents, linked-work-items]
+        result: requirement-review
+        publish: { store: task-comment }
+        limits: { time: 10m, cost: 1.00 }
+    route:
+      by: review.approach
+      end: [standard, configuration, not-feasible]
+    gate:
+      approval: { channel: cloud-alm, field: approvalState, approved: APPROVED, rejected: REJECTED }
+      onReject: stop
+      timeLimit: 14d

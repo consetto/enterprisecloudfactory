@@ -1,5 +1,32 @@
 export { isRole, ROLE_NAMES, ROLES, type Role } from './access/roles.ts';
 export {
+  answerTokensWithin,
+  costOf,
+  highestCost,
+  type Price,
+  type TokenUsage,
+} from './agents/cost.ts';
+export {
+  type AgentAnswer,
+  AgentFailure,
+  type AgentFailureKind,
+  type AgentPort,
+  type AgentTask,
+  renderSections,
+  standingRules,
+  type TaskSection,
+} from './agents/port.ts';
+export {
+  APPROACHES,
+  type Approach,
+  REQUIREMENT_REVIEW_SCHEMA,
+  type RequirementReview,
+  type ReviewFinding,
+  readRequirementReview,
+  VERDICTS,
+  type Verdict,
+} from './agents/requirement-review.ts';
+export {
   type AuditActor,
   type AuditEvent,
   type AuditEventInput,
@@ -38,6 +65,8 @@ export { resultProblem } from './runs/results.ts';
 export { conditionMet, hasValue } from './runs/triggers.ts';
 export {
   type Accountable,
+  AGENT_INPUTS,
+  type AgentInput,
   type AgentStep,
   type Approval,
   type CheckStep,
@@ -80,7 +109,22 @@ export {
   type TemplateValidation,
   validateTemplate,
 } from './templates/validate.ts';
-export type { ChangedWorkItems, WorkItemPort, WorkItemProject } from './workitems/port.ts';
+export { cutText, escapeHtml, type PlainText, textOfHtml } from './text/html.ts';
+export {
+  entryMark,
+  type ReviewEntryContext,
+  renderReviewEntry,
+} from './visibility/requirement-review.ts';
+export type {
+  ChangedWorkItems,
+  LinkedDocument,
+  RelatedWorkItem,
+  WebLink,
+  WorkItemDetail,
+  WorkItemPort,
+  WorkItemProject,
+  WorkItemWriter,
+} from './workitems/port.ts';
 export {
   compareTimestamps,
   isTimestamp,

@@ -122,13 +122,20 @@ export function validateTemplate(
       if (step.type === 'agent') {
         // A new revision exists from here on, and no person has approved it yet.
         if (step.mode === 'generate') approvedByPerson = false;
-        for (const key of ['role', 'criteria'] as const) {
-          const path = step[key];
+        const files: [(string | number)[], string | undefined][] = [
+          [['role'], step.role],
+          [['criteria'], step.criteria],
+          ...(step.knowledge ?? []).map((path, index): [(string | number)[], string] => [
+            ['knowledge', index],
+            path,
+          ]),
+        ];
+        for (const [where, path] of files) {
           if (path === undefined) continue;
           if (!isInsidePath(path)) {
-            problem([...stepAt, key], `"${path}" is not a path inside the template's folder.`);
+            problem([...stepAt, ...where], `"${path}" is not a path inside the template's folder.`);
           } else if (support?.fileExists && !support.fileExists(path)) {
-            problem([...stepAt, key], `The file "${path}" is missing next to the template.`);
+            problem([...stepAt, ...where], `The file "${path}" is missing next to the template.`);
           }
         }
         if (!Object.hasOwn(results, step.result)) {

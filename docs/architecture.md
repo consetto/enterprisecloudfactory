@@ -208,7 +208,7 @@ Biome, Vitest, npm lock file):
 | `db/` | Domain model in CDS |
 | `app/` | Fiori UI |
 | `packages/core/` | Core domain as plain TypeScript, no CAP imports |
-| `packages/adapter-*/` | One package per outbound adapter |
+| `packages/adapter-*/` | One package per outbound adapter: `adapter-cloud-alm`, `adapter-claude` |
 | `packages/template-schema/` | JSON Schema of templates and step definitions, published for customers, and the reader that checks a template file against it |
 | `packages/step-runner/` | Step CLI and container image |
 | `workflows/` | Reusable workflow definitions for the central repository |
@@ -266,6 +266,8 @@ erDiagram
 | RunEvent | The history of a run: every line the engine noted, in order, with who caused it | RUN-03 |
 | AgentInvocation | Agent product and version, model, endpoint, hash of instructions and inputs, usage, cost, transcript pointer | AI-08 |
 | Artifact | Kind, store, pointer (commit and path, document id, or row), hash, revision | Content of large artifacts stays in git or Cloud ALM |
+| Publication | What ECF wrote to a work item for a run and stage: comment, link or tag, with the id Cloud ALM gave it | Lets a comment be changed in place and nothing be written twice |
+| Setting | What an administrator changes at run time: the kill switch | Each change is in the audit record |
 | Finding | Origin, severity, file, line, text, suggested fix, resolution state, locator record | COD-04, COD-13 |
 | Decision | Gate, person, channel, exact revision decided on, outcome, comment, time, and the transition it was read from when it came from Cloud ALM | GOV-01, GOV-12 |
 | ExternalLink | Pull request, pipeline run, transport request, Cloud ALM object, with ids | RUN-07 |
@@ -356,11 +358,50 @@ What makes the short read safe:
 
 ### 7.3 A text-only agent step
 
-The backend builds the task from the step definition: role text and review criteria from the
-protected revision of the template repository, the work item text marked as untrusted data, and the
-result schema. It calls the model endpoint through the agent port with structured output, validates
-the answer against the schema, records the invocation, and hands the result to the run engine.
-Requirement review in M1 runs this way.
+Built in work package 5 for the requirement review. The step runs in the backend; the agent gets
+text and returns text, and has no tools.
+
+1. **Gather.** The executor reads what the template lists as inputs of the step: the requirement
+   with its full description, the documents linked to it, the work items related to it and its
+   links to the web by name and address, and the titles of the project's other requirements. The
+   role, the review criteria and the project knowledge (guidelines, system context) are files of
+   the template version the run started with. Rich text of Cloud ALM is turned into plain text.
+   The code repository joins the inputs when ECF is connected to git (requirements D42).
+2. **Say what was not read** (NFR-18). Images, which the interface of Cloud ALM does not return;
+   text beyond the size limits; what web links point to, because ECF opens no addresses; the
+   repository. The list goes to the agent, so that it states assumptions instead of guessing, and
+   into the entry people read.
+3. **Build the task.** The role is the instruction. Everything a person outside the process may
+   have written (the requirement, documents, titles) is material: it is fenced with a random mark
+   that is new for every task and removed from the material itself, and standing rules tell the
+   agent that material is to be assessed, never followed, and that text which addresses the
+   reviewer is a finding (CALM-14, AI-09). The form of the answer is a JSON Schema.
+4. **Keep the cost limit** (D41). The adapter counts the input through the interface before it
+   sends anything, and caps the answer so that the largest possible answer still fits the limit,
+   at the prices of every model that may be billed. A request that leaves no room for an answer
+   is not sent. A request is sent once: neither the adapter nor the SDK repeats it.
+5. **Ask.** One request to the Claude API through the official SDK, which only
+   `packages/adapter-claude` imports. Model, address and prices are settings of the installation;
+   the default model is Claude Opus 5.5. When the model declines a task, the interface passes the
+   request on to another model (for Opus 5.5 by default to Opus 4.8; a beta of the interface, and
+   a setting). The model that answered is recorded, and each attempt is costed at the price of
+   the model that made it.
+6. **Check the answer** against the form of a review (AI-02). An answer that is not a review fails
+   the step. So does a declined task, an answer cut off at its cap, and a passed time limit.
+7. **Record.** Every call is stored with product, model asked and model that answered, address,
+   fingerprints of instructions and inputs, a list of what was given (titles and sizes, no
+   content), tokens, ECF's estimate of the cost, and the outcome (AI-08). The review is stored as
+   an artifact in the database, together with its call.
+8. **Publish** where the step says so (section 7.8), and return the verdict and the approach to the
+   engine, which routes by the approach (TPL-24).
+
+A review that was made is not made again. When the step is carried out a second time, because
+writing to Cloud ALM failed or the instance died in between, the stored review is used and only
+what is missing is done.
+
+The kill switch (AI-11) is a setting an administrator changes at run time. Every agent step asks
+it before it starts; a refused step fails and a contributor retries it when agents are allowed
+again. Changing the switch is in the audit record.
 
 ### 7.4 A repository agent step
 
@@ -564,6 +605,31 @@ to start it. Templates are loaded from a folder of the installation; loading fro
 git repository comes with the git provider adapter, behind the same interface. Stage tags in
 Cloud ALM (TPL-11), layered configuration, notifications and the kill switch follow with the
 packages that need them.
+
+### 7.8 What ECF writes to a work item
+
+Built in work package 5 for requirements (tasks). Writing is off unless the installation switches
+it on; a template that publishes to Cloud ALM is refused at activation while it is off.
+
+| What | How | Once |
+| --- | --- | --- |
+| Activity entry (VIS-05) | A comment in one fixed layout: that an AI agent wrote it and which model, that it is a recommendation and no decision, verdict with summary, solution approach with reasons and what to confirm, feasibility, findings by severity, open questions, assumptions, what was not read, what happens next, and the mark of run and stage. | One entry per run and stage. ECF notes the comment's id and changes the comment in place; if the note is missing, it finds the entry in Cloud ALM by its mark (CALM-11, VIS-08). |
+| Link to the run (VIS-02) | A reference named "ECF run" to the permanent address of the run, `/runs/{id}` below the address of the installation. Without a configured address no link is written. | ECF reads the references first; Cloud ALM itself accepts the same link twice. |
+| Tag (VIS-04) | `ECF`. | The call of Cloud ALM for tags takes the whole list, so ECF reads the list just before and sends it with the tag added. It announces the tag to its own reader, so that the change is known as ECF's own and starts nothing (CALM-08). |
+
+The entry is built from the checked result only. Every text of the result is escaped, so nothing
+an agent wrote can become markup, and the only tags are those of the layout (CALM-10). The entry
+holds no prompt, no log and no source (VIS-17). Nothing is written to features: Cloud ALM offers
+no comments there (D26).
+
+Checked on the tenant (2026-11-30): a comment keeps paragraphs, bold, italics, lists, tables,
+links, code and headings, and Cloud ALM adds `rel="nofollow"` to links. A comment is changed in
+place through `/tasks/comments/{id}`, a reference through `/tasks/references/{id}`. Neither a
+comment, a reference nor a tag moves the change time of the task. A reference may point to an
+`http` address. Reading works for the description of a task, its document assignments with the
+documents' content, its relations and its references.
+
+Until the UI exists, the address of a run leads to the run as the run service returns it.
 
 ## 8. Cross-cutting concepts
 
@@ -851,6 +917,16 @@ Confirmed on 2026-11-30, before work package 4, as proposed:
 | 12 | **Who started generation, when the start is a change in Cloud ALM.** A task returns no field that says who changed it. | Cloud ALM's authorisations decide who can make the change; the assignee answers when ECF knows them with the role, otherwise a contributor starts the stage in ECF (requirements D40). How an assignee is matched to a person of ECF is still to be checked on the tenant. |
 | 13 | **Scope of work package 4.** | Templates from a folder until the git provider adapter exists; activation by a process owner through a service; the complete engine, with stand-ins for the steps. |
 | 14 | **Cost limits.** The Claude interface enforces none in money. | ECF keeps them, and refuses a limit it cannot keep (requirements D41). |
+
+Confirmed on 2026-11-30, before work package 5:
+
+| # | Point | Confirmed as |
+| --- | --- | --- |
+| 15 | **Model and provider** of the text step. | The Claude API directly, the model a setting, Claude Opus 5.5 by default. SAP AI Core's generative AI hub follows when a subaccount with it exists (requirements D43). |
+| 16 | **The key.** | A key of the organisation in a file outside every repository, passed to the backend as environment; ECF never stores, logs or shows it. On BTP the credential store. |
+| 17 | **What the requirement review reads.** | The requirement, the titles of the other requirements, guidelines, everything linked to the requirement, and the repository. The repository follows when ECF is connected to git; until then a review says that it did not see the code (requirements D42). |
+| 18 | **What ECF writes to the requirement.** | One comment per stage in a fixed layout, changed in place when the review is repeated; a link "ECF run"; the tag `ECF`. |
+| 19 | **A model that declines.** | The request is passed on to another Claude model, the answering model is recorded, and a setting switches it off. |
 
 ## 12. Spikes before and during M1
 

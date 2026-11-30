@@ -1,4 +1,5 @@
 import cds from '@sap/cds';
+import { setAgentsStopped } from '../agents/settings.ts';
 import { workItemPort } from '../ports.ts';
 import { handleTransitions } from '../runs/transitions.ts';
 import { connectProject, disconnectProject, ProjectError } from './projects.ts';
@@ -31,6 +32,10 @@ export class AdminService extends cds.ApplicationService {
         return refuse(req, error);
       }
     });
+
+    // Both answer whether the setting changed.
+    this.on('stopAgents', (req) => setAgentsStopped(true, req.user.id));
+    this.on('allowAgents', (req) => setAgentsStopped(false, req.user.id));
 
     this.on('disconnect', 'Projects', async (req) => {
       try {

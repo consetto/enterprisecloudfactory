@@ -6,8 +6,9 @@ keeps all code in git, and reports the result back to Cloud ALM.
 
 Status: requirements and architecture are written, three design spikes have run, and the build of the
 first milestone has started: the workspace and its quality gates, the backend on PostgreSQL, the
-audit record, the reading of work items from Cloud ALM, and process templates with the engine that
-runs them. Nothing carries out a step yet: agents, git and the ABAP system follow.
+audit record, the reading of work items from Cloud ALM, process templates with the engine that
+runs them, and the first step an AI agent carries out: the review of a requirement, written back
+to Cloud ALM. Git and the ABAP system follow.
 
 - [Requirements](docs/requirements.md)
 - [Architecture and design of the first milestone](docs/architecture.md)
@@ -57,6 +58,20 @@ rejection in Cloud ALM ends it. `/odata/v4/run/Runs` shows the runs, with their 
 history and decisions; a contributor pauses, resumes, cancels and retries there.
 `/odata/v4/admin/QueueMessages` shows what the queue behind the scheduled work is doing.
 
+The template `requirement-review` has an AI agent review each such requirement first and writes
+the review to the requirement as a comment, with a link to the run and the tag `ECF`. It needs a
+key for the Claude API in the environment, and ECF must be allowed to write to Cloud ALM:
+
+    CDS_CONFIG='{"ecf":{"cloudAlm":{"write":true},"publicUrl":"http://localhost:4004"}}' \
+      node --env-file=/path/to/calm-env-file --env-file=/path/to/model-env-file \
+      node_modules/@sap/cds/bin/serve.js
+
+The second file sets `ANTHROPIC_API_KEY`, a key of the organisation. Model, prices and the
+address of the interface are settings under `ecf.agents.claude`. What the agent is told is in the
+files of the template: adapt `knowledge/system-context.md` to your landscape before you rely on a
+review. `/odata/v4/run/AgentCalls` shows every call with its tokens and ECF's estimate of the
+cost; an administrator stops all agent steps with `/odata/v4/admin/stopAgents`.
+
 Contract tests check what ECF relies on in the Cloud ALM interfaces against a real tenant. They
 only read, and are skipped unless a tenant is configured:
 
@@ -68,18 +83,19 @@ tenant, and never commit the file.
 `/health` says that the process lives, `/ready` that it can work: the database answers and is
 deployed completely. Both answer without sign-in and without detail.
 
-| Path                         | Content                                                              |
-| ---------------------------- | -------------------------------------------------------------------- |
-| `packages/core`              | Core domain in plain TypeScript, without CAP or vendor packages      |
-| `packages/template-schema`   | Published schema of process templates, and the reader of their files |
-| `packages/adapter-cloud-alm` | Connection to SAP Cloud ALM, on the client shared with calmcp        |
-| `db`                         | Data model in CDS, database deployment, PostgreSQL-specific objects  |
-| `srv`                        | Backend: CAP services and their handlers                             |
-| `templates`                  | Process templates delivered with ECF                                 |
-| `test`                       | Unit tests of the model and integration tests of the backend         |
-| `dev`                        | Local development environment                                        |
-| `xs-security.json`           | Roles as XSUAA delivers them; kept equal to the core by a test       |
-| `spikes`                     | Throwaway code of the design spikes, kept as evidence                |
-| `docs`                       | Requirements and architecture                                        |
+| Path                         | Content                                                                |
+| ---------------------------- | ---------------------------------------------------------------------- |
+| `packages/core`              | Core domain in plain TypeScript, without CAP or vendor packages        |
+| `packages/template-schema`   | Published schema of process templates, and the reader of their files   |
+| `packages/adapter-cloud-alm` | Connection to SAP Cloud ALM, on the client shared with calmcp          |
+| `packages/adapter-claude`    | Connection to the Claude API, for agent steps that read and write text |
+| `db`                         | Data model in CDS, database deployment, PostgreSQL-specific objects    |
+| `srv`                        | Backend: CAP services and their handlers                               |
+| `templates`                  | Process templates delivered with ECF                                   |
+| `test`                       | Unit tests of the model and integration tests of the backend           |
+| `dev`                        | Local development environment                                          |
+| `xs-security.json`           | Roles as XSUAA delivers them; kept equal to the core by a test         |
+| `spikes`                     | Throwaway code of the design spikes, kept as evidence                  |
+| `docs`                       | Requirements and architecture                                          |
 
 Licensed under Apache-2.0. Enterprise Cloud Factory is not an SAP product.

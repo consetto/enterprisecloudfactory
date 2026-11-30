@@ -18,6 +18,7 @@ import {
   type StepResult,
 } from '@ecf/core';
 import cds from '@sap/cds';
+import { agentsStopped } from '../agents/settings.ts';
 import { stepExecutor, stepExecutors } from '../ports.ts';
 import { fileOfRevision, templateOfRevision } from '../templates/templates.ts';
 import {
@@ -204,6 +205,9 @@ export async function runStep(executionId: string): Promise<void> {
         outcome: 'failed',
         reason: `Nothing is installed that runs steps of the kind "${row.executor}".`,
       };
+    } else if (step.type === 'agent' && (await agentsStopped())) {
+      // The kill switch (AI-11): no agent step starts. A contributor retries when it is lifted.
+      result = { outcome: 'failed', reason: 'An administrator has stopped all agent steps.' };
     } else {
       const state = JSON.parse(run.state) as RunState;
       const signal = AbortSignal.timeout(row.timeLimitMs);

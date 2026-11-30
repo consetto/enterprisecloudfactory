@@ -55,6 +55,18 @@ service RunService {
   @readonly
   entity Decisions  as projection on ecf.Decisions;
 
+  /** Every call of an AI agent: which model, what it cost, how it ended (AI-08). */
+  @readonly
+  entity AgentCalls   as projection on ecf.AgentInvocations;
+
+  /** The results that steps produced and ECF keeps, such as a requirement review. */
+  @readonly
+  entity Artifacts    as projection on ecf.Artifacts;
+
+  /** What ECF wrote to work items for a run. */
+  @readonly
+  entity Publications as projection on ecf.Publications;
+
   /** What the changes read from Cloud ALM meant for runs. */
   @readonly
   entity Transitions as projection on ecf.WorkItemTransitions;

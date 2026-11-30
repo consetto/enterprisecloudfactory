@@ -17,7 +17,7 @@ import cds from '@sap/cds';
 
 interface CloudAlmSettings {
   requires?: { cloudAlm?: { credentials?: Partial<CloudAlmConnection> } };
-  ecf?: { cloudAlm?: { share?: RequestShare } };
+  ecf?: { cloudAlm?: { share?: RequestShare; write?: boolean } };
 }
 
 /** The configured connection, or nothing when none is configured. */
@@ -36,10 +36,17 @@ export function configuredConnection(
 
 /**
  * Builds the port to Cloud ALM for this process: one connection with one request budget.
- * It reads only; nothing in ECF writes to Cloud ALM yet.
+ *
+ * It reads only, unless the installation switches writing on (`ecf.cloudAlm.write`). Then ECF
+ * writes comments, links and tags to the work items its runs work on, and nothing else.
  */
 export function createWorkItemPort(connection: CloudAlmConnection): WorkItemPort {
-  const share = (cds.env as unknown as CloudAlmSettings).ecf?.cloudAlm?.share;
-  const clients = createCloudAlmClients(connection, share === undefined ? {} : { share });
+  const settings = (cds.env as unknown as CloudAlmSettings).ecf?.cloudAlm;
+  const write = settings?.write === true;
+  const clients = createCloudAlmClients(connection, {
+    ...(settings?.share === undefined ? {} : { share: settings.share }),
+    create: write,
+    update: write,
+  });
   return new CloudAlmWorkItems(clients);
 }

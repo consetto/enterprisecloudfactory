@@ -68,7 +68,7 @@ Non-goals:
 
 ## 3. Decisions taken
 
-These were decided by the product owner on 2026-11-28, D39 to D41 on 2026-11-30, and are binding
+These were decided by the product owner on 2026-11-28, D39 to D43 on 2026-11-30, and are binding
 for this document. Where a later decision changed an earlier one, the row states what holds now.
 
 | ID | Topic | Decision |
@@ -114,6 +114,8 @@ for this document. Where a later decision changed an earlier one, the row states
 | D39 | Form of process templates | A template is one YAML file, checked against a published schema, in a strict form: unknown and repeated keys are errors, and YAML's anchors, aliases and tags are refused. A template has one start, and its stages follow in order; a run waits only at a gate. A template contains no expressions: a condition is always "this declared result of a step is one of these listed values". |
 | D40 | Who starts generation from Cloud ALM | Cloud ALM does not say who changed a work item. So Cloud ALM's own authorisations decide who can make the change that a template names as the start, and the accountable person for a stage in which an agent generates is the assignee of the work item, if ECF knows that person with the role the template names. Otherwise the run waits until a person with that role starts the stage in ECF and becomes accountable. |
 | D41 | Cost limits | The model interfaces enforce no limit in money. ECF keeps a cost limit itself, in the way each kind of step allows, and shows every cost as its own estimate. A template that sets a cost limit ECF cannot keep, for example for a model without a known price, is refused at activation. |
+| D42 | What the requirement review reads | The requirement itself, the titles of the project's other requirements, the project's guidelines, everything linked to the requirement (documents, related work items, links), and the content of the repository. The repository is read once ECF is connected to git; until then every review states that it did not see the code. ECF opens no web addresses outside Cloud ALM and git. |
+| D43 | Model for text steps | The Claude API is called directly. The model is a setting of the installation, Claude Opus 5.5 by default. A request the model declines is passed on to another Claude model unless the installation switches that off; the model that answered is recorded. SAP AI Core's generative AI hub is added when a subaccount with it is available. |
 
 ## 4. Feasibility summary
 
