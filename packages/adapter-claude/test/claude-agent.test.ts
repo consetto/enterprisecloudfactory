@@ -110,6 +110,21 @@ describe('the Claude agent', () => {
     ).toMatchObject({ model: 'claude-sonnet-5-5', endpoint: 'https://gateway.example' });
   });
 
+  it('names the workspace in every request when the settings give one', async () => {
+    const fake = endpoint();
+    await agent(fake, { workspaceId: ' wrkspc_01AbC-x ' }).run(task());
+    expect(fake.sent.map((s) => s.headers.get('anthropic-workspace-id'))).toEqual([
+      'wrkspc_01AbC-x',
+      'wrkspc_01AbC-x',
+    ]);
+    const plain = endpoint();
+    await agent(plain).run(task());
+    expect(plain.sent.map((s) => s.headers.get('anthropic-workspace-id'))).toEqual([null, null]);
+    expect(() => agent(endpoint(), { workspaceId: 'x\r\nx-evil: 1' })).toThrow(
+      'The id of the workspace for the Claude API has a form that no id has.',
+    );
+  });
+
   it('refuses an empty key', () => {
     expect(() => new ClaudeAgent({ apiKey: ' ' })).toThrow('The key for the Claude API is empty.');
   });

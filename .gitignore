@@ -5,5 +5,6 @@ gen/
 *.local.*
 .env
 .env.*
+*.env
 !.env.example
 logs/

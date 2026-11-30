@@ -4,7 +4,8 @@
  * The key comes from the configuration of the backend (`cds.requires.claude.credentials.apiKey`),
  * which a platform fills from its credential store, or from the environment variable
  * ANTHROPIC_API_KEY. It is a key of the organisation, never a person's, and it is never written to
- * a file of the repository, a log or a record. Everything else is a setting under
+ * a file of the repository, a log or a record. A key that is not tied to one workspace needs the
+ * id of the workspace beside it, in ANTHROPIC_WORKSPACE_ID. Everything else is a setting under
  * `ecf.agents.claude`: the model, another address that speaks the same interface, the models a
  * declined request is passed on to, and prices.
  */
@@ -26,7 +27,14 @@ export function configuredClaude(
 ): ClaudeAgent | undefined {
   const apiKey = configuration().requires?.claude?.credentials?.apiKey ?? env.ANTHROPIC_API_KEY;
   if (!apiKey || apiKey.trim() === '') return undefined;
-  return new ClaudeAgent({ ...configuration().ecf?.agents?.claude, apiKey });
+  const settings = configuration().ecf?.agents?.claude;
+  // A key that is not tied to one workspace needs the workspace named beside it.
+  const workspaceId = settings?.workspaceId ?? env.ANTHROPIC_WORKSPACE_ID;
+  return new ClaudeAgent({
+    ...settings,
+    apiKey: apiKey.trim(),
+    ...(workspaceId ? { workspaceId } : {}),
+  });
 }
 
 /** The address under which people reach this installation, when one is configured. */

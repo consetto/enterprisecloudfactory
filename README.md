@@ -66,7 +66,8 @@ key for the Claude API in the environment, and ECF must be allowed to write to C
       node --env-file=/path/to/calm-env-file --env-file=/path/to/model-env-file \
       node_modules/@sap/cds/bin/serve.js
 
-The second file sets `ANTHROPIC_API_KEY`, a key of the organisation. Model, prices and the
+The second file sets `ANTHROPIC_API_KEY`, a key of the organisation, and `ANTHROPIC_WORKSPACE_ID`
+when the key is not tied to one workspace. Model, prices and the
 address of the interface are settings under `ecf.agents.claude`. What the agent is told is in the
 files of the template: adapt `knowledge/system-context.md` to your landscape before you rely on a
 review. `/odata/v4/run/AgentCalls` shows every call with its tokens and ECF's estimate of the

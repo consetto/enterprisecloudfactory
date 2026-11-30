@@ -62,6 +62,11 @@ export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export interface ClaudeSettings {
   /** The key of the organisation, never a person's (AI-14). */
   apiKey: string;
+  /**
+   * The workspace requests are made in. Needed for a key that is not tied to one workspace; the
+   * interface refuses such a key without it.
+   */
+  workspaceId?: string;
   /** Another address that speaks the Claude API, such as a gateway (AI-04). */
   baseUrl?: string;
   model?: string;
@@ -130,8 +135,16 @@ export class ClaudeAgent implements AgentPort {
     this.effort = settings.effort ?? 'medium';
     this.maxAnswerTokens = settings.maxAnswerTokens ?? 16_000;
     this.prices = { ...DEFAULT_PRICES, ...settings.prices };
+    const workspaceId = settings.workspaceId?.trim();
+    // The id becomes a header: nothing but the characters of an id gets that far.
+    if (workspaceId !== undefined && !/^[\w-]{1,128}$/.test(workspaceId)) {
+      throw new Error('The id of the workspace for the Claude API has a form that no id has.');
+    }
     this.client = new Anthropic({
       apiKey: settings.apiKey,
+      ...(workspaceId === undefined
+        ? {}
+        : { defaultHeaders: { 'anthropic-workspace-id': workspaceId } }),
       // Sent once. A request that may have been answered is not sent again by itself: the
       // second answer would cost as much as the first.
       maxRetries: 0,
