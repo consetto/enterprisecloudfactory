@@ -547,6 +547,16 @@ this field, or start a run, or mean nothing. What was done is noted on the trans
 run and the reason, so that nothing is done twice and an administrator can see why a change
 started nothing.
 
+**Checked on the tenant (2026-11-30).** With the template `approval-only` active, two test
+requirements (3-100 and 3-101) were created through the interface and set to "Ready for Approval":
+each started a run within one reading interval. Setting one to Approved completed its run; setting
+the other to Rejected stopped its run. Both decisions are recorded as decided in Cloud ALM, with
+the transition they were read from, and the audit record verified. The values are
+`READY_4_APPR`, `APPROVED` and `REJECTED`. Cloud ALM moves status and sub-status together with the
+approval state: to "in progress" and "to be approved", then to "in planning" on approval, or to
+"not planned" on rejection. These arrive as transitions of their own and start nothing. No task
+and no feature of the test project has an assignee, so how an assignee is named could not be read.
+
 **Not in this package.** Nothing carries out a real step: executors come with work packages 5 to
 9, and the tests use stand-ins. The directory that tells who the assignee of a work item is in ECF
 is a port without an implementation, so today a generating stage always waits for a contributor
