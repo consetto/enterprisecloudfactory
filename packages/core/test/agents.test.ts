@@ -143,18 +143,19 @@ describe('the activity entry of a requirement review', () => {
       [
         '<p><strong>Requirement review by ECF</strong> · written by an AI agent (Claude, claude-opus-5-5) · a recommendation, not a decision</p>',
         '<p><strong>Verdict: Needs clarification.</strong> The requirement is clear in purpose but its acceptance criteria cannot be tested.</p>',
-        '<p><strong>Solution approach: Covered by configuration (Pricing: condition technique).</strong> Condition records for promotions cover this; no development is needed.</p>',
+        '<p><strong>Solution approach: Covered by configuration.</strong> Condition records for promotions cover this; no development is needed.</p>',
+        '<p><strong>Standard function or configuration area:</strong> Pricing: condition technique</p>',
         '<p><strong>To confirm before relying on this approach</strong></p><ul><li>That promotions per customer group are in scope of the pricing procedure</li></ul>',
         '<p><strong>Feasibility:</strong> clean core level A, effort small.</p>',
         '<p><strong>Likely affected</strong></p><ul><li>Pricing procedure</li></ul>',
         '<p><strong>Risks</strong></p><ul><li>Overlap with existing discounts</li></ul>',
         '<p><strong>Findings</strong></p><ul>' +
-          '<li><strong>High · Acceptance criteria: No testable criterion</strong> Criterion 2 says &quot;works fast&quot;. Name a response time.</li>' +
-          '<li><strong>Low · Duplicate: Overlaps with 3-17</strong> Both describe time-limited prices.</li></ul>',
+          '<li><strong>High · Acceptance criteria: No testable criterion.</strong> Criterion 2 says &quot;works fast&quot;. Name a response time.</li>' +
+          '<li><strong>Low · Duplicate: Overlaps with 3-17.</strong> Both describe time-limited prices.</li></ul>',
         '<p><strong>Open questions to the owner of the requirement</strong></p><ul><li>Which sales organisations are in scope?</li></ul>',
         '<p><strong>Assumptions of the review</strong></p><ul><li>Prices are maintained in the ERP system.</li></ul>',
         '<p><strong>Not read by the review</strong></p><ul><li>the code repository: ECF is not connected to git yet</li></ul>',
-        '<p><strong>Next:</strong> A person decides on the approval of this requirement in Cloud ALM. ECF reads the approval state and acts on it.</p>',
+        '<p><strong>Next:</strong> A person decides on the approval of this requirement in Cloud ALM.</p>',
         '<p><a href="https://ecf.example.com/runs/1a2b">Open the run in ECF</a> · ECF run 1a2b, stage requirement-review</p>',
       ].join(''),
     );
@@ -213,7 +214,7 @@ describe('the activity entry of a requirement review', () => {
     expect(html).toContain('<p><strong>Findings</strong> None.</p>');
     expect(html).toContain('<strong>Verdict: Ready for approval.</strong>');
     expect(html).toContain('<strong>Solution approach: Covered by configuration.</strong>');
-    expect(html).not.toMatch(/Open questions|Assumptions|Not read|To confirm/);
+    expect(html).not.toMatch(/Open questions|Assumptions|Not read|To confirm|Standard function/);
   });
 });
 

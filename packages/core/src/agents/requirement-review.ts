@@ -97,7 +97,7 @@ export const REQUIREMENT_REVIEW_SCHEMA: Readonly<Record<string, unknown>> = {
       VERDICTS,
       'ready: can be approved as it is. needs-clarification: open points must be settled first. not-feasible: cannot be met as written.',
     ),
-    summary: text('Two or three sentences that say what the review found. Understandable alone.'),
+    summary: text('What the review found, in three sentences at most. Understandable alone.'),
     approach: {
       type: 'object',
       additionalProperties: false,
@@ -111,7 +111,7 @@ export const REQUIREMENT_REVIEW_SCHEMA: Readonly<Record<string, unknown>> = {
         standardFunction: {
           anyOf: [{ type: 'string' }, { type: 'null' }],
           description:
-            'The standard function or configuration area meant, for standard, configuration and extension. Otherwise null.',
+            'The name of the standard function or configuration area meant, in one line, for standard, configuration and extension. Otherwise null. Details belong to the reasons.',
         },
         toConfirm: list('What a person has to confirm before the approach is relied on.'),
       },

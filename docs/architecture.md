@@ -399,6 +399,17 @@ A review that was made is not made again. When the step is carried out a second 
 writing to Cloud ALM failed or the instance died in between, the stored review is used and only
 what is missing is done.
 
+Checked live (2026-11-30) with Claude Opus 5.5 on three test requirements of the tenant: a well
+written one, a vague one, and one that SAP standard covers. Each review took 24 to 49 seconds,
+read 4,200 to 4,700 tokens, answered with 2,400 to 4,600 tokens, and cost 6 to 11 cents by ECF's
+estimate, 26 cents together. All three answers had the form of a review at the first attempt. The
+reviews named the missing cases and the standard functions to check, listed what a person has to
+confirm, and noticed that the texts were marked as test data. The comments, 8,000 to 10,500
+characters of rich text, arrived complete in Cloud ALM with link and tag, and ECF read its own tag
+back as its own change. The first requirement waited for its approval and ended with it; the other
+two ended with a hand-over. A key that is not tied to one workspace is refused by the interface
+unless the request names the workspace, which is a setting.
+
 The kill switch (AI-11) is a setting an administrator changes at run time. Every agent step asks
 it before it starts; a refused step fails and a contributor retries it when agents are allowed
 again. Changing the switch is in the audit record.
@@ -613,7 +624,7 @@ it on; a template that publishes to Cloud ALM is refused at activation while it 
 
 | What | How | Once |
 | --- | --- | --- |
-| Activity entry (VIS-05) | A comment in one fixed layout: that an AI agent wrote it and which model, that it is a recommendation and no decision, verdict with summary, solution approach with reasons and what to confirm, feasibility, findings by severity, open questions, assumptions, what was not read, what happens next, and the mark of run and stage. | One entry per run and stage. ECF notes the comment's id and changes the comment in place; if the note is missing, it finds the entry in Cloud ALM by its mark (CALM-11, VIS-08). |
+| Activity entry (VIS-05) | A comment in one fixed layout: that an AI agent wrote it and which model, that it is a recommendation and no decision, verdict with summary, solution approach with reasons, the standard function meant and what to confirm, feasibility, findings by severity, open questions, assumptions, what was not read, what happens next, and the mark of run and stage. | One entry per run and stage. ECF notes the comment's id and changes the comment in place; if the note is missing, it finds the entry in Cloud ALM by its mark (CALM-11, VIS-08). |
 | Link to the run (VIS-02) | A reference named "ECF run" to the permanent address of the run, `/runs/{id}` below the address of the installation. Without a configured address no link is written. | ECF reads the references first; Cloud ALM itself accepts the same link twice. |
 | Tag (VIS-04) | `ECF`. | The call of Cloud ALM for tags takes the whole list, so ECF reads the list just before and sends it with the tag added. It announces the tag to its own reader, so that the change is known as ECF's own and starts nothing (CALM-08). |
 

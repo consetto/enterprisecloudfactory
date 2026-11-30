@@ -41,6 +41,9 @@ const TOPIC_TEXT: Record<RequirementReview['findings'][number]['topic'], string>
 
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
+/** A title as a sentence, so that it does not run into the text after it. */
+const sentence = (title: string) => `${title.trim().replace(/[.:;,]+$/, '')}.`;
+
 export interface ReviewEntryContext {
   /** The agent product and the model that answered (CALM-12). */
   readonly agent: { readonly product: string; readonly model: string };
@@ -77,10 +80,10 @@ export function renderReviewEntry(review: RequirementReview, context: ReviewEntr
   const parts: string[] = [
     `<p><strong>Requirement review by ECF</strong> · written by an AI agent (${escapeHtml(context.agent.product)}, ${escapeHtml(context.agent.model)}) · a recommendation, not a decision</p>`,
     paragraph(`Verdict: ${VERDICT_TEXT[review.verdict]}.`, review.summary),
-    paragraph(
-      `Solution approach: ${APPROACH_TEXT[approach.kind]}${approach.standardFunction ? ` (${approach.standardFunction})` : ''}.`,
-      approach.reasons,
-    ),
+    paragraph(`Solution approach: ${APPROACH_TEXT[approach.kind]}.`, approach.reasons),
+    approach.standardFunction === null
+      ? ''
+      : paragraph('Standard function or configuration area:', approach.standardFunction),
     bullets('To confirm before relying on this approach', approach.toConfirm),
     paragraph(
       'Feasibility:',
@@ -95,7 +98,7 @@ export function renderReviewEntry(review: RequirementReview, context: ReviewEntr
       .slice(0, MAX_FINDINGS)
       .map(
         (finding) =>
-          `<li><strong>${capital(finding.severity)} · ${TOPIC_TEXT[finding.topic]}: ${escapeHtml(finding.title)}</strong> ${escapeHtml(finding.detail)}</li>`,
+          `<li><strong>${capital(finding.severity)} · ${TOPIC_TEXT[finding.topic]}: ${escapeHtml(sentence(finding.title))}</strong> ${escapeHtml(finding.detail)}</li>`,
       );
     if (review.findings.length > MAX_FINDINGS) {
       shown.push(`<li>${review.findings.length - MAX_FINDINGS} more findings in ECF</li>`);
@@ -109,10 +112,7 @@ export function renderReviewEntry(review: RequirementReview, context: ReviewEntr
     bullets('Open questions to the owner of the requirement', review.questions),
     bullets('Assumptions of the review', review.assumptions),
     bullets('Not read by the review', context.notRead),
-    paragraph(
-      'Next:',
-      'A person decides on the approval of this requirement in Cloud ALM. ECF reads the approval state and acts on it.',
-    ),
+    paragraph('Next:', 'A person decides on the approval of this requirement in Cloud ALM.'),
   );
   const mark = escapeHtml(entryMark(context.runId, context.stage));
   parts.push(
