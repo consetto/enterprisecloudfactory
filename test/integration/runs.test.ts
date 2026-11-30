@@ -1,0 +1,1122 @@
+import type { StepResult, WorkItem } from '@ecf/core';
+import { beforeEach, describe, expect, it } from 'vitest';
+import {
+  setPersonDirectory,
+  setStepExecutor,
+  setTemplateSource,
+  setWorkItemPort,
+} from '../../srv/ports.ts';
+import { expectWrite } from '../../srv/reading/expected-writes.ts';
+import { readAllProjects } from '../../srv/reading/reader.ts';
+import { reportStepResult, runStep } from '../../srv/runs/steps.ts';
+import { applyRunEvent } from '../../srv/runs/store.ts';
+import { sweepRuns } from '../../srv/runs/sweep.ts';
+import { handleTransitions } from '../../srv/runs/transitions.ts';
+import { FakeWorkItems } from './fake-work-items.ts';
+import { installStandIn, MemoryTemplates, Persons, StandIn, until } from './stand-ins.ts';
+import { as, backend } from './support.ts';
+
+const port = new FakeWorkItems();
+const templates = new MemoryTemplates();
+const standIn = new StandIn();
+const persons = new Persons();
+setWorkItemPort(port);
+setTemplateSource(templates);
+const { test, sql } = backend();
+const { POST, GET } = test;
+
+const RUNS = '/odata/v4/run';
+const rows = async (query: string) => (await sql(query)).rows;
+
+interface Run {
+  ID: string;
+  status: string;
+  stage: string;
+  round: number;
+  step: string | null;
+  overdue: boolean;
+  startedBy: string;
+  endReason: string | null;
+  endDetail: string | null;
+  revision_ID: string;
+}
+
+let projectNumber = 0;
+/** A connected project of its own for every test, read once, with a template in use. */
+async function project(
+  template: string | null = 'abap-feature',
+  seed: (projectId: string) => void = () => {},
+): Promise<string> {
+  projectNumber += 1;
+  const id = `00000000-0000-0000-0002-${String(projectNumber).padStart(12, '0')}`;
+  port.projects.set(id, { id, name: `Project ${projectNumber}` });
+  await POST('/odata/v4/admin/connectProject', { projectId: id }, as('administrator'));
+  // What is in Cloud ALM before the first read is the baseline.
+  seed(id);
+  await readAllProjects(port);
+  if (template !== null) {
+    await POST('/odata/v4/template/activate', { project: id, template }, as('process-owner'));
+  }
+  return id;
+}
+
+let tick = 0;
+/** A later moment every time it is asked, as Cloud ALM writes moments. */
+function later(): string {
+  tick += 1;
+  const time = new Date(Date.UTC(2026, 10, 30, 10, 0, 0) + tick * 1000).toISOString();
+  return time.replace('Z', '000000Z');
+}
+
+function requirement(projectId: string, fields: WorkItem['fields'] = {}): WorkItem {
+  const n = String(++tick).padStart(4, '0');
+  return {
+    kind: 'task',
+    id: `${projectId.slice(0, 24)}${n}${projectId.slice(28)}`,
+    projectId,
+    type: 'CALMREQU',
+    displayId: `3-${tick}`,
+    changedAt: later(),
+    fields: { title: 'A requirement', status: 'OPEN', approvalState: null, ...fields },
+  };
+}
+
+/** Changes the work item in Cloud ALM, as a person would. */
+function change(item: WorkItem, fields: WorkItem['fields']): void {
+  const current = port.items.get(item.id) ?? item;
+  port.put({ ...current, fields: { ...current.fields, ...fields }, changedAt: later() });
+}
+
+/** What happens every minute: read Cloud ALM, then look at what changed. */
+async function sync() {
+  await readAllProjects(port);
+  return handleTransitions(port);
+}
+
+async function runsOf(item: WorkItem): Promise<Run[]> {
+  const { data } = await GET(
+    `${RUNS}/Runs?$filter=workItem eq '${item.id}'&$orderby=startedAt desc`,
+    as('viewer'),
+  );
+  return data.value;
+}
+
+/** The newest run of a work item, once it has the status. */
+const runIn = (item: WorkItem, status: string, stage?: string) =>
+  until(
+    async () => {
+      const [run] = await runsOf(item);
+      return run?.status === status && (stage === undefined || run.stage === stage) && run;
+    },
+    `a run of ${item.displayId} that is ${status}${stage ? ` in ${stage}` : ''}`,
+  );
+
+const steer = (run: Run, action: string, user = 'contributor') =>
+  POST(`${RUNS}/Runs(${run.ID})/${action}`, {}, as(user));
+
+async function refused(request: Promise<unknown>) {
+  const error = (await request.then(
+    () => undefined,
+    (reason: unknown) => reason,
+  )) as { response?: { status: number; data?: { error?: { message: string } } } } | undefined;
+  if (!error?.response) throw new Error('The request was not refused.');
+  // A request that is not signed in gets a status and no text.
+  return { status: error.response.status, message: error.response.data?.error?.message };
+}
+
+const executions = (run: Run) =>
+  rows(
+    `SELECT ID, step, round, attempt, state, checks, reason, outputs FROM ecf_StepExecutions
+      WHERE run_ID = '${run.ID}' ORDER BY dispatchedAt, attempt`,
+  );
+
+const history = async (run: Run) =>
+  (await rows(`SELECT what FROM ecf_RunEvents WHERE run_ID = '${run.ID}' ORDER BY sequence`)).map(
+    (row) => row.what as string,
+  );
+
+/** A decision in a pull request, as the git provider adapter will report it. */
+const pullRequestDecision = (
+  run: Run,
+  stage: string,
+  round: number,
+  outcome: 'approved' | 'rejected',
+) =>
+  applyRunEvent(
+    run.ID,
+    { type: 'decision', stage, round, outcome, by: 'approver', channel: 'pull-request' },
+    { kind: 'person', id: 'approver' },
+    { revision: '4f2a9c1', comment: 'Looks right.' },
+  );
+
+const reviewed = (approach: string): StepResult => ({
+  outcome: 'succeeded',
+  outputs: { verdict: 'ready', approach },
+});
+
+/** A requirement that was set to Ready for Approval after ECF first looked. */
+async function readyRequirement(projectId: string, fields: WorkItem['fields'] = {}) {
+  const item = requirement(projectId, fields);
+  port.put(item);
+  await sync();
+  change(item, { approvalState: 'READY_4_APPR' });
+  return item;
+}
+
+beforeEach(() => {
+  standIn.reset();
+  installStandIn(standIn);
+  setPersonDirectory(undefined);
+  persons.known.clear();
+  templates.clear();
+  templates.putFixture('abap-feature');
+  templates.putFixture('approval-only');
+});
+
+describe('a change in Cloud ALM', () => {
+  it('starts a run, and the run has its first step carried out (RUN-01)', async () => {
+    const id = await project();
+    const item = await readyRequirement(id);
+    expect(await sync()).toMatchObject({ started: 1, failed: 0 });
+    const run = await runIn(item, 'awaiting-decision');
+    expect(run).toMatchObject({ stage: 'requirement-review', round: 1, startedBy: 'transition' });
+
+    // The executor got what it needs, with the role text of the template version.
+    expect(standIn.steps).toEqual(['review']);
+    const [request] = standIn.requests;
+    expect(request).toMatchObject({
+      key: `${run.ID}:requirement-review:1:review:1`,
+      run: {
+        id: run.ID,
+        project: id,
+        template: 'abap-feature',
+        workItem: { kind: 'task', id: item.id, displayId: item.displayId },
+      },
+      attempt: 1,
+      accountable: null,
+    });
+    expect(await request?.file('roles/requirement-reviewer.md')).toContain('Stand-in text');
+    expect(await request?.file('roles/unknown.md')).toBeUndefined();
+
+    expect(await executions(run)).toMatchObject([
+      {
+        step: 'review',
+        attempt: 1,
+        state: 'succeeded',
+        outputs: '{"verdict":"ready","approach":"development"}',
+      },
+    ]);
+    expect(await history(run)).toEqual([
+      'run.started',
+      'stage.entered',
+      'step.dispatched',
+      'step.succeeded',
+      'gate.opened',
+    ]);
+    const transitions = await rows(
+      `SELECT field, outcome, run_ID FROM ecf_WorkItemTransitions
+        WHERE workItem = '${item.id}' ORDER BY detectedAt`,
+    );
+    expect(transitions).toEqual([
+      { field: '$appeared', outcome: 'ignored', run_id: null },
+      { field: 'approvalState', outcome: 'started-run', run_id: run.ID },
+    ]);
+    const [audit] = await rows(
+      `SELECT action, actorKind, details FROM ecf_AuditEvents WHERE subjectId = '${run.ID}'`,
+    );
+    expect(audit).toMatchObject({ action: 'run.started', actorkind: 'system' });
+    expect(JSON.parse(audit.details)).toMatchObject({
+      template: 'abap-feature',
+      workItem: item.displayId,
+    });
+  });
+
+  it('starts nothing for what was there before ECF looked', async () => {
+    let item = requirement('00000000-0000-0000-0002-000000000000');
+    const id = await project('approval-only', (projectId) => {
+      item = requirement(projectId, { approvalState: 'READY_4_APPR' });
+      port.put(item);
+    });
+    expect(await sync()).toMatchObject({ started: 0, ignored: 0 });
+    expect(await runsOf(item)).toEqual([]);
+    expect(await rows(`SELECT ID FROM ecf_WorkItemTransitions WHERE project_ID = '${id}'`)).toEqual(
+      [],
+    );
+  });
+
+  it('starts a run for a work item that appears in the state the template waits for', async () => {
+    const id = await project('approval-only');
+    const item = requirement(id, { approvalState: 'READY_4_APPR' });
+    port.put(item);
+    expect(await sync()).toMatchObject({ started: 1 });
+    const run = await runIn(item, 'awaiting-decision');
+    const [transition] = await rows(
+      `SELECT outcome, reason FROM ecf_WorkItemTransitions WHERE run_ID = '${run.ID}'`,
+    );
+    expect(transition).toEqual({ outcome: 'started-run', reason: 'The work item appeared.' });
+  });
+
+  it('starts nothing without an active template, or for another change', async () => {
+    const id = await project(null);
+    const item = await readyRequirement(id);
+    expect(await sync()).toMatchObject({ started: 0, ignored: 1 });
+    const withTemplate = await project('approval-only');
+    const other = requirement(withTemplate);
+    port.put(other);
+    await sync();
+    change(other, { status: 'IN_PROGRESS' });
+    expect(await sync()).toMatchObject({ started: 0, ignored: 1 });
+    const reasons = await rows(
+      `SELECT reason FROM ecf_WorkItemTransitions
+        WHERE workItem IN ('${item.id}', '${other.id}') AND field <> '$appeared' ORDER BY detectedAt`,
+    );
+    expect(reasons.map((row) => row.reason)).toEqual([
+      'No template is active for this work item.',
+      'Not the change that starts a run.',
+    ]);
+  });
+
+  it('starts nothing when ECF made the change itself (CALM-08)', async () => {
+    const id = await project('approval-only');
+    const item = requirement(id);
+    port.put(item);
+    await sync();
+    await expectWrite({ kind: 'task', id: item.id }, 'approvalState', 'READY_4_APPR');
+    change(item, { approvalState: 'READY_4_APPR' });
+    expect(await sync()).toMatchObject({ started: 0, ignored: 1 });
+    const [transition] = await rows(
+      `SELECT origin, reason FROM ecf_WorkItemTransitions
+        WHERE workItem = '${item.id}' AND field = 'approvalState'`,
+    );
+    expect(transition).toEqual({ origin: 'ecf', reason: 'ECF made this change itself.' });
+  });
+
+  it('starts no second run while one is active, and a new one after it ended (RUN-01)', async () => {
+    const id = await project('approval-only');
+    const item = await readyRequirement(id);
+    await sync();
+    const first = await runIn(item, 'awaiting-decision');
+
+    change(item, { approvalState: null });
+    await sync();
+    change(item, { approvalState: 'READY_4_APPR' });
+    expect(await sync()).toMatchObject({ started: 0, ignored: 1 });
+    const noted = await rows(
+      `SELECT reason, run_ID FROM ecf_WorkItemTransitions
+        WHERE workItem = '${item.id}' ORDER BY detectedAt DESC LIMIT 1`,
+    );
+    expect(noted).toEqual([
+      { reason: 'A run is already active for this work item.', run_id: first.ID },
+    ]);
+    expect(await runsOf(item)).toHaveLength(1);
+
+    await steer(first, 'cancel');
+    change(item, { approvalState: null });
+    await sync();
+    change(item, { approvalState: 'READY_4_APPR' });
+    expect(await sync()).toMatchObject({ started: 1 });
+    expect(await runsOf(item)).toHaveLength(2);
+  });
+
+  it('looks at every change once, also when it is asked twice (NFR-09)', async () => {
+    const id = await project('approval-only');
+    const item = await readyRequirement(id);
+    await readAllProjects(port);
+    const both = await Promise.all([handleTransitions(port), handleTransitions(port)]);
+    expect(both.reduce((sum, handled) => sum + handled.started, 0)).toBe(1);
+    expect(await handleTransitions(port)).toEqual({
+      started: 0,
+      decided: 0,
+      ignored: 0,
+      failed: 0,
+    });
+    expect(await runsOf(item)).toHaveLength(1);
+  });
+
+  it('cannot lead to two active runs: the database refuses the second (RUN-01)', async () => {
+    const id = await project('approval-only');
+    const item = await readyRequirement(id);
+    await sync();
+    const run = await runIn(item, 'awaiting-decision');
+    await expect(
+      sql(`INSERT INTO ecf_Runs (ID, project_ID, kind, workItem, displayId, template, revision_ID,
+                                 status, stage, round, state, startedBy, startedAt, activeKey)
+           SELECT '${crypto.randomUUID()}', project_ID, kind, workItem, displayId, template,
+                  revision_ID, status, stage, round, state, startedBy, now(), activeKey
+             FROM ecf_Runs WHERE ID = '${run.ID}'`),
+    ).rejects.toThrow(/oneactiverunperworkitem/i);
+  });
+});
+
+describe('an approval in Cloud ALM (D35, CALM-13)', () => {
+  it('lets the run go on, and is recorded as decided in Cloud ALM (GOV-01, GOV-11)', async () => {
+    const id = await project('approval-only');
+    const item = await readyRequirement(id);
+    await sync();
+    const waiting = await runIn(item, 'awaiting-decision');
+
+    change(item, { approvalState: 'APPROVED' });
+    expect(await sync()).toMatchObject({ decided: 1 });
+    const run = await runIn(item, 'completed');
+    expect(run.endReason).toBe('completed');
+
+    const [decision] = await rows(`SELECT * FROM ecf_Decisions WHERE run_ID = '${waiting.ID}'`);
+    expect(decision).toMatchObject({
+      stage: 'approval',
+      round: 1,
+      outcome: 'approved',
+      channel: 'cloud-alm',
+      person: 'decided in Cloud ALM',
+    });
+    const [evidence] = await rows(
+      `SELECT field, toValue, outcome FROM ecf_WorkItemTransitions WHERE ID = '${decision.evidence_id}'`,
+    );
+    expect(evidence).toEqual({
+      field: 'approvalState',
+      tovalue: '"APPROVED"',
+      outcome: 'decided-gate',
+    });
+    const audits = await rows(
+      `SELECT action FROM ecf_AuditEvents WHERE subjectId = '${run.ID}' ORDER BY sequence`,
+    );
+    expect(audits.map((audit) => audit.action)).toEqual([
+      'run.started',
+      'gate.decided',
+      'run.ended',
+    ]);
+    // The run is over: the work item is free for a new one.
+    const [{ activekey }] = await rows(`SELECT activeKey FROM ecf_Runs WHERE ID = '${run.ID}'`);
+    expect(activekey).toBeNull();
+  });
+
+  it('stops the run when the requirement is rejected', async () => {
+    const id = await project('approval-only');
+    const item = await readyRequirement(id);
+    await sync();
+    change(item, { approvalState: 'REJECTED' });
+    await sync();
+    const run = await runIn(item, 'stopped');
+    expect(run).toMatchObject({
+      endReason: 'rejected',
+      endDetail: 'Rejected by decided in Cloud ALM.',
+    });
+  });
+
+  it('counts when it was given while the run was still busy', async () => {
+    const id = await project();
+    let release: (result: StepResult) => void = () => {};
+    standIn.answers.set('review', () => new Promise<StepResult>((resolve) => (release = resolve)));
+    const item = await readyRequirement(id);
+    await sync();
+    await until(async () => standIn.steps.length === 1, 'the review to start');
+
+    // The person approves before the review is done. Nothing waits for that yet.
+    change(item, { approvalState: 'APPROVED' });
+    expect(await sync()).toMatchObject({ decided: 0, ignored: 1 });
+    release(reviewed('development'));
+
+    // When the gate opens, the approval is there, and the run goes on to the next stage.
+    const run = await runIn(item, 'awaiting-start', 'design');
+    const [decision] = await rows(`SELECT * FROM ecf_Decisions WHERE run_ID = '${run.ID}'`);
+    expect(decision).toMatchObject({
+      outcome: 'approved',
+      person: 'decided in Cloud ALM',
+      comment: 'Read from the work item when the gate opened.',
+    });
+    expect(decision.evidence_id).not.toBeNull();
+  });
+
+  it('does not count when ECF wrote the value itself', async () => {
+    const id = await project('approval-only');
+    const item = await readyRequirement(id);
+    await sync();
+    const run = await runIn(item, 'awaiting-decision');
+    await expectWrite({ kind: 'task', id: item.id }, 'approvalState', 'APPROVED');
+    change(item, { approvalState: 'APPROVED' });
+    expect(await sync()).toMatchObject({ decided: 0, ignored: 1 });
+    expect((await runsOf(item))[0]?.status).toBe('awaiting-decision');
+    const [transition] = await rows(
+      `SELECT reason, run_ID FROM ecf_WorkItemTransitions WHERE workItem = '${item.id}' AND origin = 'ecf'`,
+    );
+    expect(transition).toEqual({
+      reason: 'ECF wrote this value itself; it is no decision of a person.',
+      run_id: run.ID,
+    });
+  });
+});
+
+describe('an approval in Cloud ALM that is already there when the gate opens', () => {
+  it('does not count when ECF wrote the value itself', async () => {
+    const id = await project();
+    let release: (result: StepResult) => void = () => {};
+    standIn.answers.set('review', () => new Promise<StepResult>((resolve) => (release = resolve)));
+    const item = await readyRequirement(id);
+    await sync();
+    await until(async () => standIn.steps.length === 1, 'the review to start');
+    await expectWrite({ kind: 'task', id: item.id }, 'approvalState', 'APPROVED');
+    change(item, { approvalState: 'APPROVED' });
+    await sync();
+    release(reviewed('development'));
+    const run = await runIn(item, 'awaiting-decision', 'requirement-review');
+    expect(await rows(`SELECT ID FROM ecf_Decisions WHERE run_ID = '${run.ID}'`)).toEqual([]);
+  });
+
+  it('is not taken for a second round: a stage the run returns to needs a new decision', async () => {
+    // Build is approved by a status in Cloud ALM; the check after it sends the run back once.
+    templates.put(
+      'status-gate',
+      `schema: ecf/template/v1
+id: status-gate
+name: Approval by status, with rework
+start:
+  workItem: requirement
+  when: { field: approvalState, becomes: READY_4_APPR }
+stages:
+  - id: build
+    maxRounds: 2
+    steps:
+      - { id: offline, type: check, checks: [lint], target: offline }
+    gate:
+      approval: { channel: cloud-alm, field: status, approved: DONE }
+  - id: verify
+    steps:
+      - { id: verification, type: check, checks: [tests], target: offline }
+    gate:
+      onReject: { returnTo: build }
+`,
+    );
+    const id = await project('status-gate');
+    let verifications = 0;
+    standIn.answers.set('verification', () => {
+      verifications += 1;
+      return { outcome: 'succeeded', checks: verifications === 1 ? 'blocked' : 'passed' };
+    });
+    const item = await readyRequirement(id);
+    await sync();
+    await runIn(item, 'awaiting-decision', 'build');
+    change(item, { status: 'DONE' });
+    await sync();
+
+    // The check blocked, the run is back in build, and the status still says DONE from before.
+    const second = await until(async () => {
+      const [run] = await runsOf(item);
+      return run?.stage === 'build' && run.round === 2 && run.status === 'awaiting-decision' && run;
+    }, 'the run to wait at the gate of build again');
+    expect(await rows(`SELECT round FROM ecf_Decisions WHERE run_ID = '${second.ID}'`)).toEqual([
+      { round: 1 },
+    ]);
+
+    // A new decision is a new change.
+    change(item, { status: 'IN_PROGRESS' });
+    await sync();
+    change(item, { status: 'DONE' });
+    await sync();
+    await runIn(item, 'completed');
+    expect(verifications).toBe(2);
+  });
+});
+
+describe('a run of the process of the first milestone', () => {
+  it('ends with a hand-over when the requirement needs no development (TPL-24)', async () => {
+    const id = await project();
+    standIn.answers.set('review', reviewed('configuration'));
+    const item = await readyRequirement(id);
+    await sync();
+    const run = await runIn(item, 'completed');
+    expect(run).toMatchObject({
+      stage: 'requirement-review',
+      endReason: 'handed-over',
+      endDetail: 'review.approach is "configuration".',
+    });
+    expect(standIn.steps).toEqual(['review']);
+  });
+
+  it('passes every stage, returns for rework, and completes', async () => {
+    const id = await project();
+    // The code review finds something the first time, and nothing the second.
+    let reviews = 0;
+    standIn.answers.set('code-review', () => {
+      reviews += 1;
+      return { outcome: 'succeeded', checks: reviews === 1 ? 'blocked' : 'passed' };
+    });
+    const item = await readyRequirement(id);
+    await sync();
+    await runIn(item, 'awaiting-decision', 'requirement-review');
+    change(item, { approvalState: 'APPROVED' });
+    await sync();
+
+    // Design: nobody is known as the assignee, so a contributor starts it and answers for it.
+    let run = await runIn(item, 'awaiting-start', 'design');
+    await steer(run, 'startStage');
+    run = await runIn(item, 'awaiting-decision', 'design');
+    await pullRequestDecision(run, 'design', 1, 'approved');
+
+    // Feature, then implementation, which again needs someone to answer for it.
+    run = await runIn(item, 'awaiting-start', 'implementation');
+    await steer(run, 'startStage');
+    // Generate, offline checks, code review (blocked), again generate, offline, code review,
+    // system check, and then the approval of the code.
+    run = await runIn(item, 'awaiting-decision', 'approval');
+    expect(standIn.steps).toEqual([
+      'review',
+      'draft',
+      'create-feature',
+      'generate',
+      'offline',
+      'code-review',
+      'generate',
+      'offline',
+      'code-review',
+      'system',
+    ]);
+    const second = standIn.requests.filter((request) => request.step.id === 'generate')[1];
+    expect(second).toMatchObject({ round: 2, attempt: 1, accountable: 'contributor' });
+    expect(second?.outputs.review).toEqual({ verdict: 'ready', approach: 'development' });
+
+    await pullRequestDecision(run, 'approval', 1, 'approved');
+    run = await runIn(item, 'completed');
+    expect(run.endReason).toBe('completed');
+
+    const stages = await rows(
+      `SELECT stage, round, state, accountable FROM ecf_StageInstances
+        WHERE run_ID = '${run.ID}' ORDER BY enteredAt, round`,
+    );
+    expect(stages).toEqual([
+      { stage: 'requirement-review', round: 1, state: 'passed', accountable: null },
+      { stage: 'design', round: 1, state: 'passed', accountable: 'contributor' },
+      { stage: 'feature', round: 1, state: 'passed', accountable: null },
+      { stage: 'implementation', round: 1, state: 'passed', accountable: 'contributor' },
+      { stage: 'review', round: 1, state: 'rejected', accountable: null },
+      { stage: 'implementation', round: 2, state: 'passed', accountable: null },
+      { stage: 'review', round: 2, state: 'passed', accountable: null },
+      { stage: 'system-check', round: 1, state: 'passed', accountable: null },
+      { stage: 'approval', round: 1, state: 'passed', accountable: null },
+    ]);
+    const decisions = await rows(
+      `SELECT stage, channel, person, revision, comment FROM ecf_Decisions
+        WHERE run_ID = '${run.ID}' ORDER BY time`,
+    );
+    expect(decisions).toEqual([
+      {
+        stage: 'requirement-review',
+        channel: 'cloud-alm',
+        person: 'decided in Cloud ALM',
+        revision: null,
+        comment: null,
+      },
+      {
+        stage: 'design',
+        channel: 'pull-request',
+        person: 'approver',
+        revision: '4f2a9c1',
+        comment: 'Looks right.',
+      },
+      {
+        stage: 'approval',
+        channel: 'pull-request',
+        person: 'approver',
+        revision: '4f2a9c1',
+        comment: 'Looks right.',
+      },
+    ]);
+    // The audit record of the run verifies with everything else in it.
+    const verification = await POST('/odata/v4/audit/verify', {}, as('auditor'));
+    expect(verification.data.intact).toBe(true);
+  });
+
+  it('stops when the rework limit of a stage is reached (TPL-12)', async () => {
+    const id = await project();
+    standIn.answers.set('code-review', { outcome: 'succeeded', checks: 'blocked' });
+    const item = await readyRequirement(id);
+    await sync();
+    await runIn(item, 'awaiting-decision', 'requirement-review');
+    change(item, { approvalState: 'APPROVED' });
+    await sync();
+    await steer(await runIn(item, 'awaiting-start', 'design'), 'startStage');
+    await pullRequestDecision(
+      await runIn(item, 'awaiting-decision', 'design'),
+      'design',
+      1,
+      'approved',
+    );
+    await steer(await runIn(item, 'awaiting-start', 'implementation'), 'startStage');
+
+    const run = await runIn(item, 'stopped');
+    expect(run).toMatchObject({
+      endReason: 'rework-limit',
+      endDetail: 'Stage "implementation" was entered 3 times, which is its limit.',
+    });
+    expect(standIn.steps.filter((step) => step === 'generate')).toHaveLength(3);
+  });
+
+  it('goes on by itself when the assignee is known and holds the role (RUN-11, GOV-04)', async () => {
+    setPersonDirectory(persons);
+    persons.known.set('dana@example.com', { id: 'dana', roles: ['Contributor'] });
+    persons.known.set('vera@example.com', { id: 'vera', roles: ['Viewer'] });
+    const id = await project();
+
+    const item = await readyRequirement(id, { assignee: 'dana@example.com' });
+    await sync();
+    await runIn(item, 'awaiting-decision', 'requirement-review');
+    change(item, { approvalState: 'APPROVED' });
+    await sync();
+    const run = await runIn(item, 'awaiting-decision', 'design');
+    expect(standIn.requests.at(-1)).toMatchObject({ step: { id: 'draft' }, accountable: 'dana' });
+    const [audit] = await rows(
+      `SELECT details FROM ecf_AuditEvents WHERE subjectId = '${run.ID}' AND action = 'stage.started'`,
+    );
+    expect(JSON.parse(audit.details)).toMatchObject({ accountable: 'dana', how: 'assignee' });
+
+    // An assignee without the role cannot answer for generated work: the run waits.
+    const other = await readyRequirement(id, { assignee: 'vera@example.com' });
+    await sync();
+    await runIn(other, 'awaiting-decision', 'requirement-review');
+    change(other, { approvalState: 'APPROVED' });
+    await sync();
+    await runIn(other, 'awaiting-start', 'design');
+  });
+
+  it('lets only a person with the role of the stage start it', async () => {
+    const id = await project();
+    const item = await readyRequirement(id);
+    await sync();
+    const early = await runIn(item, 'awaiting-decision', 'requirement-review');
+    expect(await refused(steer(early, 'startStage'))).toEqual({
+      status: 409,
+      message: 'The run does not wait for someone to start a stage.',
+    });
+    change(item, { approvalState: 'APPROVED' });
+    await sync();
+    const run = await runIn(item, 'awaiting-start', 'design');
+    for (const user of ['viewer', 'approver', 'process-owner', 'administrator']) {
+      expect(await refused(steer(run, 'startStage', user)), user).toEqual({
+        status: 403,
+        message: 'Starting this stage needs the role Contributor.',
+      });
+    }
+    expect(standIn.steps).toEqual(['review']);
+  });
+
+  it('stays on the version of the template it started with (TPL-02)', async () => {
+    const id = await project('approval-only');
+    const item = await readyRequirement(id);
+    await sync();
+    const old = await runIn(item, 'awaiting-decision', 'approval');
+
+    templates.putFixture('approval-only', (text) =>
+      text.replace('- id: approval', '- id: sign-off'),
+    );
+    await POST(
+      '/odata/v4/template/activate',
+      { project: id, template: 'approval-only' },
+      as('process-owner'),
+    );
+    const next = await readyRequirement(id);
+    await sync();
+    const newer = await runIn(next, 'awaiting-decision', 'sign-off');
+    expect(newer.revision_ID).not.toBe(old.revision_ID);
+
+    change(item, { approvalState: 'APPROVED' });
+    await sync();
+    expect(await runIn(item, 'completed')).toMatchObject({
+      stage: 'approval',
+      revision_ID: old.revision_ID,
+    });
+  });
+});
+
+describe('a step that goes wrong', () => {
+  it('fails the run until a contributor retries it (RUN-04)', async () => {
+    const id = await project();
+    let calls = 0;
+    standIn.answers.set('review', () => {
+      calls += 1;
+      return calls === 1
+        ? { outcome: 'failed', reason: 'The model endpoint answered 529.' }
+        : reviewed('development');
+    });
+    const item = await readyRequirement(id);
+    await sync();
+    const failed = await runIn(item, 'failed');
+    expect(failed).toMatchObject({ stage: 'requirement-review', step: 'review' });
+    expect(await refused(steer(failed, 'retry', 'viewer'))).toMatchObject({ status: 403 });
+
+    await steer(failed, 'retry');
+    const run = await runIn(item, 'awaiting-decision');
+    expect(await executions(run)).toMatchObject([
+      { step: 'review', attempt: 1, state: 'failed', reason: 'The model endpoint answered 529.' },
+      { step: 'review', attempt: 2, state: 'succeeded' },
+    ]);
+    expect(standIn.requests.map((request) => request.key)).toEqual([
+      `${run.ID}:requirement-review:1:review:1`,
+      `${run.ID}:requirement-review:1:review:2`,
+    ]);
+    expect(await refused(steer(run, 'retry'))).toEqual({
+      status: 409,
+      message: 'No step of the run has failed.',
+    });
+  });
+
+  it('fails with the reason when the executor throws, in one line', async () => {
+    const id = await project();
+    standIn.answers.set('review', () => {
+      throw new TypeError('fetch failed\n    at node:internal/deps/undici');
+    });
+    const item = await readyRequirement(id);
+    await sync();
+    const run = await runIn(item, 'failed');
+    expect((await executions(run))[0]?.reason).toBe(
+      'TypeError: fetch failed at node:internal/deps/undici',
+    );
+  });
+
+  it('fails when the result is not one of its definition (AI-02)', async () => {
+    const id = await project();
+    standIn.answers.set('review', reviewed('customizing'));
+    const item = await readyRequirement(id);
+    await sync();
+    const run = await runIn(item, 'failed');
+    expect((await executions(run))[0]).toMatchObject({
+      state: 'failed',
+      reason:
+        'Invalid result. The result "approach" is "customizing", which is none of its possible values.',
+    });
+  });
+
+  it('fails when nothing is installed any more that runs the step', async () => {
+    const id = await project();
+    setStepExecutor('agent:backend', undefined);
+    const item = await readyRequirement(id);
+    await sync();
+    const run = await runIn(item, 'failed');
+    expect((await executions(run))[0]?.reason).toBe(
+      'Nothing is installed that runs steps of the kind "agent:backend".',
+    );
+    installStandIn(standIn);
+    await steer(run, 'retry');
+    await runIn(item, 'awaiting-decision');
+  });
+
+  it('fails when the step runs past its time limit, and takes no late result', async () => {
+    templates.putFixture('abap-feature', (text) => text.replace('time: 10m', 'time: 1s'));
+    const id = await project();
+    standIn.answers.set('review', () => new Promise<StepResult>(() => {}));
+    const item = await readyRequirement(id);
+    await sync();
+    const run = await runIn(item, 'failed');
+    const [execution] = await executions(run);
+    expect(execution).toMatchObject({
+      state: 'failed',
+      reason: 'The step ran past its time limit.',
+    });
+    expect(standIn.requests[0]?.signal.aborted).toBe(true);
+
+    const late = await reportStepResult(execution.id, reviewed('standard'));
+    expect(late).toMatchObject({
+      taken: false,
+      ignored: 'The execution is failed; it takes no result.',
+    });
+    expect((await runsOf(item))[0]?.status).toBe('failed');
+  });
+});
+
+describe('the sweep (architecture 7.1)', () => {
+  /** A run whose first step was handed to work that reports back later. */
+  async function withWaitingStep() {
+    const id = await project();
+    standIn.answers.set('review', 'accepted');
+    const item = await readyRequirement(id);
+    await sync();
+    const run = await runIn(item, 'awaiting-step');
+    const open = () =>
+      until(async () => {
+        const all = await executions(run);
+        const last = all.at(-1);
+        return last?.state === 'waiting' && last;
+      }, 'the step to be handed over');
+    return { item, run, open };
+  }
+
+  it('takes the result of work that reports back later', async () => {
+    const { item, run, open } = await withWaitingStep();
+    const execution = await open();
+    const reported = await reportStepResult(execution.id, reviewed('development'));
+    expect(reported).toMatchObject({ taken: true, status: 'awaiting-decision' });
+    await runIn(item, 'awaiting-decision');
+    expect((await executions(run))[0]).toMatchObject({ state: 'succeeded' });
+  });
+
+  it('takes a result once when it is reported twice at the same moment (NFR-09)', async () => {
+    const { run, open } = await withWaitingStep();
+    const execution = await open();
+    const both = await Promise.all([
+      reportStepResult(execution.id, reviewed('development')),
+      reportStepResult(execution.id, reviewed('standard')),
+    ]);
+    expect(both.filter((reported) => reported.taken)).toHaveLength(1);
+    expect((await history(run)).filter((what) => what === 'step.succeeded')).toHaveLength(1);
+    expect(await executions(run)).toMatchObject([{ state: 'succeeded', attempt: 1 }]);
+  });
+
+  it('hands a step to the queue again that nobody took from it', async () => {
+    const { item, run, open } = await withWaitingStep();
+    const execution = await open();
+    // As if the message had been taken by an instance that died before it started the step.
+    await rows(
+      `UPDATE ecf_StepExecutions
+          SET state = 'pending', startedAt = NULL, heartbeatAt = NULL, dueAt = NULL,
+              dispatchedAt = now() - interval '5 minutes'
+        WHERE ID = '${execution.id}'`,
+    );
+    standIn.answers.set('review', reviewed('development'));
+    await sweepRuns();
+    await runIn(item, 'awaiting-decision');
+    const [after] = await rows(
+      `SELECT state, dispatches, attempt FROM ecf_StepExecutions WHERE run_ID = '${run.ID}'`,
+    );
+    expect(after).toEqual({ state: 'succeeded', dispatches: 2, attempt: 1 });
+    // The step was carried out twice, under the same key: at least once, by design.
+    expect(standIn.requests.map((request) => request.key)).toEqual([
+      `${run.ID}:requirement-review:1:review:1`,
+      `${run.ID}:requirement-review:1:review:1`,
+    ]);
+  });
+
+  it('carries out nothing for a second delivery of a step that is already taken', async () => {
+    const { run, open } = await withWaitingStep();
+    const execution = await open();
+    await runStep(execution.id);
+    await runStep(crypto.randomUUID());
+    expect(standIn.steps).toEqual(['review']);
+    expect(await executions(run)).toMatchObject([{ state: 'waiting', attempt: 1 }]);
+  });
+
+  it('leaves a step alone whose instance is alive', async () => {
+    const id = await project();
+    let release: (result: StepResult) => void = () => {};
+    standIn.answers.set('review', () => new Promise<StepResult>((resolve) => (release = resolve)));
+    const item = await readyRequirement(id);
+    await sync();
+    const run = await runIn(item, 'awaiting-step');
+    await until(async () => (await executions(run))[0]?.state === 'running', 'the step to run');
+    await sweepRuns();
+    expect(await executions(run)).toMatchObject([{ state: 'running', attempt: 1 }]);
+    release(reviewed('development'));
+    await runIn(item, 'awaiting-decision');
+    expect(standIn.steps).toEqual(['review']);
+  });
+
+  it('leaves alone what is still within its time', async () => {
+    const { run, open } = await withWaitingStep();
+    await open();
+    await sweepRuns();
+    expect(await executions(run)).toMatchObject([{ state: 'waiting', attempt: 1 }]);
+  });
+
+  /** As if the instance that ran the step had died: running, and silent for a while. */
+  const silence = (executionId: string) =>
+    rows(
+      `UPDATE ecf_StepExecutions
+          SET state = 'running', heartbeatAt = now() - interval '5 minutes'
+        WHERE ID = '${executionId}'`,
+    );
+
+  it('starts a step again whose instance died, as a new attempt', async () => {
+    const { item, run, open } = await withWaitingStep();
+    await silence((await open()).id);
+    standIn.answers.set('review', reviewed('development'));
+    await sweepRuns();
+    await runIn(item, 'awaiting-decision');
+    expect(await executions(run)).toMatchObject([
+      {
+        attempt: 1,
+        state: 'failed',
+        reason: 'The execution was lost: the instance that ran it gave no sign of life.',
+      },
+      { attempt: 2, state: 'succeeded' },
+    ]);
+  });
+
+  it('gives up after a step was lost three times, and a person can retry', async () => {
+    const { item, run, open } = await withWaitingStep();
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      const execution = await open();
+      expect(execution.attempt).toBe(attempt);
+      await silence(execution.id);
+      await sweepRuns();
+    }
+    const failed = await runIn(item, 'failed');
+    expect(await history(failed)).toContain('step.failed');
+    expect(await executions(run)).toHaveLength(3);
+    await steer(failed, 'retry');
+    expect((await open()).attempt).toBe(4);
+  });
+
+  it('fails work that never reported back when its time is over', async () => {
+    const { item, open } = await withWaitingStep();
+    const execution = await open();
+    await rows(
+      `UPDATE ecf_StepExecutions SET dueAt = now() - interval '1 second' WHERE ID = '${execution.id}'`,
+    );
+    await sweepRuns();
+    const run = await runIn(item, 'failed');
+    expect((await executions(run))[0]?.reason).toBe('The step ran past its time limit.');
+  });
+
+  it('marks a gate as overdue once, and the run keeps waiting (TPL-04)', async () => {
+    const id = await project('approval-only');
+    const item = await readyRequirement(id);
+    await sync();
+    const run = await runIn(item, 'awaiting-decision');
+    expect(run.overdue).toBe(false);
+    await sweepRuns();
+    expect((await runsOf(item))[0]?.overdue).toBe(false);
+
+    const inFifteenDays = new Date(Date.now() + 15 * 86_400_000);
+    await sweepRuns({ now: inFifteenDays });
+    await sweepRuns({ now: inFifteenDays });
+    expect((await runsOf(item))[0]).toMatchObject({ status: 'awaiting-decision', overdue: true });
+    expect((await history(run)).filter((what) => what === 'gate.overdue')).toHaveLength(1);
+
+    change(item, { approvalState: 'APPROVED' });
+    await sync();
+    expect(await runIn(item, 'completed')).toMatchObject({ overdue: false });
+  });
+});
+
+describe('a contributor (RUN-04)', () => {
+  it('pauses a run, which then starts nothing new, and resumes it', async () => {
+    const id = await project();
+    standIn.answers.set('review', 'accepted');
+    const item = await readyRequirement(id);
+    await sync();
+    const run = await runIn(item, 'awaiting-step');
+    const [execution] = await until(async () => {
+      const all = await executions(run);
+      return all[0]?.state === 'waiting' && all;
+    }, 'the step to be handed over');
+
+    expect((await steer(run, 'pause')).data.status).toBe('paused');
+    expect(await refused(steer(run, 'pause'))).toEqual({
+      status: 409,
+      message: 'The run is already paused.',
+    });
+    // The step that was running finishes, and its result is kept.
+    await reportStepResult(execution.id, reviewed('development'));
+    change(item, { approvalState: 'APPROVED' });
+    await sync();
+    expect((await runsOf(item))[0]?.status).toBe('paused');
+    expect(await history(run)).not.toContain('gate.opened');
+
+    // Resumed, the run opens the gate, finds the approval, and goes on.
+    await steer(run, 'resume');
+    await runIn(item, 'awaiting-start', 'design');
+    const audits = await rows(
+      `SELECT action, actorId FROM ecf_AuditEvents
+        WHERE subjectId = '${run.ID}' AND action IN ('run.paused', 'run.resumed') ORDER BY sequence`,
+    );
+    expect(audits).toEqual([
+      { action: 'run.paused', actorid: 'contributor' },
+      { action: 'run.resumed', actorid: 'contributor' },
+    ]);
+  });
+
+  it('cancels a run: the running step no longer counts', async () => {
+    const id = await project();
+    standIn.answers.set('review', 'accepted');
+    const item = await readyRequirement(id);
+    await sync();
+    const run = await runIn(item, 'awaiting-step');
+    const [execution] = await until(async () => {
+      const all = await executions(run);
+      return all[0]?.state === 'waiting' && all;
+    }, 'the step to be handed over');
+
+    const { data } = await steer(run, 'cancel');
+    expect(data).toMatchObject({ status: 'stopped', endReason: 'cancelled' });
+    expect((await executions(run))[0]).toMatchObject({
+      state: 'withdrawn',
+      reason: 'The run was cancelled.',
+    });
+    const late = await reportStepResult(execution.id, reviewed('development'));
+    expect(late.taken).toBe(false);
+    expect(await refused(steer(run, 'cancel'))).toEqual({
+      status: 409,
+      message: 'The run has ended.',
+    });
+  });
+
+  it('starts a run by hand for a work item that was in its state before (TPL-05)', async () => {
+    const id = await project(null);
+    const item = requirement(id, { approvalState: 'READY_4_APPR' });
+    port.put(item);
+    await sync();
+    const body = { kind: 'task', workItem: item.id };
+    expect(await refused(POST(`${RUNS}/start`, body, as('contributor')))).toEqual({
+      status: 409,
+      message: 'No template is active for this work item.',
+    });
+    await POST(
+      '/odata/v4/template/activate',
+      { project: id, template: 'approval-only' },
+      as('process-owner'),
+    );
+
+    expect(await refused(POST(`${RUNS}/start`, body, as('viewer')))).toMatchObject({ status: 403 });
+    const { data } = await POST(`${RUNS}/start`, body, as('contributor'));
+    expect(data).toMatchObject({
+      status: 'awaiting-decision',
+      stage: 'approval',
+      startedBy: 'contributor',
+    });
+    expect(await refused(POST(`${RUNS}/start`, body, as('contributor')))).toEqual({
+      status: 409,
+      message: 'A run is already active for this work item.',
+    });
+    expect(
+      await refused(
+        POST(`${RUNS}/start`, { kind: 'task', workItem: crypto.randomUUID() }, as('contributor')),
+      ),
+    ).toMatchObject({ status: 404 });
+    expect(
+      await refused(
+        POST(`${RUNS}/start`, { kind: 'document', workItem: item.id }, as('contributor')),
+      ),
+    ).toMatchObject({ status: 400 });
+  });
+
+  it('is the only one who steers; everyone with a role reads', async () => {
+    const id = await project('approval-only');
+    const item = await readyRequirement(id);
+    await sync();
+    const run = await runIn(item, 'awaiting-decision');
+    for (const user of ['viewer', 'approver', 'process-owner', 'administrator', 'auditor']) {
+      const { data } = await GET(`${RUNS}/Runs(${run.ID})`, as(user));
+      expect(data.status, user).toBe('awaiting-decision');
+      // The inner state of the engine is not part of what the service shows.
+      expect(data.state, user).toBeUndefined();
+      expect(data.activeKey, user).toBeUndefined();
+      for (const action of ['pause', 'resume', 'cancel', 'retry']) {
+        expect((await refused(steer(run, action, user))).status, `${user} ${action}`).toBe(403);
+      }
+    }
+    expect((await refused(GET(`${RUNS}/Runs`, as('mallory')))).status).toBe(401);
+    // Nobody decides a gate through this service.
+    expect((await refused(steer(run, 'approve'))).status).toBeGreaterThanOrEqual(400);
+    const expanded = await GET(
+      `${RUNS}/Runs(${run.ID})?$expand=stages,steps,history,decisions`,
+      as('viewer'),
+    );
+    expect(expanded.data.stages).toHaveLength(1);
+    expect(expanded.data.history.length).toBeGreaterThan(0);
+  });
+});
+
+describe('the queue', () => {
+  it('is visible to administrators, without the content of its messages', async () => {
+    const { data } = await GET('/odata/v4/admin/QueueMessages', as('administrator'));
+    expect(Array.isArray(data.value)).toBe(true);
+    for (const message of data.value) expect(message.msg).toBeUndefined();
+    expect((await refused(GET('/odata/v4/admin/QueueMessages', as('viewer')))).status).toBe(403);
+  });
+});

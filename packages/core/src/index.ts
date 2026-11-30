@@ -15,6 +15,71 @@ export {
   verifyChain,
 } from './audit/chain.ts';
 export type { AuditEntry, AuditRecorder } from './audit/recorder.ts';
+export {
+  currentStep,
+  type Decided,
+  decide,
+  type Effect,
+  type EndReason,
+  type HistoryEntry,
+  initialState,
+  MAX_AUTOMATIC_ATTEMPTS,
+  openGate,
+  type Phase,
+  type RunEvent,
+  type RunState,
+  type RunStatus,
+  type StepResult,
+  statusOf,
+  type Waiting,
+} from './runs/engine.ts';
+export type { KnownPerson, PersonDirectory, StepExecutor, StepRequest } from './runs/port.ts';
+export { resultProblem } from './runs/results.ts';
+export { conditionMet, hasValue } from './runs/triggers.ts';
+export {
+  type Accountable,
+  type AgentStep,
+  type Approval,
+  type CheckStep,
+  type CloudAlmApproval,
+  type CloudAlmStep,
+  DEFAULT_MAX_ROUNDS,
+  DEFAULT_STEP_TIME_MS,
+  durationMs,
+  executorKey,
+  type FieldCondition,
+  findStep,
+  type Gate,
+  type NotificationStep,
+  type OnReject,
+  type OutputDefinition,
+  type OutputValue,
+  type PipelineStep,
+  type PullRequestApproval,
+  RESULT_DEFINITIONS,
+  type ResultDefinition,
+  type Route,
+  type Severity,
+  type Stage,
+  type StartTrigger,
+  type Step,
+  type StepLimits,
+  type StepType,
+  stageOf,
+  stepTimeLimitMs,
+  TEMPLATE_SCHEMA,
+  type Template,
+  TRIGGER_FIELDS,
+  WORK_ITEM_OBJECTS,
+  type WorkItemObject,
+} from './templates/model.ts';
+export {
+  maxRoundsOf,
+  type Problem,
+  type TemplateSupport,
+  type TemplateValidation,
+  validateTemplate,
+} from './templates/validate.ts';
 export type { ChangedWorkItems, WorkItemPort, WorkItemProject } from './workitems/port.ts';
 export {
   compareTimestamps,

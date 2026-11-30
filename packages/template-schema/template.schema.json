@@ -1,0 +1,369 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ecf:template:v1",
+  "title": "Process template of Enterprise Cloud Factory",
+  "description": "What starts a run, the stages it passes in order, the steps of each stage, and the gate at which a stage waits or decides. No expressions, no script.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "id", "name", "start", "stages"],
+  "properties": {
+    "schema": {
+      "description": "The version of the template format.",
+      "const": "ecf/template/v1"
+    },
+    "id": {
+      "description": "The name of the template. It is also the name of its folder.",
+      "$ref": "#/$defs/id"
+    },
+    "name": { "type": "string", "minLength": 1, "maxLength": 255 },
+    "description": { "type": "string", "maxLength": 2000 },
+    "start": { "$ref": "#/$defs/start" },
+    "stages": {
+      "description": "The stages of a run, in the order a run passes them.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 50,
+      "items": { "$ref": "#/$defs/stage" }
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+      "maxLength": 60
+    },
+    "duration": {
+      "description": "A number and a unit: s, m, h or d. For example 10m, 4h, 14d.",
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,3}(s|m|h|d)$"
+    },
+    "role": {
+      "description": "A role of Enterprise Cloud Factory.",
+      "enum": ["Viewer", "Contributor", "Approver", "ProcessOwner", "Administrator", "Auditor"]
+    },
+    "value": {
+      "description": "A value as Cloud ALM returns it through its interface, for example READY_4_APPR.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "path": {
+      "description": "A file next to the template, for example roles/reviewer.md.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "start": {
+      "description": "What starts a run. A run always starts at the first stage.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["workItem", "when"],
+      "properties": {
+        "workItem": {
+          "description": "The kind of work item that drives the run.",
+          "enum": ["requirement", "feature"]
+        },
+        "when": {
+          "description": "The change of the work item that starts the run.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["field", "becomes"],
+          "properties": {
+            "field": {
+              "description": "status, subStatus, approvalState, tags, or customField1 to customField20.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 60
+            },
+            "becomes": { "$ref": "#/$defs/value" }
+          }
+        },
+        "ownChanges": {
+          "description": "Whether a change Enterprise Cloud Factory made itself starts a run too. Not by default.",
+          "type": "boolean"
+        }
+      }
+    },
+    "stage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "accountable": {
+          "description": "Who answers for what agents write in this stage.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["from", "role"],
+          "properties": {
+            "from": {
+              "description": "The assignee of the work item.",
+              "const": "assignee"
+            },
+            "role": {
+              "description": "The role that person must hold. Without it the run waits until a person with this role starts the stage.",
+              "$ref": "#/$defs/role"
+            }
+          }
+        },
+        "maxRounds": {
+          "description": "How often this stage is entered at most, when other stages return to it. 3 when not set.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        },
+        "steps": {
+          "type": "array",
+          "maxItems": 20,
+          "items": { "$ref": "#/$defs/step" }
+        },
+        "route": {
+          "description": "Ends the run after the steps of this stage, depending on one result of one step.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["by", "end"],
+          "properties": {
+            "by": {
+              "description": "A step of this stage and one of its results, for example review.approach.",
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*\\.[A-Za-z][A-Za-z0-9]*$"
+            },
+            "end": {
+              "description": "The values for which the run ends here with a hand-over.",
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/value" }
+            }
+          }
+        },
+        "gate": { "$ref": "#/$defs/gate" }
+      }
+    },
+    "gate": {
+      "description": "What holds at the end of the stage before the run continues. A step whose checks did not pass rejects the stage; an approval is where the run waits for people.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "approval": { "$ref": "#/$defs/approval" },
+        "onReject": {
+          "description": "Where a rejected stage goes: stop, or back to this or an earlier stage. stop when not set.",
+          "oneOf": [
+            { "const": "stop" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["returnTo"],
+              "properties": { "returnTo": { "$ref": "#/$defs/id" } }
+            }
+          ]
+        },
+        "timeLimit": {
+          "description": "After this time the run is marked as overdue.",
+          "$ref": "#/$defs/duration"
+        }
+      }
+    },
+    "approval": {
+      "type": "object",
+      "required": ["channel"],
+      "properties": { "channel": { "enum": ["cloud-alm", "pull-request"] } },
+      "allOf": [
+        {
+          "if": { "properties": { "channel": { "const": "cloud-alm" } }, "required": ["channel"] },
+          "then": {
+            "description": "A person approves by changing a field of the work item in Cloud ALM.",
+            "additionalProperties": false,
+            "required": ["field", "approved"],
+            "properties": {
+              "channel": true,
+              "field": { "enum": ["approvalState", "status"] },
+              "approved": { "$ref": "#/$defs/value" },
+              "rejected": { "$ref": "#/$defs/value" }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "channel": { "const": "pull-request" } },
+            "required": ["channel"]
+          },
+          "then": {
+            "description": "People approve by reviewing and merging the pull request.",
+            "additionalProperties": false,
+            "required": ["by"],
+            "properties": {
+              "channel": true,
+              "by": { "$ref": "#/$defs/role" },
+              "count": { "type": "integer", "minimum": 1, "maximum": 10 }
+            }
+          }
+        }
+      ]
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "time": { "$ref": "#/$defs/duration" },
+        "cost": {
+          "description": "In US dollars.",
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 10000
+        }
+      }
+    },
+    "step": {
+      "type": "object",
+      "required": ["id", "type"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "type": { "enum": ["agent", "check", "pipeline", "cloud-alm", "notification"] }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "agent" } }, "required": ["type"] },
+          "then": {
+            "description": "An AI agent generates something or reviews something.",
+            "additionalProperties": false,
+            "required": ["mode", "runs", "role", "result"],
+            "properties": {
+              "id": true,
+              "type": true,
+              "name": { "type": "string", "minLength": 1, "maxLength": 255 },
+              "limits": { "$ref": "#/$defs/limits" },
+              "mode": { "enum": ["generate", "review"] },
+              "runs": {
+                "description": "backend for steps that only read and write text; runner for steps that touch a repository.",
+                "enum": ["backend", "runner"]
+              },
+              "role": {
+                "description": "The file with the role the agent takes.",
+                "$ref": "#/$defs/path"
+              },
+              "criteria": {
+                "description": "The file with the review criteria.",
+                "$ref": "#/$defs/path"
+              },
+              "result": {
+                "description": "The name of the result definition the agent's answer must match, for example requirement-review.",
+                "$ref": "#/$defs/id"
+              },
+              "publish": {
+                "description": "Where the result is shown to people.",
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["store"],
+                "properties": { "store": { "const": "task-comment" } }
+              },
+              "artifact": {
+                "description": "Where the file the agent writes is kept.",
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["store", "path"],
+                "properties": {
+                  "store": { "const": "git" },
+                  "path": {
+                    "description": "A path in the repository. Placeholders: {workItem.displayId}, {workItem.id}, {run.id}.",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "check" } }, "required": ["type"] },
+          "then": {
+            "description": "Checks of a technology, run against a target.",
+            "additionalProperties": false,
+            "required": ["checks", "target"],
+            "properties": {
+              "id": true,
+              "type": true,
+              "name": { "type": "string", "minLength": 1, "maxLength": 255 },
+              "limits": { "$ref": "#/$defs/limits" },
+              "checks": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": { "$ref": "#/$defs/id" }
+              },
+              "target": {
+                "description": "offline in the CI runner, or in a system, which includes bringing the code there.",
+                "enum": ["offline", "sandbox", "development"]
+              },
+              "blocking": {
+                "description": "The findings that stop the stage. Errors when not set.",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": { "enum": ["error", "warning", "info"] }
+              },
+              "unapproved": {
+                "description": "allow lets a revision no person has approved into the development system.",
+                "const": "allow"
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "pipeline" } }, "required": ["type"] },
+          "then": {
+            "description": "Starts a named pipeline of the git provider.",
+            "additionalProperties": false,
+            "required": ["workflow"],
+            "properties": {
+              "id": true,
+              "type": true,
+              "name": { "type": "string", "minLength": 1, "maxLength": 255 },
+              "limits": { "$ref": "#/$defs/limits" },
+              "workflow": { "type": "string", "minLength": 1, "maxLength": 255 },
+              "parameters": {
+                "type": "object",
+                "maxProperties": 20,
+                "additionalProperties": { "type": "string", "maxLength": 1000 }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "cloud-alm" } }, "required": ["type"] },
+          "then": {
+            "description": "Creates something in Cloud ALM beyond what is written after every stage.",
+            "additionalProperties": false,
+            "required": ["action"],
+            "properties": {
+              "id": true,
+              "type": true,
+              "name": { "type": "string", "minLength": 1, "maxLength": 255 },
+              "limits": { "$ref": "#/$defs/limits" },
+              "action": { "enum": ["create-feature"] }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "notification" } }, "required": ["type"] },
+          "then": {
+            "description": "Tells people something.",
+            "additionalProperties": false,
+            "required": ["to", "message"],
+            "properties": {
+              "id": true,
+              "type": true,
+              "name": { "type": "string", "minLength": 1, "maxLength": 255 },
+              "limits": { "$ref": "#/$defs/limits" },
+              "to": { "$ref": "#/$defs/role" },
+              "message": { "type": "string", "minLength": 1, "maxLength": 1000 }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,5 +1,6 @@
 import cds from '@sap/cds';
 import { workItemPort } from '../ports.ts';
+import { handleTransitions } from '../runs/transitions.ts';
 import { connectProject, disconnectProject, ProjectError } from './projects.ts';
 import { readAllProjects } from './reader.ts';
 
@@ -64,6 +65,16 @@ export class ReadingTasks extends cds.ApplicationService {
         changed: results.reduce((sum, r) => sum + r.changed, 0),
         transitions: results.reduce((sum, r) => sum + r.transitions, 0),
       });
+      // What changed is looked at right away. A transition that is left over, because this
+      // instance died in between or handling it failed, is looked at after the next read.
+      try {
+        const handled = await handleTransitions(port);
+        if (Object.values(handled).some((count) => count > 0)) {
+          LOG.info('handled transitions', handled);
+        }
+      } catch (error) {
+        LOG.error('handling transitions failed', error);
+      }
     });
     return super.init();
   }

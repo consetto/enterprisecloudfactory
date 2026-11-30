@@ -1,0 +1,14 @@
+# The smallest process: follow a requirement from Ready for Approval to its approval in Cloud ALM.
+schema: ecf/template/v1
+id: approval-only
+name: Approval only
+
+start:
+  workItem: requirement
+  when: { field: approvalState, becomes: READY_4_APPR }
+
+stages:
+  - id: approval
+    gate:
+      approval: { channel: cloud-alm, field: approvalState, approved: APPROVED, rejected: REJECTED }
+      timeLimit: 14d

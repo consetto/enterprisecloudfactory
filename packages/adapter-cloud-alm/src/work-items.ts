@@ -17,6 +17,7 @@ import {
   isTimestamp,
   type WorkItem,
   type WorkItemKind,
+  type WorkItemObject,
   type WorkItemPort,
   type WorkItemProject,
 } from '@ecf/core';
@@ -125,6 +126,9 @@ export const taskFromCloudAlm = (record: unknown): WorkItem =>
 export const featureFromCloudAlm = (record: unknown): WorkItem =>
   workItem('feature', record, { id: 'uuid', changedAt: 'modifiedAt', fields: FEATURE_FIELDS });
 
+/** The type Cloud ALM gives the tasks that are requirements. */
+const REQUIREMENT_TYPE = 'CALMREQU';
+
 /** What two passes over the same pages must agree on: which items, and when each last changed. */
 const fingerprint = (items: readonly WorkItem[]) =>
   items
@@ -143,6 +147,15 @@ export class CloudAlmWorkItems implements WorkItemPort {
   constructor(clients: CalmClients, options: { pageSize?: number } = {}) {
     this.clients = clients;
     this.pageSize = options.pageSize ?? PAGE_SIZE;
+  }
+
+  /**
+   * A task of Cloud ALM's type for requirements is a requirement; every feature is a feature.
+   * The other task types do not drive runs yet (requirement CALM-05).
+   */
+  objectOf(kind: WorkItemKind, type: string): WorkItemObject | undefined {
+    if (kind === 'feature') return 'feature';
+    return type === REQUIREMENT_TYPE ? 'requirement' : undefined;
   }
 
   async findProject(projectId: string): Promise<WorkItemProject | undefined> {

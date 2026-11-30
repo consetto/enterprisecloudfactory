@@ -1,0 +1,20 @@
+# The smallest process: ECF follows a requirement from "Ready for Approval" to the decision a
+# person takes in Cloud ALM. No agent takes part, so it runs on every installation. Use it to see
+# a run start, wait and end, and as a starting point for a template of your own.
+#
+# The values of approvalState are written as Cloud ALM returns them through its interface.
+schema: ecf/template/v1
+id: approval-only
+name: Requirement approval
+
+start:
+  workItem: requirement
+  when: { field: approvalState, becomes: READY_4_APPR }
+
+stages:
+  - id: approval
+    name: Approval in Cloud ALM
+    gate:
+      approval: { channel: cloud-alm, field: approvalState, approved: APPROVED, rejected: REJECTED }
+      onReject: stop
+      timeLimit: 14d

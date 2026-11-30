@@ -1,0 +1,17 @@
+{
+  "name": "@ecf/template-schema",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The published schema of process templates of Enterprise Cloud Factory, and the reader that checks a template file against it.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./template.schema.json": "./template.schema.json"
+  },
+  "dependencies": {
+    "@ecf/core": "*",
+    "ajv": "^8.20.0",
+    "yaml": "^2.9.1"
+  }
+}

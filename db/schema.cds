@@ -107,9 +107,10 @@ entity WorkItemStates {
 }
 
 /**
- * Every change of a watched field that a read found. Rows are only added. The transitions of one
- * work item are in the order of `detectedAt`, because reads of the same work items never overlap.
- * This is what triggers of process templates are matched against.
+ * Every change of a watched field that a read found. Rows are only added; the run engine notes on
+ * each what it did with it. The transitions of one work item are in the order of `detectedAt`,
+ * because reads of the same work items never overlap. This is what the start of a process
+ * template and its approvals in Cloud ALM are matched against.
  */
 entity WorkItemTransitions {
   key ID         : UUID;
@@ -126,6 +127,14 @@ entity WorkItemTransitions {
       /** Change time of the work item when the transition was found, as Cloud ALM wrote it. */
       changedAt  : String(40)  not null;
       detectedAt : Timestamp   not null;
+      /** When the run engine looked at the transition; empty until then. */
+      handledAt  : Timestamp;
+      /** What it did: `started-run`, `decided-gate` or `ignored`. */
+      outcome    : String(20);
+      /** Why it was ignored, in a few words. */
+      reason     : String(255);
+      /** The run it started, decided for, or was noted on. */
+      run        : Association to Runs;
 }
 
 /**
@@ -144,4 +153,189 @@ entity ExpectedWrites {
       expiresAt : Timestamp   not null;
       /** When a read met the expectation; empty while it is open. */
       metAt     : Timestamp;
+}
+
+/**
+ * One version of a process template, as it was loaded and found valid (requirements TPL-01,
+ * TPL-02). Never changed afterwards: a run keeps the version it started with.
+ */
+entity TemplateRevisions {
+  key ID            : UUID;
+      /** The name of the template. */
+      template      : String(60)  not null;
+      name          : String(255) not null;
+      /** Where it was loaded from: `folder` today, a git repository later. */
+      source        : String(20)  not null;
+      location      : String(500) not null;
+      /** The version: the fingerprint of the template and the files it refers to. With git, the commit. */
+      revision      : String(64)  not null;
+      schemaVersion : String(40)  not null;
+      /** The file as it was loaded. */
+      content       : LargeString not null;
+      /** The template as canonical JSON, as the run engine reads it. */
+      parsed        : LargeString not null;
+      /** JSON list of what people must be told about this template, for example D34. */
+      notices       : LargeString not null;
+      loadedAt      : Timestamp   not null;
+      loadedBy      : String(255) not null;
+}
+
+/** A file a template version refers to, such as the role of an agent, as it was when loaded. */
+entity TemplateFiles {
+  key revision : Association to TemplateRevisions;
+  key path     : String(255);
+      content  : LargeString not null;
+      hash     : String(64)  not null;
+}
+
+/**
+ * A template version in use for the work items of one kind in one project (TPL-03). A newer
+ * version replaces the activation; runs that have started stay on theirs.
+ */
+@assert.unique: {oneTemplatePerObject: [activeKey]}
+entity TemplateActivations {
+  key ID            : UUID;
+      project       : Association to Projects not null;
+      revision      : Association to TemplateRevisions not null;
+      template      : String(60)  not null;
+      /** The kind of work item that drives the runs: `requirement` or `feature`. */
+      object        : String(20)  not null;
+      active        : Boolean     not null default true;
+      activatedAt   : Timestamp   not null;
+      activatedBy   : String(255) not null;
+      deactivatedAt : Timestamp;
+      deactivatedBy : String(255);
+      /** Project and object while active, empty afterwards: the database allows one such row. */
+      activeKey     : String(80);
+}
+
+/**
+ * One execution of a process template for one work item (requirements 7.3). Between two events a
+ * run is nothing but this row and the rows below it.
+ */
+@assert.unique: {oneActiveRunPerWorkItem: [activeKey]}
+entity Runs {
+  key ID          : UUID;
+      project     : Association to Projects not null;
+      /** `task` or `feature`. */
+      kind        : String(10)  not null;
+      workItem    : String(36)  not null;
+      displayId   : String(40)  not null;
+      template    : String(60)  not null;
+      revision    : Association to TemplateRevisions not null;
+      /** What people see: `awaiting-step`, `awaiting-decision`, `completed`, and so on. */
+      status      : String(20)  not null;
+      /** Where the run is, or where it ended. */
+      stage       : String(60)  not null;
+      round       : Integer     not null;
+      /** The step it waits for or that failed. */
+      step        : String(60);
+      /** Whether the time limit of the gate it waits at has passed. */
+      overdue     : Boolean     not null default false;
+      /** The state of the run as the engine keeps it, as JSON. */
+      state       : LargeString not null;
+      /** `transition` or `person`. */
+      startedBy   : String(255) not null;
+      startedAt   : Timestamp   not null;
+      endedAt     : Timestamp;
+      endReason   : String(20);
+      endDetail   : String(500);
+      /** Counts the lines of the history. */
+      events      : Integer     not null default 0;
+      /** Template and work item while the run is active, empty afterwards (RUN-01). */
+      activeKey   : String(120);
+      stages      : Composition of many StageInstances on stages.run = $self;
+      steps       : Composition of many StepExecutions on steps.run = $self;
+      history     : Composition of many RunEvents on history.run = $self;
+      decisions   : Composition of many Decisions on decisions.run = $self;
+}
+
+/** One passage of a run through a stage. A stage a run returns to has one row per round. */
+entity StageInstances {
+  key ID           : UUID;
+      run          : Association to Runs not null;
+      stage        : String(60)  not null;
+      round        : Integer     not null;
+      /** `active`, `awaiting-start`, `awaiting-decision`, `passed`, `rejected` or `ended`. */
+      state        : String(20)  not null;
+      enteredAt    : Timestamp   not null;
+      leftAt       : Timestamp;
+      /** The person who answers for what agents wrote in this stage (GOV-04). Personal data. */
+      accountable  : String(255);
+      gateOpenedAt : Timestamp;
+      /** When the gate becomes overdue; empty without a time limit. */
+      gateDueAt    : Timestamp;
+      overdueAt    : Timestamp;
+}
+
+/** One attempt to carry out one step (RUN-03). */
+entity StepExecutions {
+  key ID           : UUID;
+      run          : Association to Runs not null;
+      stage        : String(60)  not null;
+      round        : Integer     not null;
+      step         : String(60)  not null;
+      attempt      : Integer     not null;
+      /** The step type, with the place for an agent step: `agent:backend`, `check`, ... */
+      executor     : String(40)  not null;
+      /**
+       * `pending`: to be carried out. `running`: an instance of the backend is at it. `waiting`:
+       * the work continues elsewhere and reports back. Then `succeeded`, `failed`, or `withdrawn`
+       * when the run no longer wants the result.
+       */
+      state        : String(12)  not null;
+      timeLimitMs  : Integer     not null;
+      /** When it was last handed to the queue, and how often. */
+      dispatchedAt : Timestamp   not null;
+      dispatches   : Integer     not null default 1;
+      startedAt    : Timestamp;
+      /** Written at intervals by the instance that runs the step, so that its death is noticed. */
+      heartbeatAt  : Timestamp;
+      /** When the time limit runs out. Set when the execution starts. */
+      dueAt        : Timestamp;
+      endedAt      : Timestamp;
+      /** JSON of the values the step returned for later steps. Never a secret (RUN-10). */
+      outputs      : LargeString;
+      /** For steps that check: `passed`, `blocked` or `incomplete`. */
+      checks       : String(12);
+      summary      : String(1000);
+      /** Why it failed or was withdrawn. */
+      reason       : String(1000);
+}
+
+/** The history of a run: every line the engine noted, in order (RUN-03). */
+entity RunEvents {
+  key run       : Association to Runs;
+  key sequence  : Integer;
+      time      : Timestamp   not null;
+      /** For example `stage.entered`, `step.dispatched`, `gate.decided`. */
+      what      : String(40)  not null;
+      stage     : String(60);
+      round     : Integer;
+      step      : String(60);
+      attempt   : Integer;
+      /** `person`, `system` or `agent`, and who. */
+      actorKind : String(10)  not null;
+      actorId   : String(255) not null;
+      details   : LargeString not null;
+}
+
+/** A decision at a gate (GOV-01). */
+entity Decisions {
+  key ID        : UUID;
+      run       : Association to Runs not null;
+      stage     : String(60)  not null;
+      round     : Integer     not null;
+      /** `approved` or `rejected`. */
+      outcome   : String(10)  not null;
+      /** `cloud-alm`, `pull-request` or `ecf`. */
+      channel   : String(20)  not null;
+      /** Who decided. In Cloud ALM that cannot be read today; the row then says so (GOV-11). Personal data. */
+      person    : String(255) not null;
+      /** The exact revision decided on, where the channel has one (GOV-12). */
+      revision  : String(100);
+      comment   : String(2000);
+      time      : Timestamp   not null;
+      /** The transition this decision was read from, when it came from Cloud ALM. */
+      evidence  : Association to WorkItemTransitions;
 }

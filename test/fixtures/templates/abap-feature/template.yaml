@@ -1,0 +1,94 @@
+# The process of the first milestone, as far as a template can say it today.
+# Used by tests: its steps are carried out by stand-ins.
+schema: ecf/template/v1
+id: abap-feature
+name: ABAP feature process
+
+start:
+  workItem: requirement
+  when: { field: approvalState, becomes: READY_4_APPR }
+
+stages:
+  - id: requirement-review
+    steps:
+      - id: review
+        type: agent
+        mode: review
+        runs: backend
+        role: roles/requirement-reviewer.md
+        criteria: criteria/requirement.md
+        result: requirement-review
+        publish: { store: task-comment }
+        limits: { time: 10m, cost: 2.00 }
+    route:
+      by: review.approach
+      end: [standard, configuration, not-feasible]
+    gate:
+      approval: { channel: cloud-alm, field: approvalState, approved: APPROVED, rejected: REJECTED }
+      onReject: stop
+      timeLimit: 14d
+
+  - id: design
+    accountable: { from: assignee, role: Contributor }
+    steps:
+      - id: draft
+        type: agent
+        mode: generate
+        runs: runner
+        role: roles/architect.md
+        result: design
+        artifact: { store: git, path: "docs/design/{workItem.displayId}.md" }
+        limits: { time: 30m, cost: 5.00 }
+    gate:
+      approval: { channel: pull-request, by: Approver, count: 1 }
+      onReject: stop
+
+  - id: feature
+    steps:
+      - id: create-feature
+        type: cloud-alm
+        action: create-feature
+
+  - id: implementation
+    accountable: { from: assignee, role: Contributor }
+    maxRounds: 3
+    steps:
+      - id: generate
+        type: agent
+        mode: generate
+        runs: runner
+        role: roles/developer.md
+        result: code
+        limits: { time: 45m, cost: 10.00 }
+      - id: offline
+        type: check
+        checks: [abaplint, unit-tests]
+        target: offline
+    gate:
+      onReject: { returnTo: implementation }
+
+  - id: review
+    steps:
+      - id: code-review
+        type: agent
+        mode: review
+        runs: runner
+        role: roles/reviewer.md
+        result: code-review
+        limits: { time: 20m, cost: 3.00 }
+    gate:
+      onReject: { returnTo: implementation }
+
+  - id: system-check
+    steps:
+      - id: system
+        type: check
+        checks: [syntax, atc, abap-unit]
+        target: development
+        unapproved: allow
+    gate:
+      onReject: { returnTo: implementation }
+
+  - id: approval
+    gate:
+      approval: { channel: pull-request, by: Approver }

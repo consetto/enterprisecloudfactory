@@ -1,0 +1,339 @@
+/**
+ * The checks a template must pass before it is activated (requirement TPL-14), beyond the shape
+ * the published schema already fixes.
+ *
+ * Every rule here can be decided from the template and from what the installation says it can
+ * run. Checks that need Cloud ALM, such as whether a status exists, belong to the adapter.
+ */
+import {
+  type Approval,
+  type CheckStep,
+  DEFAULT_MAX_ROUNDS,
+  durationMs,
+  RESULT_DEFINITIONS,
+  type ResultDefinition,
+  type Stage,
+  type Step,
+  type Template,
+  TRIGGER_FIELDS,
+} from './model.ts';
+
+/** Where in the template something is wrong, and what. */
+export interface Problem {
+  /** Keys and indexes from the root of the template to the place. */
+  readonly path: readonly (string | number)[];
+  readonly message: string;
+}
+
+/** What the installation says about the steps and files a template uses. */
+export interface TemplateSupport {
+  /** Why this installation cannot run the step as written; empty when it can. */
+  stepProblems(step: Step, stage: Stage): readonly string[];
+  /** Result definitions that executors bring, beside those of the core. */
+  readonly results?: Readonly<Record<string, ResultDefinition>>;
+  /** Whether a file the template refers to exists next to it. */
+  fileExists?(path: string): boolean;
+}
+
+export interface TemplateValidation {
+  readonly problems: readonly Problem[];
+  /** What people who activate the template or look at its runs must be told (D34). */
+  readonly notices: readonly string[];
+}
+
+/** A relative path inside the template's folder: no way up, no absolute path, no backslash. */
+function isInsidePath(path: string): boolean {
+  if (path === '' || path.startsWith('/') || path.includes('\\') || path.includes('\0')) {
+    return false;
+  }
+  return path.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
+}
+
+const PLACEHOLDER = /\{([^{}]*)\}/g;
+const PLACEHOLDERS = ['workItem.displayId', 'workItem.id', 'run.id'];
+
+function duplicates(ids: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const twice = new Set<string>();
+  for (const id of ids) {
+    if (seen.has(id)) twice.add(id);
+    seen.add(id);
+  }
+  return [...twice];
+}
+
+export function validateTemplate(
+  template: Template,
+  support?: TemplateSupport,
+): TemplateValidation {
+  const problems: Problem[] = [];
+  const notices: string[] = [];
+  const problem = (path: readonly (string | number)[], message: string) =>
+    problems.push({ path, message });
+  const results = { ...RESULT_DEFINITIONS, ...support?.results };
+
+  // What starts a run.
+  const object = template.start.workItem;
+  const fields = TRIGGER_FIELDS[object];
+  if (!fields.includes(template.start.when.field)) {
+    problem(
+      ['start', 'when', 'field'],
+      `A ${object} has no field "${template.start.when.field}" that can start a run. Possible: ${summary(fields)}.`,
+    );
+  }
+
+  // Names.
+  for (const id of duplicates(template.stages.map((stage) => stage.id))) {
+    problem(['stages'], `Two stages are called "${id}".`);
+  }
+  const stepIds = template.stages.flatMap((stage) => (stage.steps ?? []).map((step) => step.id));
+  for (const id of duplicates(stepIds)) {
+    problem(['stages'], `Two steps are called "${id}". Step names are unique in a template.`);
+  }
+
+  const returnedTo = new Set<string>();
+  /** Whether a pull request approval lies between the last generated revision and this point. */
+  let approvedByPerson = false;
+  let ended: string | undefined;
+
+  template.stages.forEach((stage, index) => {
+    const at = ['stages', index] as const;
+    const steps = stage.steps ?? [];
+
+    if (ended !== undefined) {
+      problem(at, `Stage "${stage.id}" is never reached: every run ends in stage "${ended}".`);
+    }
+    if (steps.length === 0 && !stage.gate?.approval) {
+      problem(at, `Stage "${stage.id}" has neither a step nor an approval.`);
+    }
+
+    const generates = steps.some((step) => step.type === 'agent' && step.mode === 'generate');
+    if (generates && !stage.accountable) {
+      problem(
+        at,
+        `Stage "${stage.id}" has an agent that generates, so it must say who answers for the result: accountable, with the role that may start it.`,
+      );
+    }
+
+    steps.forEach((step, stepIndex) => {
+      const stepAt = [...at, 'steps', stepIndex];
+      checkLimits(step, stepAt, problem);
+
+      if (step.type === 'agent') {
+        // A new revision exists from here on, and no person has approved it yet.
+        if (step.mode === 'generate') approvedByPerson = false;
+        for (const key of ['role', 'criteria'] as const) {
+          const path = step[key];
+          if (path === undefined) continue;
+          if (!isInsidePath(path)) {
+            problem([...stepAt, key], `"${path}" is not a path inside the template's folder.`);
+          } else if (support?.fileExists && !support.fileExists(path)) {
+            problem([...stepAt, key], `The file "${path}" is missing next to the template.`);
+          }
+        }
+        if (!Object.hasOwn(results, step.result)) {
+          problem(
+            [...stepAt, 'result'],
+            `No result definition is called "${step.result}". Known: ${summary(Object.keys(results))}.`,
+          );
+        }
+        if (step.artifact) {
+          if (step.runs !== 'runner') {
+            problem(
+              [...stepAt, 'runs'],
+              `Step "${step.id}" writes to git, so it runs in the runner, not in the backend.`,
+            );
+          }
+          checkArtifactPath(step.artifact.path, [...stepAt, 'artifact', 'path'], problem);
+        }
+        if (step.limits?.time === undefined || step.limits.cost === undefined) {
+          problem(
+            [...stepAt, 'limits'],
+            `Agent step "${step.id}" needs a limit for time and for cost.`,
+          );
+        }
+      }
+
+      if (step.type === 'check' && step.target === 'development') {
+        checkDevelopmentTarget(step, stage, stepAt, approvedByPerson, problem, notices);
+      }
+
+      for (const message of support?.stepProblems(step, stage) ?? []) {
+        problem(stepAt, message);
+      }
+    });
+
+    if (stage.route) {
+      const routeAt = [...at, 'route'];
+      const [stepId, output, ...rest] = stage.route.by.split('.');
+      const step = steps.find((candidate) => candidate.id === stepId);
+      const definition =
+        step?.type === 'agent' && Object.hasOwn(results, step.result)
+          ? results[step.result]?.outputs[output ?? '']
+          : undefined;
+      if (!step || output === undefined || rest.length > 0) {
+        problem(
+          [...routeAt, 'by'],
+          `"${stage.route.by}" must name a step of stage "${stage.id}" and one of its results, as in "review.approach".`,
+        );
+      } else if (definition?.type !== 'enum') {
+        problem(
+          [...routeAt, 'by'],
+          `Step "${step.id}" has no result "${output}" with a fixed list of values to route by.`,
+        );
+      } else {
+        const unknown = stage.route.end.filter((value) => !definition.values.includes(value));
+        if (unknown.length > 0) {
+          problem(
+            [...routeAt, 'end'],
+            `"${stage.route.by}" is never ${summary(unknown, 'or')}. Possible: ${summary(definition.values)}.`,
+          );
+        }
+        if (duplicates(stage.route.end).length > 0) {
+          problem([...routeAt, 'end'], 'A value is listed twice.');
+        }
+        if (definition.values.every((value) => stage.route?.end.includes(value))) {
+          ended = stage.id;
+        }
+      }
+    }
+
+    const gate = stage.gate;
+    if (gate) {
+      const gateAt = [...at, 'gate'];
+      if (gate.timeLimit !== undefined) {
+        if (durationMs(gate.timeLimit) === undefined) {
+          problem(
+            [...gateAt, 'timeLimit'],
+            `"${gate.timeLimit}" is not a duration such as 10m, 4h or 14d.`,
+          );
+        }
+        if (!gate.approval) {
+          problem([...gateAt, 'timeLimit'], 'A time limit needs an approval to wait for.');
+        }
+      }
+      if (gate.approval) {
+        checkApproval(gate.approval, template, [...gateAt, 'approval'], problem);
+        if (gate.approval.channel === 'pull-request') approvedByPerson = true;
+      }
+      if (typeof gate.onReject === 'object') {
+        const target = template.stages.findIndex(
+          (candidate) =>
+            typeof gate.onReject === 'object' && candidate.id === gate.onReject.returnTo,
+        );
+        if (target < 0) {
+          problem(
+            [...gateAt, 'onReject', 'returnTo'],
+            `No stage is called "${gate.onReject.returnTo}".`,
+          );
+        } else if (target > index) {
+          problem(
+            [...gateAt, 'onReject', 'returnTo'],
+            `A rejected stage returns to itself or to an earlier stage. "${gate.onReject.returnTo}" comes later.`,
+          );
+        } else {
+          // A run that returns passes the stages in between again, in the same order. What holds
+          // for a stage on the way down therefore holds in every round.
+          returnedTo.add(gate.onReject.returnTo);
+        }
+      }
+    }
+  });
+
+  template.stages.forEach((stage, index) => {
+    if (stage.maxRounds !== undefined && !returnedTo.has(stage.id)) {
+      problem(
+        ['stages', index, 'maxRounds'],
+        `No stage returns to "${stage.id}", so it is entered once and needs no maxRounds.`,
+      );
+    }
+  });
+
+  return { problems, notices };
+}
+
+/** How often a stage that others return to may be entered. */
+export function maxRoundsOf(stage: Stage): number {
+  return stage.maxRounds ?? DEFAULT_MAX_ROUNDS;
+}
+
+function summary(values: readonly string[], joiner = 'and'): string {
+  const quoted = values.map((value) => `"${value}"`);
+  if (quoted.length > 8) return `${quoted.slice(0, 8).join(', ')} and ${quoted.length - 8} more`;
+  if (quoted.length <= 1) return quoted.join('');
+  return `${quoted.slice(0, -1).join(', ')} ${joiner} ${quoted.at(-1)}`;
+}
+
+type Report = (path: readonly (string | number)[], message: string) => void;
+
+function checkLimits(step: Step, at: readonly (string | number)[], problem: Report): void {
+  const time = step.limits?.time;
+  if (time !== undefined && durationMs(time) === undefined) {
+    problem([...at, 'limits', 'time'], `"${time}" is not a duration such as 10m, 4h or 14d.`);
+  }
+}
+
+function checkArtifactPath(path: string, at: readonly (string | number)[], problem: Report): void {
+  const unknown = [...path.matchAll(PLACEHOLDER)]
+    .map((match) => match[1] as string)
+    .filter((name) => !PLACEHOLDERS.includes(name));
+  if (unknown.length > 0) {
+    problem(
+      at,
+      `Unknown placeholder ${summary(unknown)}. Possible: ${summary(PLACEHOLDERS.map((name) => `{${name}}`))}.`,
+    );
+  }
+  if (!isInsidePath(path.replace(PLACEHOLDER, 'x'))) {
+    problem(at, `"${path}" is not a path inside the repository.`);
+  }
+}
+
+function checkApproval(
+  approval: Approval,
+  template: Template,
+  at: readonly (string | number)[],
+  problem: Report,
+): void {
+  if (approval.channel !== 'cloud-alm') return;
+  const object = template.start.workItem;
+  if (approval.field !== 'approvalState' && approval.field !== 'status') {
+    problem(
+      [...at, 'field'],
+      `An approval in Cloud ALM uses the field "approvalState" or "status", not "${approval.field}".`,
+    );
+  } else if (!TRIGGER_FIELDS[object].includes(approval.field)) {
+    problem([...at, 'field'], `A ${object} has no field "${approval.field}".`);
+  }
+  if (approval.rejected !== undefined && approval.rejected === approval.approved) {
+    problem([...at, 'rejected'], 'Approved and rejected are the same value.');
+  }
+}
+
+/**
+ * Code reaches the development system only after a person approved it, unless the template says
+ * otherwise in so many words (D34, GOV-10). Only an approval in a pull request counts: it is the
+ * one channel in which ECF knows who approved which revision (GOV-11).
+ */
+function checkDevelopmentTarget(
+  step: CheckStep,
+  stage: Stage,
+  at: readonly (string | number)[],
+  approvedByPerson: boolean,
+  problem: Report,
+  notices: string[],
+): void {
+  if (step.unapproved === 'allow') {
+    if (!approvedByPerson) {
+      notices.push(
+        `Stage "${stage.id}" writes code into the development system that no person has approved (step "${step.id}").`,
+      );
+    }
+    return;
+  }
+  if (!approvedByPerson) {
+    problem(
+      at,
+      `Step "${step.id}" brings code into the development system before a person approved it in a pull request. Put an approval before it, use a sandbox, or allow it explicitly with "unapproved: allow".`,
+    );
+  }
+}

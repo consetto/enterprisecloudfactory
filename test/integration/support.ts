@@ -38,6 +38,7 @@ export function backend(options: BackendOptions = {}) {
     ecf?: {
       audit?: { verifyEvery?: string | false };
       cloudAlm?: { readEvery?: string | false };
+      runs?: { sweepEvery?: string | false };
     };
   };
   const schema = `ecf_test_${randomUUID().replaceAll('-', '')}`;
@@ -47,6 +48,7 @@ export function backend(options: BackendOptions = {}) {
   env.ecf = {
     audit: { verifyEvery: options.auditVerifyEvery ?? false },
     cloudAlm: { readEvery: false },
+    runs: { sweepEvery: false },
   };
 
   const admin = new pg.Client({

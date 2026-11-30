@@ -1,0 +1,272 @@
+/**
+ * A process template as the core domain knows it (requirements 7.2; architecture, section 7.7).
+ *
+ * A template is a declarative description of one process: what starts a run, the stages a run
+ * passes in order, the steps of each stage, and the gate at which a stage waits or decides. It
+ * contains no expressions and no script: every condition is "this value is one of these".
+ *
+ * The shape of the file is fixed by the published schema in `@ecf/template-schema`. The types here
+ * describe a template that has passed that schema.
+ */
+import type { Role } from '../access/roles.ts';
+
+/** The version of the template format this code reads. */
+export const TEMPLATE_SCHEMA = 'ecf/template/v1';
+
+/** How often a stage that others return to is entered, when the template does not say. */
+export const DEFAULT_MAX_ROUNDS = 3;
+
+/** The time a step may take when the template sets no limit, in milliseconds. */
+export const DEFAULT_STEP_TIME_MS = 30 * 60_000;
+
+/** The kinds of work item that can drive a run, in ECF's names (requirement CALM-05). */
+export const WORK_ITEM_OBJECTS = ['requirement', 'feature'] as const;
+export type WorkItemObject = (typeof WORK_ITEM_OBJECTS)[number];
+
+/**
+ * The fields whose change can start a run or decide a gate, per kind of work item (TPL-05).
+ * `tags` is a list: it "becomes" a value when that tag is added.
+ */
+export const TRIGGER_FIELDS: Readonly<Record<WorkItemObject, readonly string[]>> = {
+  requirement: [
+    'status',
+    'subStatus',
+    'approvalState',
+    'tags',
+    ...Array.from({ length: 20 }, (_, n) => `customField${n + 1}`),
+  ],
+  feature: ['status', 'tags'],
+};
+
+/** A change of one field of the driving work item to one value. */
+export interface FieldCondition {
+  readonly field: string;
+  /** The value as the work item system returns it. */
+  readonly becomes: string;
+}
+
+/** What starts a run (TPL-05). A run always starts at the first stage. */
+export interface StartTrigger {
+  readonly workItem: WorkItemObject;
+  readonly when: FieldCondition;
+  /** Whether a change ECF made itself starts a run too (CALM-08). Not by default. */
+  readonly ownChanges?: boolean;
+}
+
+/** Limits of one step (AI-11). */
+export interface StepLimits {
+  /** A duration such as `10m`, `4h` or `14d`. */
+  readonly time?: string;
+  /** In US dollars. Enforced by the executor of the step, which must know the price. */
+  readonly cost?: number;
+}
+
+interface StepBase {
+  /** Unique in the template. Names the step's results for later steps and for routing. */
+  readonly id: string;
+  readonly name?: string;
+  readonly limits?: StepLimits;
+}
+
+/** An AI agent generates something or reviews something (TPL-07, AI-01). */
+export interface AgentStep extends StepBase {
+  readonly type: 'agent';
+  readonly mode: 'generate' | 'review';
+  /** Text-only steps run in the backend; steps that touch a repository run in the CI runner (D9). */
+  readonly runs: 'backend' | 'runner';
+  /** The file with the role the agent takes, next to the template (AI-13). */
+  readonly role: string;
+  /** The file with the review criteria (REQ-04). */
+  readonly criteria?: string;
+  /** The name of the result definition the agent's answer must match (AI-02). */
+  readonly result: string;
+  /** Where the result is shown to people. */
+  readonly publish?: { readonly store: 'task-comment' };
+  /** Where the artifact the agent writes is kept (TPL-09). */
+  readonly artifact?: { readonly store: 'git'; readonly path: string };
+}
+
+export type Severity = 'error' | 'warning' | 'info';
+
+/** Checks of a technology, run against a target (TPL-10). */
+export interface CheckStep extends StepBase {
+  readonly type: 'check';
+  readonly checks: readonly string[];
+  /** Offline in the CI runner, or in a system, which includes bringing the code there. */
+  readonly target: 'offline' | 'sandbox' | 'development';
+  /** The findings that stop the stage. Errors, when the template does not say. */
+  readonly blocking?: readonly Severity[];
+  /**
+   * `allow` lets a revision no person has approved into the development system (D34). Without
+   * it the template is refused unless a pull request approval precedes the step.
+   */
+  readonly unapproved?: 'allow';
+}
+
+/** Starts a named pipeline of the git provider (TPL-13). */
+export interface PipelineStep extends StepBase {
+  readonly type: 'pipeline';
+  readonly workflow: string;
+  readonly parameters?: Readonly<Record<string, string>>;
+}
+
+/** Creates or changes something in Cloud ALM beyond what ECF writes after every stage. */
+export interface CloudAlmStep extends StepBase {
+  readonly type: 'cloud-alm';
+  readonly action: 'create-feature';
+}
+
+/** Tells people something (RUN-06). */
+export interface NotificationStep extends StepBase {
+  readonly type: 'notification';
+  readonly to: Role;
+  readonly message: string;
+}
+
+/** The fixed set of step types (TPL-06). A human approval is part of a gate, not a step. */
+export type Step = AgentStep | CheckStep | PipelineStep | CloudAlmStep | NotificationStep;
+export type StepType = Step['type'];
+
+/** A person approves by changing a field of the driving work item in Cloud ALM (D35). */
+export interface CloudAlmApproval {
+  readonly channel: 'cloud-alm';
+  readonly field: string;
+  readonly approved: string;
+  readonly rejected?: string;
+}
+
+/** People approve by reviewing and merging a pull request (GOV-12). */
+export interface PullRequestApproval {
+  readonly channel: 'pull-request';
+  /** The ECF role an approver must hold. */
+  readonly by: Role;
+  /** How many approvals are needed. One, when the template does not say. */
+  readonly count?: number;
+}
+
+export type Approval = CloudAlmApproval | PullRequestApproval;
+
+/** Where a rejected stage goes: the run stops, or it returns to this or an earlier stage. */
+export type OnReject = 'stop' | { readonly returnTo: string };
+
+/**
+ * What holds at the end of a stage before the run continues (TPL-04). The checks of the stage's
+ * steps always belong to it: a step whose checks did not pass rejects the stage. An approval is
+ * the one place where a run waits for people.
+ */
+export interface Gate {
+  readonly approval?: Approval;
+  readonly onReject?: OnReject;
+  /** After this time the run is marked as overdue. A duration such as `14d`. */
+  readonly timeLimit?: string;
+}
+
+/** Ends the run after the steps of a stage, depending on one result of one step (TPL-24). */
+export interface Route {
+  /** `<step id>.<output>`, a step of the same stage. */
+  readonly by: string;
+  /** The values for which the run ends here with a hand-over. */
+  readonly end: readonly string[];
+}
+
+/** Who answers for what agents write in a stage (RUN-11, GOV-04). */
+export interface Accountable {
+  /** The assignee of the driving work item. */
+  readonly from: 'assignee';
+  /** The ECF role that person must hold. Without it, a person with this role starts the stage. */
+  readonly role: Role;
+}
+
+export interface Stage {
+  /** Unique in the template. */
+  readonly id: string;
+  readonly name?: string;
+  readonly accountable?: Accountable;
+  /** How often the stage is entered at most, for a stage that others return to (TPL-12). */
+  readonly maxRounds?: number;
+  readonly steps?: readonly Step[];
+  readonly route?: Route;
+  readonly gate?: Gate;
+}
+
+export interface Template {
+  readonly schema: typeof TEMPLATE_SCHEMA;
+  /** The name of the template; also the name of its folder. */
+  readonly id: string;
+  readonly name: string;
+  readonly description?: string;
+  readonly start: StartTrigger;
+  readonly stages: readonly Stage[];
+}
+
+/** A value a step passes on through the run context (RUN-10). Never a secret. */
+export type OutputValue = string | number | boolean;
+
+/** What one output of a step result can be. */
+export type OutputDefinition =
+  | { readonly type: 'enum'; readonly values: readonly string[] }
+  | { readonly type: 'string' | 'number' | 'boolean' };
+
+/**
+ * What a step returns, as far as the run engine needs to know it: the values that later steps and
+ * routes can refer to, and whether the result carries checks that can stop the stage.
+ */
+export interface ResultDefinition {
+  readonly outputs: Readonly<Record<string, OutputDefinition>>;
+  /** Whether the result says that its checks passed, were blocked, or are incomplete. */
+  readonly checks?: boolean;
+}
+
+/**
+ * The result definitions the core knows by itself. Executors of steps bring further ones.
+ *
+ * `requirement-review` is here because routing a run by the solution approach (TPL-24, REQ-07)
+ * is part of what a template can say.
+ */
+export const RESULT_DEFINITIONS: Readonly<Record<string, ResultDefinition>> = {
+  'requirement-review': {
+    outputs: {
+      verdict: { type: 'enum', values: ['ready', 'needs-clarification', 'not-feasible'] },
+      approach: {
+        type: 'enum',
+        values: ['standard', 'configuration', 'extension', 'development', 'not-feasible'],
+      },
+    },
+  },
+};
+
+const DURATION = /^([1-9]\d{0,3})(s|m|h|d)$/;
+const UNIT_MS = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 } as const;
+
+/** A duration such as `30s`, `10m`, `4h` or `14d` in milliseconds, or nothing when it is none. */
+export function durationMs(text: string): number | undefined {
+  const match = DURATION.exec(text);
+  if (!match) return undefined;
+  return Number(match[1]) * UNIT_MS[match[2] as keyof typeof UNIT_MS];
+}
+
+export function stageOf(template: Template, id: string): Stage {
+  const stage = template.stages.find((candidate) => candidate.id === id);
+  if (!stage) throw new RangeError(`template ${template.id} has no stage "${id}"`);
+  return stage;
+}
+
+/** The step of a template with its stage, or nothing. Step ids are unique in a template. */
+export function findStep(template: Template, id: string): { stage: Stage; step: Step } | undefined {
+  for (const stage of template.stages) {
+    const step = stage.steps?.find((candidate) => candidate.id === id);
+    if (step) return { stage, step };
+  }
+  return undefined;
+}
+
+/** The key under which the executor of a step is registered. */
+export function executorKey(step: Step): string {
+  return step.type === 'agent' ? `agent:${step.runs}` : step.type;
+}
+
+/** The time a step may take, in milliseconds. */
+export function stepTimeLimitMs(step: Step): number {
+  const limit = step.limits?.time === undefined ? undefined : durationMs(step.limits.time);
+  return limit ?? DEFAULT_STEP_TIME_MS;
+}

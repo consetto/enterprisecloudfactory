@@ -1,0 +1,339 @@
+import { describe, expect, it } from 'vitest';
+import {
+  type AgentStep,
+  type CheckStep,
+  durationMs,
+  executorKey,
+  stepTimeLimitMs,
+  type Template,
+  validateTemplate,
+} from '../src/index.ts';
+import { abapFeature, changed, fullSupport } from './template-fixture.ts';
+
+/** A step of a template under test, open for any change. */
+function stepAt(template: { stages: { steps?: unknown[] }[] }, stage: number, index: number) {
+  const step = template.stages[stage]?.steps?.[index];
+  if (!step) throw new Error(`stage ${stage} has no step ${index}`);
+  return step as Record<string, unknown>;
+}
+
+const messages = (template: Template, support = fullSupport) =>
+  validateTemplate(template, support).problems.map((problem) => problem.message);
+
+describe('durations', () => {
+  it('reads a number with a unit', () => {
+    expect(durationMs('30s')).toBe(30_000);
+    expect(durationMs('10m')).toBe(600_000);
+    expect(durationMs('4h')).toBe(14_400_000);
+    expect(durationMs('14d')).toBe(1_209_600_000);
+  });
+
+  it('reads nothing else', () => {
+    for (const text of ['', '10', 'm', '0m', '01m', '1.5h', '10 m', '10M', '-1h', '1w', '10mm']) {
+      expect(durationMs(text), text).toBeUndefined();
+    }
+  });
+});
+
+describe('a step', () => {
+  it('has the time limit the template gives it, or half an hour', () => {
+    const [review] = abapFeature.stages[0]?.steps ?? [];
+    expect(stepTimeLimitMs(review as AgentStep)).toBe(600_000);
+    const system = abapFeature.stages[5]?.steps?.[0] as CheckStep;
+    expect(stepTimeLimitMs(system)).toBe(1_800_000);
+  });
+
+  it('is run by the executor of its type, and an agent by the one for its place', () => {
+    const keys = abapFeature.stages.flatMap((stage) => (stage.steps ?? []).map(executorKey));
+    expect(keys).toEqual([
+      'agent:backend',
+      'agent:runner',
+      'cloud-alm',
+      'agent:runner',
+      'check',
+      'agent:runner',
+      'check',
+    ]);
+  });
+});
+
+describe('validating a template', () => {
+  it('accepts the process of the first milestone', () => {
+    const { problems, notices } = validateTemplate(abapFeature, fullSupport);
+    expect(problems).toEqual([]);
+    // D34: said out loud wherever the template is activated or runs.
+    expect(notices).toEqual([
+      'Stage "system-check" writes code into the development system that no person has approved (step "system").',
+    ]);
+  });
+
+  it('says where a problem is', () => {
+    const template = changed((t) => {
+      (t.stages[1]?.steps?.[0] as AgentStep & { result: string }).result = 'nothing';
+    });
+    expect(validateTemplate(template, fullSupport).problems).toEqual([
+      {
+        path: ['stages', 1, 'steps', 0, 'result'],
+        message:
+          'No result definition is called "nothing". Known: "requirement-review", "design", "code" and "code-review".',
+      },
+    ]);
+  });
+
+  it('refuses a start on a field the work item does not have', () => {
+    const template = changed((t) => {
+      t.start = { workItem: 'feature', when: { field: 'approvalState', becomes: 'X' } };
+      // The approval in Cloud ALM of the first stage would be wrong for a feature as well.
+      delete t.stages[0]?.gate;
+    });
+    expect(messages(template)).toEqual([
+      'A feature has no field "approvalState" that can start a run. Possible: "status" and "tags".',
+    ]);
+  });
+
+  it('refuses two stages or two steps of the same name', () => {
+    const template = changed((t) => {
+      (t.stages[2] as { id: string }).id = 'design';
+      (t.stages[4]?.steps?.[0] as { id: string }).id = 'generate';
+    });
+    expect(messages(template)).toEqual([
+      'Two stages are called "design".',
+      'Two steps are called "generate". Step names are unique in a template.',
+    ]);
+  });
+
+  it('refuses a stage that does nothing', () => {
+    const template = changed((t) => {
+      t.stages.push({ id: 'idle' }, { id: 'idle-too', gate: { onReject: 'stop' } });
+    });
+    expect(messages(template)).toEqual([
+      'Stage "idle" has neither a step nor an approval.',
+      'Stage "idle-too" has neither a step nor an approval.',
+    ]);
+  });
+
+  it('wants an accountable person where an agent generates (RUN-11, GOV-04)', () => {
+    const template = changed((t) => {
+      delete t.stages[1]?.accountable;
+    });
+    expect(messages(template)).toEqual([
+      'Stage "design" has an agent that generates, so it must say who answers for the result: accountable, with the role that may start it.',
+    ]);
+  });
+
+  it('wants limits for time and cost on every agent step (AI-11)', () => {
+    const template = changed((t) => {
+      (t.stages[0]?.steps?.[0] as { limits?: object }).limits = { time: '10m' };
+      delete stepAt(t, 4, 0).limits;
+    });
+    expect(messages(template)).toEqual([
+      'Agent step "review" needs a limit for time and for cost.',
+      'Agent step "code-review" needs a limit for time and for cost.',
+    ]);
+  });
+
+  it('refuses durations it cannot read', () => {
+    const template = changed((t) => {
+      (t.stages[2]?.steps?.[0] as { limits?: object }).limits = { time: '2 hours' };
+      (t.stages[0]?.gate as { timeLimit: string }).timeLimit = 'two weeks';
+    });
+    expect(messages(template)).toEqual([
+      '"two weeks" is not a duration such as 10m, 4h or 14d.',
+      '"2 hours" is not a duration such as 10m, 4h or 14d.',
+    ]);
+  });
+
+  it('refuses a time limit on a gate nobody decides at', () => {
+    const template = changed((t) => {
+      (t.stages[4]?.gate as { timeLimit?: string }).timeLimit = '2d';
+    });
+    expect(messages(template)).toEqual(['A time limit needs an approval to wait for.']);
+  });
+
+  it('keeps files inside the folder of the template', () => {
+    for (const path of [
+      '../secrets.md',
+      '/etc/passwd',
+      'roles/../../x.md',
+      'roles\\x.md',
+      './x.md',
+    ]) {
+      const template = changed((t) => {
+        (t.stages[0]?.steps?.[0] as { role: string }).role = path;
+      });
+      expect(messages(template), path).toEqual([
+        `"${path}" is not a path inside the template's folder.`,
+      ]);
+    }
+  });
+
+  it('refuses a file that is not there', () => {
+    const support = {
+      ...fullSupport,
+      fileExists: (path: string) => path !== 'criteria/requirement.md',
+    };
+    expect(messages(abapFeature, support)).toEqual([
+      'The file "criteria/requirement.md" is missing next to the template.',
+    ]);
+  });
+
+  it('keeps an artifact inside the repository and knows its placeholders', () => {
+    const withPath = (path: string) =>
+      changed((t) => {
+        stepAt(t, 1, 0).artifact = { store: 'git', path };
+      });
+    expect(messages(withPath('docs/{workItem.title}.md'))).toEqual([
+      'Unknown placeholder "workItem.title". Possible: "{workItem.displayId}", "{workItem.id}" and "{run.id}".',
+    ]);
+    expect(messages(withPath('../{run.id}.md'))).toEqual([
+      '"../{run.id}.md" is not a path inside the repository.',
+    ]);
+    expect(messages(withPath('docs/{run.id}/{workItem.id}.md'))).toEqual([]);
+  });
+
+  it('runs a step that writes to git in the runner', () => {
+    const template = changed((t) => {
+      (t.stages[1]?.steps?.[0] as { runs: string }).runs = 'backend';
+    });
+    expect(messages(template)).toEqual([
+      'Step "draft" writes to git, so it runs in the runner, not in the backend.',
+    ]);
+  });
+
+  describe('routing', () => {
+    const withRoute = (by: string, end: string[]) =>
+      changed((t) => {
+        (t.stages[0] as { route: object }).route = { by, end };
+      });
+
+    it('routes by a result of a step of the same stage', () => {
+      expect(messages(withRoute('draft.approach', ['standard']))).toEqual([
+        '"draft.approach" must name a step of stage "requirement-review" and one of its results, as in "review.approach".',
+      ]);
+    });
+
+    it('routes by a result with a fixed list of values', () => {
+      expect(messages(withRoute('review.findings', ['standard']))).toEqual([
+        'Step "review" has no result "findings" with a fixed list of values to route by.',
+      ]);
+    });
+
+    it('knows the values the result can have', () => {
+      expect(messages(withRoute('review.approach', ['standard', 'customizing', 'none']))).toEqual([
+        '"review.approach" is never "customizing" or "none". Possible: "standard", "configuration", "extension", "development" and "not-feasible".',
+      ]);
+      expect(messages(withRoute('review.approach', ['standard', 'standard']))).toEqual([
+        'A value is listed twice.',
+      ]);
+    });
+
+    it('finds the stages no run can reach (TPL-14)', () => {
+      const all = ['standard', 'configuration', 'extension', 'development', 'not-feasible'];
+      expect(messages(withRoute('review.approach', all)).slice(0, 2)).toEqual([
+        'Stage "design" is never reached: every run ends in stage "requirement-review".',
+        'Stage "feature" is never reached: every run ends in stage "requirement-review".',
+      ]);
+    });
+  });
+
+  describe('rework', () => {
+    it('returns to a stage that exists, and not forward', () => {
+      const unknown = changed((t) => {
+        (t.stages[4] as { gate: object }).gate = { onReject: { returnTo: 'coding' } };
+      });
+      expect(messages(unknown)).toEqual(['No stage is called "coding".']);
+      const forward = changed((t) => {
+        (t.stages[4] as { gate: object }).gate = { onReject: { returnTo: 'approval' } };
+      });
+      expect(messages(forward)).toEqual([
+        'A rejected stage returns to itself or to an earlier stage. "approval" comes later.',
+      ]);
+    });
+
+    it('wants maxRounds only where a run can return to', () => {
+      const template = changed((t) => {
+        (t.stages[2] as { maxRounds?: number }).maxRounds = 2;
+      });
+      expect(messages(template)).toEqual([
+        'No stage returns to "feature", so it is entered once and needs no maxRounds.',
+      ]);
+    });
+  });
+
+  describe('approvals', () => {
+    it('reads an approval in Cloud ALM from a field the work item has', () => {
+      const template = changed((t) => {
+        t.start = { workItem: 'feature', when: { field: 'status', becomes: 'X' } };
+      });
+      expect(messages(template)).toEqual(['A feature has no field "approvalState".']);
+    });
+
+    it('tells approved from rejected', () => {
+      const template = changed((t) => {
+        (t.stages[0]?.gate?.approval as { rejected: string }).rejected = 'APPROVED';
+      });
+      expect(messages(template)).toEqual(['Approved and rejected are the same value.']);
+    });
+  });
+
+  describe('code and the development system (D34, GOV-10)', () => {
+    const withoutAllowance = (change: (t: Parameters<Parameters<typeof changed>[0]>[0]) => void) =>
+      changed((t) => {
+        delete stepAt(t, 5, 0).unapproved;
+        change(t);
+      });
+    const refusal =
+      'Step "system" brings code into the development system before a person approved it in a pull request. Put an approval before it, use a sandbox, or allow it explicitly with "unapproved: allow".';
+
+    it('refuses unapproved code in the development system unless the template allows it', () => {
+      expect(messages(withoutAllowance(() => {}))).toEqual([refusal]);
+    });
+
+    it('accepts it after an approval in a pull request, and then says nothing', () => {
+      const template = withoutAllowance((t) => {
+        (t.stages[4] as { gate: object }).gate = {
+          approval: { channel: 'pull-request', by: 'Approver' },
+          onReject: { returnTo: 'implementation' },
+        };
+      });
+      expect(validateTemplate(template, fullSupport)).toEqual({ problems: [], notices: [] });
+    });
+
+    it('does not take an approval in Cloud ALM for one: nobody knows who gave it (GOV-11)', () => {
+      const template = withoutAllowance((t) => {
+        (t.stages[4] as { gate: object }).gate = {
+          approval: { channel: 'cloud-alm', field: 'status', approved: 'DONE' },
+          onReject: { returnTo: 'implementation' },
+        };
+      });
+      expect(messages(template)).toEqual([refusal]);
+    });
+
+    it('does not take the approval of the design for the approval of the code', () => {
+      // The design was approved in a pull request, but the code was generated after it.
+      expect(abapFeature.stages[1]?.gate?.approval?.channel).toBe('pull-request');
+      expect(messages(withoutAllowance(() => {}))).toEqual([refusal]);
+    });
+
+    it('needs no allowance for a sandbox', () => {
+      const template = withoutAllowance((t) => {
+        (t.stages[5]?.steps?.[0] as { target: string }).target = 'sandbox';
+      });
+      expect(validateTemplate(template, fullSupport)).toEqual({ problems: [], notices: [] });
+    });
+  });
+
+  it('reports what the installation cannot run (TPL-14)', () => {
+    const support = {
+      ...fullSupport,
+      stepProblems: (step: { id: string; type: string }) =>
+        step.type === 'cloud-alm' ? [`No executor is installed for step "${step.id}".`] : [],
+    };
+    expect(validateTemplate(abapFeature, support).problems).toEqual([
+      {
+        path: ['stages', 2, 'steps', 0],
+        message: 'No executor is installed for step "create-feature".',
+      },
+    ]);
+  });
+});

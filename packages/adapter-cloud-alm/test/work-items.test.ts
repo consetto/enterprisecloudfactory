@@ -253,3 +253,18 @@ describe('reading changed work items', () => {
     expect(await port.findProject(OTHER_PROJECT)).toBeUndefined();
   });
 });
+
+describe('what a work item is for process templates', () => {
+  const items = new CloudAlmWorkItems({} as never);
+
+  it('takes a task of the requirement type for a requirement, and no other task', () => {
+    expect(items.objectOf('task', 'CALMREQU')).toBe('requirement');
+    for (const type of ['CALMUS', 'CALMDEF', 'CALMTASK', 'calmrequ', '']) {
+      expect(items.objectOf('task', type), type).toBeUndefined();
+    }
+  });
+
+  it('takes every feature for a feature', () => {
+    expect(items.objectOf('feature', 'anything')).toBe('feature');
+  });
+});

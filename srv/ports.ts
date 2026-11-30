@@ -5,17 +5,22 @@
  * object and not on this module, because a test and the backend it starts load this file
  * separately and must still see the same ports.
  */
-import type { WorkItemPort } from '@ecf/core';
+import type { PersonDirectory, StepExecutor, WorkItemPort } from '@ecf/core';
+import type { TemplateSource } from './templates/source.ts';
 
 interface Ports {
   workItems?: WorkItemPort;
+  /** By the key of the steps they carry out: `agent:backend`, `check`, and so on. */
+  executors: Map<string, StepExecutor>;
+  persons?: PersonDirectory;
+  templates?: TemplateSource;
 }
 
 const KEY = Symbol.for('ecf.ports');
 const holder = globalThis as { [KEY]?: Ports };
 
 function ports(): Ports {
-  holder[KEY] ??= {};
+  holder[KEY] ??= { executors: new Map() };
   return holder[KEY];
 }
 
@@ -27,4 +32,38 @@ export function workItemPort(): WorkItemPort | undefined {
 export function setWorkItemPort(port: WorkItemPort | undefined): void {
   if (port === undefined) delete ports().workItems;
   else ports().workItems = port;
+}
+
+/** The executor for the steps with this key, or nothing when none is installed. */
+export function stepExecutor(key: string): StepExecutor | undefined {
+  return ports().executors.get(key);
+}
+
+export function stepExecutors(): ReadonlyMap<string, StepExecutor> {
+  return ports().executors;
+}
+
+export function setStepExecutor(key: string, executor: StepExecutor | undefined): void {
+  if (executor === undefined) ports().executors.delete(key);
+  else ports().executors.set(key, executor);
+}
+
+/** Who the assignee of a work item is in ECF, or nothing while ECF cannot tell. */
+export function personDirectory(): PersonDirectory | undefined {
+  return ports().persons;
+}
+
+export function setPersonDirectory(directory: PersonDirectory | undefined): void {
+  if (directory === undefined) delete ports().persons;
+  else ports().persons = directory;
+}
+
+/** Where process templates are loaded from. */
+export function templateSource(): TemplateSource | undefined {
+  return ports().templates;
+}
+
+export function setTemplateSource(source: TemplateSource | undefined): void {
+  if (source === undefined) delete ports().templates;
+  else ports().templates = source;
 }

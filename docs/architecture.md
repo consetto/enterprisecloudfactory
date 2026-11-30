@@ -166,8 +166,8 @@ flowchart TB
 
 | Module | Responsibility | Does not |
 | --- | --- | --- |
-| Template model | Parse and validate templates against the published schema; compile a template revision into a stage graph; resolve layered configuration. | Execute anything |
-| Run engine | Start runs on triggers, move them through stages, evaluate gates, bound rework loops, mark runs outdated. | Call external systems directly |
+| Template model | Describe what a template can say; check a template that was read against the published schema for everything the schema cannot express (section 7.7); resolve layered configuration. | Execute anything, read files |
+| Run engine | Decide what a run does next: a function from the template, the state of the run and one event to the new state, the steps to carry out and the lines of the history (section 7.7). | Call external systems, read a clock, store anything |
 | Policy | Decide whether an action is allowed: who may start, who may approve, whether a patch may be applied, whether a budget is exceeded. | Hold state |
 | Audit | Append events; chain them; export. | Update or delete |
 | Visibility | Render activity entries, status entries and links in their fixed layouts. | Decide when to write |
@@ -209,7 +209,7 @@ Biome, Vitest, npm lock file):
 | `app/` | Fiori UI |
 | `packages/core/` | Core domain as plain TypeScript, no CAP imports |
 | `packages/adapter-*/` | One package per outbound adapter |
-| `packages/template-schema/` | JSON Schema of templates and step definitions, published for customers |
+| `packages/template-schema/` | JSON Schema of templates and step definitions, published for customers, and the reader that checks a template file against it |
 | `packages/step-runner/` | Step CLI and container image |
 | `workflows/` | Reusable workflow definitions for the central repository |
 | `templates/` | Standard process templates |
@@ -256,16 +256,18 @@ erDiagram
 | --- | --- | --- |
 | Project | Cloud ALM project id and name, environments, deployment owners | One row per connected project |
 | Repository | Provider, owner, name, immutable provider id, default branch, technology, manifest location | Identified by the provider's immutable id, not by name |
-| TemplateRevision | Repository, path, commit, parsed content, schema version, validation result | Immutable |
+| TemplateRevision | Source and location, version (the commit; for a folder the fingerprint of the template and its files), content as loaded and as read, schema version, notices | Immutable; only valid templates are stored |
+| TemplateFile | A file the template refers to, such as a role text, as it was when the version was loaded | A run uses the files of its own version (GOV-09) |
 | TemplateActivation | Project, template revision, narrowing rules, who activated it and when | Overlap check at activation (TPL-03) |
 | WorkItemState | Type, ids, last read fields, change time, hash, time of last full comparison | Basis for transition detection (CALM-03) |
 | Run | Driving work item, template revision, state, phase, accountable person, budgets used | One active run per work item and template |
-| StageInstance | Stage of the template, state, iteration count, entered and left | |
-| StepExecution | Step, attempt, state, runner job reference, image version, start and end, idempotency key | |
+| StageInstance | Stage of the template, round, state, entered and left, accountable person, when the gate opened and when it is overdue | One row per round of a stage a run returns to |
+| StepExecution | Step, round, attempt, state, when it was handed to the queue, started, last gave a sign of life and is due, results, reason of a failure | Its key (run, stage, round, step, attempt) is the idempotency key |
+| RunEvent | The history of a run: every line the engine noted, in order, with who caused it | RUN-03 |
 | AgentInvocation | Agent product and version, model, endpoint, hash of instructions and inputs, usage, cost, transcript pointer | AI-08 |
 | Artifact | Kind, store, pointer (commit and path, document id, or row), hash, revision | Content of large artifacts stays in git or Cloud ALM |
 | Finding | Origin, severity, file, line, text, suggested fix, resolution state, locator record | COD-04, COD-13 |
-| Decision | Gate, person, channel, exact revision decided on, outcome, comment, time, evidence reference | GOV-01, GOV-12 |
+| Decision | Gate, person, channel, exact revision decided on, outcome, comment, time, and the transition it was read from when it came from Cloud ALM | GOV-01, GOV-12 |
 | ExternalLink | Pull request, pipeline run, transport request, Cloud ALM object, with ids | RUN-07 |
 | ProjectAccess | Project, user, role, origin (derived or manual), valid from and to | NFR-01, D30 |
 | IdentityMapping | Git account id, ECF user, how it was verified | GOV-11 |
@@ -309,9 +311,9 @@ Rules that make this reliable:
 | Work is done at least once, effects once | Every outbound action carries an idempotency key derived from run, step and attempt. Adapters look for the effect before repeating it: an existing branch, pull request, comment marker or check run. |
 | One reader of Cloud ALM | Reading at intervals is a named scheduled task, which the platform keeps single across instances. Its handler still tolerates overlap. |
 | Nothing waits in memory | A run that waits for a person or a job is only a row. It resumes on an event: a decision, a webhook, a callback, or a state read from Cloud ALM. |
-| Every wait has a limit | Each step and gate has a deadline row; a scheduled task turns an expired deadline into an event (RUN-06, TPL-04). |
+| Every wait has a limit | Each step execution and each open gate has its time written next to it. A scheduled task, the sweep, turns a time that has passed into an event for the engine (RUN-06, TPL-04). |
 | Failures are visible | A message that keeps failing is parked after the retry limit and shown in an administrator view with the reason; nothing is dropped silently. |
-| An instance that dies mid-step does not strand the step | The queue does not recover such a message by itself (spike SP-1, section 12.2). Recovery is the engine's: every dispatched step has a deadline, a scheduled task turns an expired deadline into a new event, and a watchdog releases queue messages that were taken and never completed. Handlers are idempotent, so the repeated attempt has no second effect. |
+| An instance that dies mid-step does not strand the step | The queue does not recover such a message by itself (spike SP-1, section 12.2). Recovery is the engine's, from its own tables: the instance that runs a step writes a sign of life at intervals; the sweep hands a step to the queue again that nobody took from it, and gives up one whose instance is silent, which the engine then starts as a new attempt, up to three attempts in all. A step is therefore carried out at least once; its executor looks for the effect under the key of the attempt before it repeats it, and the engine takes one result per attempt. The queue's own table is not touched. |
 | Two instances give failover, not throughput | The instance that enqueues a message processes it; the other instance takes over only what is left behind (SP-1). Sizing is by instance size, not instance count. |
 | External calls are bounded | Cloud ALM calls pass a request budget set to a share of the tenant limit (CALM-11): at most a given number of requests in any window of five seconds. It is a sliding window and not a token bucket, because a bucket lets through up to twice its size within one window. The budget is per process; with several instances each gets its part of the share. Git provider calls respect primary and secondary limits and use conditional requests. |
 
@@ -333,8 +335,8 @@ that Cloud ALM has it, and records who connected it in the audit record.
 4. Changes ECF made itself are recognised by the value: a module that writes a watched field notes
    the value it writes, and a transition to exactly that value is ECF's own (CALM-08). Each note
    explains one transition and runs out after a quarter of an hour.
-5. For each transition, ask the run engine whether a template trigger matches; start or advance
-   runs. The transitions are stored for this; the engine reads them from work package 4 on.
+5. For each transition, see what it means for runs: the decision at a gate, the start of a run,
+   or nothing (section 7.7). What was done is noted on the transition.
 6. At a longer interval, read the watched objects completely, to catch deletions and changes that
    move no change time on an object the short read no longer returns (release 1, CALM-04).
 7. For work items a run is waiting on, read their comments at the short interval, because an
@@ -430,6 +432,128 @@ an approved revision, unless the template allows otherwise.
 
 An approval is stored with the exact commit. A later commit on the branch voids it (GOV-12); the
 git provider is configured to dismiss stale approvals as well, so that both sides agree.
+
+### 7.7 Process templates and the run engine
+
+Built in work package 4. The form of a template was decided on 2026-11-30 (requirements D39 to
+D41, and section 11 below).
+
+**The file.** A template is one YAML file, `template.yaml`, in a folder that has the name of the
+template, with the files it refers to beside it. It is read in a strict form: a key occurs once,
+unknown keys are errors, and anchors, aliases and tags are refused, so that a template reads the
+same for everyone. The published schema (`packages/template-schema/template.schema.json`) fixes
+the shape; editors use it for completion and error marks.
+
+```yaml
+schema: ecf/template/v1
+id: abap-feature
+name: ABAP feature process
+
+start:                        # what starts a run; a run always starts at the first stage
+  workItem: requirement
+  when: { field: approvalState, becomes: READY_4_APPR }
+
+stages:
+  - id: requirement-review
+    steps:
+      - id: review
+        type: agent           # agent | check | pipeline | cloud-alm | notification
+        mode: review
+        runs: backend
+        role: roles/requirement-reviewer.md
+        result: requirement-review
+        limits: { time: 10m, cost: 2.00 }
+    route:                    # ends the run with a hand-over (TPL-24)
+      by: review.approach
+      end: [standard, configuration, not-feasible]
+    gate:                     # the one place a run waits for people
+      approval: { channel: cloud-alm, field: approvalState, approved: APPROVED, rejected: REJECTED }
+      onReject: stop
+      timeLimit: 14d
+
+  - id: implementation
+    accountable: { from: assignee, role: Contributor }
+    maxRounds: 3
+    steps: []                 # generate, then the offline checks
+    gate:
+      onReject: { returnTo: implementation }
+```
+
+| Part | Meaning |
+| --- | --- |
+| `start` | The change of a work item that starts a run: a field reaching a value. `tags` reaches a value when the tag is added. A work item that appears with the value has reached it. A change ECF made itself starts nothing unless `ownChanges` is set (CALM-08). |
+| `stages` | Passed in order. A stage is: enter, steps, route, gate, leave. |
+| `steps` | Carried out one after the other. A step that checks returns whether its checks passed, were blocked, or are incomplete; anything but passed rejects the stage (COD-08). A step that fails for a technical reason fails the run until a contributor retries it. |
+| `route` | After the steps: ends the run with a hand-over when one result of one step is one of the listed values. This is the only kind of condition a template has. |
+| `gate` | An approval, in Cloud ALM or in a pull request, and where a rejected stage goes: `stop`, or back to this or an earlier stage. A time limit marks the run as overdue; the run keeps waiting. |
+| `accountable` | For a stage in which an agent generates: the person who answers for the result (GOV-04) and the role that may start it (RUN-11). |
+| `maxRounds` | How often a stage that others return to is entered at most; three when not set. At the limit the run stops (TPL-12). |
+
+Values of Cloud ALM, such as `READY_4_APPR`, are written as its interface returns them. Durations
+are a number and a unit (`30s`, `10m`, `4h`, `14d`); cost limits are in US dollars. A human
+approval is part of a gate and not a step type.
+
+**What is checked before activation (TPL-14).** The reader refuses what the schema forbids, with
+the line. The core domain then checks, on the template alone: names are unique; the start names a
+field the work item has; every stage does something; a route names a step of its stage, a result
+with a fixed list of values, and only values from that list, and leaves later stages reachable; a
+rejected stage returns to a stage that exists and does not lie ahead; agent steps have limits for
+time and cost; files lie inside the template's folder and exist; a stage in which an agent
+generates names its accountable person. Two rules guard the development system (D34, GOV-10,
+GOV-11): a check step with the development system as target is refused unless an approval in a
+pull request lies between the last generating step and it, or the step says `unapproved: allow`;
+with that setting the template is accepted and carries a notice that is stored with the
+activation in the audit record. An approval in Cloud ALM does not count for this rule, because
+nobody can say who gave it. Finally the installation is asked: a step that nothing installed can
+run, or whose limit its executor cannot keep, is a problem. Checks that need Cloud ALM (whether a
+status exists, which API scopes are missing) come with work package 5.
+
+**Cost limits (D41).** No model interface enforces a limit in money. An executor that cannot keep
+the cost limit of a step says so when the template is checked, and the template is refused. How
+each executor keeps it is its own design, and is built with it: the text step is to compute the
+highest possible cost of its one request before it sends it; the agent in the runner is to use the
+budget, turn and time limits of the agent product (spike SP-4).
+
+**Versions.** Activating loads the template from its source, checks it, and stores it as a version
+that never changes: the text, the template as read, the files it refers to, and its notices. The
+version is the commit when templates come from git; for the folder source it is a fingerprint of
+the template and its files. One template is in use per kind of work item and project; the
+database refuses a second one. A newer version of the same template replaces the activation for
+new runs, and runs that have started keep their version, with its files (TPL-02, GOV-09).
+
+**The engine.** The run engine is a function of the core domain: template, state of the run and
+one event in; new state, steps to carry out and lines of the history out. It reads no clock and
+stores nothing. The backend wraps it: one transaction per event locks the run, lets the engine
+decide, stores the state, the history and the records beside it, and hands the steps to the queue.
+An event that does not fit the place the run is at changes nothing and says why; that is how a
+result that arrives twice, late, or for an attempt that no longer counts stays without effect.
+
+| Event | From | What the engine does |
+| --- | --- | --- |
+| Start | A transition that meets `start`, or a contributor | Enters the first stage. The stored state of the work item is the lock for starting, and the database allows one active run per template and work item (RUN-01). |
+| Step finished | The executor, in the call or reported later | Takes the result once. An invalid result is a failed step (AI-02). |
+| Step lost, step overdue | The sweep | Lost: starts the step again as a new attempt; the third attempt that is lost fails the step. Overdue: fails it. |
+| Decision | A transition in Cloud ALM; the git provider adapter later | Leaves the stage, or rejects it. Recorded with person, channel, revision and evidence (GOV-01). |
+| Accountable person | The directory of persons, or a contributor who starts the stage | Goes on with the steps. Until then the run waits (D40). |
+| Pause, resume, cancel, retry | A contributor | While paused, results and decisions are taken and nothing new is started. Cancel withdraws the running step. |
+
+A decision in Cloud ALM that is already there when the gate opens counts, because the person may
+approve while the run is still busy (CALM-13). A stage the run returned to needs a new decision: a
+change read after the stage was entered again. A value ECF wrote itself is never a decision.
+
+**What changes in Cloud ALM mean.** After every read the transitions nobody has looked at are
+handled, oldest first, each in a transaction of its own: decide the gate of a run that waits for
+this field, or start a run, or mean nothing. What was done is noted on the transition, with the
+run and the reason, so that nothing is done twice and an administrator can see why a change
+started nothing.
+
+**Not in this package.** Nothing carries out a real step: executors come with work packages 5 to
+9, and the tests use stand-ins. The directory that tells who the assignee of a work item is in ECF
+is a port without an implementation, so today a generating stage always waits for a contributor
+to start it. Templates are loaded from a folder of the installation; loading from a revision of a
+git repository comes with the git provider adapter, behind the same interface. Stage tags in
+Cloud ALM (TPL-11), layered configuration, notifications and the kill switch follow with the
+packages that need them.
 
 ## 8. Cross-cutting concepts
 
@@ -592,6 +716,9 @@ flowchart LR
 | System check | Review passed | Deploy, then syntax, activation, ATC, ABAP Unit | Runner, system job | All checks ran and passed | nothing yet |
 | Approval | System check passed | Human approval in the pull request | GitHub | Developer approves the exact commit and merges | Comment on the requirement; feature keeps its links (D26) |
 
+In a template (section 7.7) only the trigger of the first row is a start. The trigger of every
+later row is the gate of the row before it: a stage begins when the one before it is complete.
+
 The review also determines the solution approach (REQ-07, D38). When SAP standard or configuration
 covers the requirement, the run does not enter the design stage: it records the approach and its
 reasons on the requirement and ends with a hand-over. The configuration path itself (proposal, gate,
@@ -704,6 +831,17 @@ All eight were confirmed on 2026-11-28 as proposed.
 | 7 | **The design draft runs in the runner**, because it needs the repository and the system context; D9 placed text-only steps in the backend. | Confirm that a design draft counts as a step that reads a repository. |
 | 8 | **First import of an existing project into git** is done once with abapGit outside ECF. | Confirm for M1. |
 
+Confirmed on 2026-11-30, before work package 4, as proposed:
+
+| # | Point | Confirmed as |
+| --- | --- | --- |
+| 9 | **Form of templates.** D20 says templates are text in git and names no format. | YAML in a strict form, checked against a published schema (requirements D39). |
+| 10 | **One start, and gates as the only place a run waits.** TPL-04 gave every stage an entry trigger; in the process of the first milestone every later trigger is the gate of the stage before it. | A template has one start and its stages follow in order. A run for a work item that is already past the start is started by hand. |
+| 11 | **No expressions.** Routing and gates need conditions, and TPL-06 forbids scripts. | A condition is always "this declared result of a step is one of these listed values", so that every stage can be proven reachable and every loop bounded. |
+| 12 | **Who started generation, when the start is a change in Cloud ALM.** A task returns no field that says who changed it. | Cloud ALM's authorisations decide who can make the change; the assignee answers when ECF knows them with the role, otherwise a contributor starts the stage in ECF (requirements D40). How an assignee is matched to a person of ECF is still to be checked on the tenant. |
+| 13 | **Scope of work package 4.** | Templates from a folder until the git provider adapter exists; activation by a process owner through a service; the complete engine, with stand-ins for the steps. |
+| 14 | **Cost limits.** The Claude interface enforces none in money. | ECF keeps them, and refuses a limit it cannot keep (requirements D41). |
+
 ## 12. Spikes before and during M1
 
 | ID | Question | Blocks |
@@ -763,7 +901,7 @@ one database. The code is in `spikes/sp1-durable-execution`.
 
 Consequences, taken into section 7.1:
 
-- The engine does not rely on the queue to recover an interrupted step. Its own deadlines and a watchdog do it, and idempotent handlers make the repeated attempt harmless. The watchdog changes rows in a table that belongs to CAP; it is a stopgap and the behaviour is to be reported to the CAP project.
+- The engine does not rely on the queue to recover an interrupted step. Its own times and the sweep do it (section 7.1), and a repeated attempt is harmless. As built in work package 4, the sweep works on ECF's own tables only: a message the queue took and never completed stays in the queue's table, where administrators see it. The behaviour is to be reported to the CAP project.
 - A second instance is for failover, not for throughput.
 
 Not tested: two versions of the application on one database during a blue-green deployment; model
@@ -777,7 +915,9 @@ memory and its container engine stopped answering.
 | --- | --- | --- |
 | The abapGit translator meets table features the spike did not cover: foreign keys, reference fields, includes, indexes. | Tables with these features cannot be deployed until the translator handles them. | The spike showed the basic translation to be small and without loss. The pre-check stops before writing and names the feature; the features are added by need. |
 | Deletions in transportable packages leave directory entries until their transport is released (SP-2). | A sandbox cannot be restored cleanly by deleting; an abandoned run leaves traces. | Sandbox packages are local; deletions stay in the work item's transport request; ECF lists what an abandoned run left behind. |
-| CAP's event queue does not recover a message whose first attempt was cut off by the death of its instance (SP-1). | A step would wait forever. | Engine deadlines and a watchdog recover it; handlers are idempotent; report to the CAP project and drop the watchdog when fixed. |
+| CAP's event queue does not recover a message whose first attempt was cut off by the death of its instance (SP-1). | A step would wait forever. | The sweep recovers it from ECF's own tables, by the sign of life of the instance; a step runs at least once and counts once. Report to the CAP project. |
+| A step that is carried out again after its instance died repeats its call to a model. | Cost for the same work twice. | Three attempts at most before a person has to look; a living instance is never given up, because it writes its sign of life; the cost limit holds per attempt. |
+| A programming error in a handler that the queue calls stops the instance: CAP treats it as unrecoverable. | An instance restarts instead of failing one message. | The handlers of ECF catch everything and turn it into the result of the step or leave it to the sweep; nothing is thrown at the queue. |
 | Behaviour of the queue with two application versions during a blue-green deployment is untested. | Double execution or stalls during a deployment. | Test before the first productive deployment; until then deploy with a short stop. |
 | The patch round trip makes the generation loop slow. | Longer runs, higher cost. | The inner loop stays inside the job; only its result travels. |
 | Customers cannot restrict runner groups or network egress as required. | The agent job's isolation is weaker than designed. | The step verifies what it can and reports the rest in the run; the installation guide states the residual risk. |

@@ -1,0 +1,24 @@
+# A template with one mistake of every kind, for tests.
+schema: ecf/template/v1
+id: broken
+name: Broken on purpose
+
+start:
+  workItem: requirement
+  when: { field: approvalState, becomes: READY_4_APPR }
+
+stages:
+  - id: review
+    steps:
+      - id: review
+        type: agent
+        mode: review
+        runs: backend
+        role: roles/nobody.md
+        result: requirement-review
+        limits: { time: 10m, cost: 2.00 }
+    route:
+      by: review.approach
+      end: [standard, customizing]
+    gate:
+      onReject: { returnTo: design }

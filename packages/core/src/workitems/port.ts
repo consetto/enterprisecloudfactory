@@ -1,3 +1,4 @@
+import type { WorkItemObject } from '../templates/model.ts';
 import type { WorkItem, WorkItemKind } from './work-item.ts';
 
 /** A project of the work item system, as far as ECF needs it to connect one. */
@@ -31,4 +32,12 @@ export interface WorkItemPort {
    * @param since A change time as the system writes it. Without it, all work items of the kind.
    */
   readChanged(kind: WorkItemKind, projectId: string, since?: string): Promise<ChangedWorkItems>;
+
+  /**
+   * What a work item is in the words of process templates: a requirement, a feature. Nothing for
+   * a work item of a type that cannot drive a run.
+   *
+   * @param type The type as the system names it, as stored with the work item.
+   */
+  objectOf(kind: WorkItemKind, type: string): WorkItemObject | undefined;
 }

@@ -1,0 +1,726 @@
+import { describe, expect, it } from 'vitest';
+import {
+  APPEARED,
+  conditionMet,
+  currentStep,
+  type Decided,
+  decide,
+  type Effect,
+  type HistoryEntry,
+  hasValue,
+  initialState,
+  MAX_AUTOMATIC_ATTEMPTS,
+  openGate,
+  type RunEvent,
+  type RunState,
+  resultProblem,
+  type Step,
+  type StepResult,
+  statusOf,
+  type Template,
+} from '../src/index.ts';
+import { abapFeature } from './template-fixture.ts';
+
+type Dispatch = Extract<Effect, { type: 'dispatch-step' }>;
+
+/** A run in memory: what the backend does around the engine, without a database. */
+class Run {
+  state: RunState;
+  effects: Effect[] = [];
+  history: HistoryEntry[] = [];
+  readonly template: Template;
+
+  constructor(template: Template = abapFeature) {
+    this.template = template;
+    this.state = initialState(template);
+  }
+
+  send(event: RunEvent): Decided {
+    const decided = decide(this.template, this.state, event);
+    this.state = decided.state;
+    this.effects.push(...decided.effects);
+    this.history.push(...decided.history);
+    return decided;
+  }
+
+  get status() {
+    return statusOf(this.state);
+  }
+
+  get round() {
+    return this.state.rounds[this.state.stage] ?? 0;
+  }
+
+  /** The step the run waits for, as it was dispatched. */
+  get dispatched(): Dispatch {
+    const last = this.effects.filter((effect) => effect.type === 'dispatch-step').at(-1);
+    if (!last) throw new Error('nothing was dispatched');
+    return last;
+  }
+
+  get dispatches(): string[] {
+    return this.effects
+      .filter((effect) => effect.type === 'dispatch-step')
+      .map((effect) => `${effect.step}#${effect.round}.${effect.attempt}`);
+  }
+
+  finish(result: StepResult = { outcome: 'succeeded' }): Decided {
+    const { stage, round, step, attempt } = this.dispatched;
+    return this.send({ type: 'step-finished', stage, round, step, attempt, result });
+  }
+
+  decision(outcome: 'approved' | 'rejected', by = 'approver'): Decided {
+    return this.send({
+      type: 'decision',
+      stage: this.state.stage,
+      round: this.round,
+      outcome,
+      by,
+      channel: 'test',
+    });
+  }
+
+  accountable(person: string | null): Decided {
+    return this.send({
+      type: 'accountable-found',
+      stage: this.state.stage,
+      round: this.round,
+      person,
+    });
+  }
+
+  whats(): string[] {
+    return this.history.map((entry) => entry.what);
+  }
+}
+
+const reviewed = (approach: string): StepResult => ({
+  outcome: 'succeeded',
+  outputs: { verdict: 'ready', approach },
+});
+
+/** A run that has passed the requirement review and waits for the approval in Cloud ALM. */
+function atFirstGate(): Run {
+  const run = new Run();
+  run.send({ type: 'start' });
+  run.finish(reviewed('development'));
+  return run;
+}
+
+/** A run whose code is generated and checked offline, waiting for the code review. */
+function atCodeReview(): Run {
+  const run = atFirstGate();
+  run.decision('approved', 'decided in Cloud ALM');
+  run.accountable('dana');
+  run.finish(); // draft
+  run.decision('approved');
+  run.finish(); // create-feature
+  run.accountable('dana');
+  run.finish(); // generate
+  run.finish({ outcome: 'succeeded', checks: 'passed' }); // offline
+  return run;
+}
+
+describe('a run', () => {
+  it('starts in the first stage and has its first step carried out', () => {
+    const run = new Run();
+    expect(statusOf(run.state)).toBe('running');
+    run.send({ type: 'start' });
+    expect(run.status).toBe('awaiting-step');
+    expect(run.effects).toEqual([
+      {
+        type: 'dispatch-step',
+        stage: 'requirement-review',
+        round: 1,
+        step: 'review',
+        attempt: 1,
+        timeLimitMs: 600_000,
+        accountable: null,
+      },
+    ]);
+    expect(run.whats()).toEqual(['run.started', 'stage.entered', 'step.dispatched']);
+    expect(currentStep(run.template, run.state)?.id).toBe('review');
+  });
+
+  it('does not start twice', () => {
+    const run = new Run();
+    run.send({ type: 'start' });
+    const again = run.send({ type: 'start' });
+    expect(again.ignored).toBe('The run has already started.');
+    expect(run.dispatches).toEqual(['review#1.1']);
+  });
+
+  it('waits at the gate for the approval, with the time limit of the gate', () => {
+    const run = atFirstGate();
+    expect(run.status).toBe('awaiting-decision');
+    expect(openGate(run.template, run.state)?.approval?.channel).toBe('cloud-alm');
+    expect(run.history.at(-1)).toEqual({
+      what: 'gate.opened',
+      stage: 'requirement-review',
+      round: 1,
+      details: { channel: 'cloud-alm', timeLimitMs: 14 * 86_400_000 },
+    });
+    expect(run.state.outputs).toEqual({ review: { verdict: 'ready', approach: 'development' } });
+  });
+
+  it('ends with a hand-over when the requirement needs no development (TPL-24)', () => {
+    for (const approach of ['standard', 'configuration', 'not-feasible']) {
+      const run = new Run();
+      run.send({ type: 'start' });
+      run.finish(reviewed(approach));
+      expect(run.status).toBe('completed');
+      expect(run.state.end).toEqual({
+        reason: 'handed-over',
+        detail: `review.approach is "${approach}".`,
+      });
+    }
+  });
+
+  it('goes on to the gate for the approaches that need development', () => {
+    for (const approach of ['extension', 'development']) {
+      const run = new Run();
+      run.send({ type: 'start' });
+      run.finish(reviewed(approach));
+      expect(run.status).toBe('awaiting-decision');
+    }
+  });
+
+  it('stops when the stage is rejected and its gate says stop', () => {
+    const run = atFirstGate();
+    run.decision('rejected', 'decided in Cloud ALM');
+    expect(run.status).toBe('stopped');
+    expect(run.state.end).toEqual({
+      reason: 'rejected',
+      detail: 'Rejected by decided in Cloud ALM.',
+    });
+    expect(run.whats().slice(-3)).toEqual(['gate.decided', 'stage.rejected', 'run.ended']);
+  });
+
+  describe('and the accountable person (RUN-11, GOV-04)', () => {
+    it('asks who answers for a stage in which an agent generates', () => {
+      const run = atFirstGate();
+      run.decision('approved');
+      expect(run.status).toBe('awaiting-start');
+      expect(run.effects.at(-1)).toEqual({
+        type: 'find-accountable',
+        stage: 'design',
+        round: 1,
+        role: 'Contributor',
+      });
+    });
+
+    it('goes on with the assignee when they hold the role', () => {
+      const run = atFirstGate();
+      run.decision('approved');
+      run.accountable('dana');
+      expect(run.status).toBe('awaiting-step');
+      expect(run.dispatched).toMatchObject({ step: 'draft', accountable: 'dana' });
+      expect(run.history.find((entry) => entry.what === 'stage.started')?.details).toEqual({
+        accountable: 'dana',
+        how: 'assignee',
+      });
+    });
+
+    it('waits for a person with the role when the assignee cannot answer', () => {
+      const run = atFirstGate();
+      run.decision('approved');
+      run.accountable(null);
+      expect(run.status).toBe('awaiting-start');
+      expect(run.history.at(-1)).toMatchObject({
+        what: 'stage.awaiting-start',
+        details: { role: 'Contributor' },
+      });
+      expect(run.dispatches).toEqual(['review#1.1']);
+
+      run.send({ type: 'stage-started', stage: 'design', round: 1, person: 'carl' });
+      expect(run.dispatched).toMatchObject({ step: 'draft', accountable: 'carl' });
+      expect(run.state.accountable).toEqual({ design: 'carl' });
+    });
+
+    it('takes a start only for the stage it waits in', () => {
+      const run = atFirstGate();
+      const early = run.send({ type: 'stage-started', stage: 'design', round: 1, person: 'carl' });
+      expect(early.ignored).toBeDefined();
+      run.decision('approved');
+      const wrong = run.send({
+        type: 'stage-started',
+        stage: 'implementation',
+        round: 1,
+        person: 'carl',
+      });
+      expect(wrong.ignored).toBeDefined();
+      expect(run.status).toBe('awaiting-start');
+    });
+  });
+
+  it('passes all stages in order and completes', () => {
+    const run = atCodeReview();
+    run.finish({ outcome: 'succeeded', checks: 'passed' }); // code-review
+    run.finish({ outcome: 'succeeded', checks: 'passed' }); // system
+    expect(run.status).toBe('awaiting-decision');
+    run.decision('approved');
+    expect(run.status).toBe('completed');
+    expect(run.state.end).toEqual({ reason: 'completed' });
+    expect(run.dispatches).toEqual([
+      'review#1.1',
+      'draft#1.1',
+      'create-feature#1.1',
+      'generate#1.1',
+      'offline#1.1',
+      'code-review#1.1',
+      'system#1.1',
+    ]);
+    expect(run.history.filter((entry) => entry.what === 'stage.passed')).toHaveLength(7);
+    expect(run.state.rounds).toEqual({
+      'requirement-review': 1,
+      design: 1,
+      feature: 1,
+      implementation: 1,
+      review: 1,
+      'system-check': 1,
+      approval: 1,
+    });
+  });
+
+  describe('and rework (TPL-12)', () => {
+    it('returns to the stage the gate names when a check blocks', () => {
+      const run = atCodeReview();
+      run.finish({ outcome: 'succeeded', checks: 'blocked' });
+      expect(run.state.stage).toBe('implementation');
+      expect(run.round).toBe(2);
+      // The person who answered for the first round answers for the second.
+      expect(run.dispatched).toMatchObject({
+        step: 'generate',
+        round: 2,
+        attempt: 1,
+        accountable: 'dana',
+      });
+      expect(run.history.find((entry) => entry.what === 'stage.rejected')?.details).toEqual({
+        why: 'Step "code-review" has findings that block.',
+        next: 'implementation',
+      });
+    });
+
+    it('never reads a check that could not run as passed (COD-08)', () => {
+      const run = atCodeReview();
+      run.finish({ outcome: 'succeeded', checks: 'incomplete' });
+      expect(run.state.stage).toBe('implementation');
+      expect(run.history.find((entry) => entry.what === 'stage.rejected')?.details?.why).toBe(
+        'Step "code-review" could not run all of its checks.',
+      );
+    });
+
+    it('returns to the same stage when its own check blocks', () => {
+      const run = atCodeReview();
+      run.finish({ outcome: 'succeeded', checks: 'blocked' }); // code-review, back to round 2
+      run.finish(); // generate
+      run.finish({ outcome: 'succeeded', checks: 'blocked' }); // offline
+      expect(run.state.stage).toBe('implementation');
+      expect(run.round).toBe(3);
+    });
+
+    it('stops when the stage has been entered as often as it may be', () => {
+      const run = atCodeReview();
+      for (const round of [2, 3]) {
+        run.finish({ outcome: 'succeeded', checks: 'blocked' }); // code-review
+        expect(run.round).toBe(round);
+        run.finish(); // generate
+        run.finish({ outcome: 'succeeded', checks: 'passed' }); // offline
+      }
+      run.finish({ outcome: 'succeeded', checks: 'blocked' });
+      expect(run.status).toBe('stopped');
+      expect(run.state.end).toEqual({
+        reason: 'rework-limit',
+        detail: 'Stage "implementation" was entered 3 times, which is its limit.',
+      });
+      expect(run.state.rounds.implementation).toBe(3);
+    });
+  });
+
+  describe('and a step that fails', () => {
+    it('waits for a retry and then runs the step again as a new attempt (RUN-04)', () => {
+      const run = new Run();
+      run.send({ type: 'start' });
+      run.finish({ outcome: 'failed', reason: 'The model endpoint refused the request.' });
+      expect(run.status).toBe('failed');
+      expect(run.state.failure).toEqual({
+        step: 'review',
+        reason: 'The model endpoint refused the request.',
+      });
+
+      run.send({ type: 'retry' });
+      expect(run.status).toBe('awaiting-step');
+      expect(run.dispatches).toEqual(['review#1.1', 'review#1.2']);
+      run.finish(reviewed('development'));
+      expect(run.status).toBe('awaiting-decision');
+    });
+
+    it('retries nothing when nothing failed', () => {
+      const run = atFirstGate();
+      expect(run.send({ type: 'retry' }).ignored).toBe('No step of the run has failed.');
+    });
+
+    it('starts a lost execution again by itself, a limited number of times', () => {
+      const run = new Run();
+      run.send({ type: 'start' });
+      for (let attempt = 1; attempt < MAX_AUTOMATIC_ATTEMPTS; attempt += 1) {
+        const lost = run.send({ type: 'step-lost', ...at(run.dispatched) });
+        expect(lost.effects.map((effect) => effect.type)).toEqual([
+          'withdraw-step',
+          'dispatch-step',
+        ]);
+        expect(lost.effects[0]).toMatchObject({ why: 'lost', attempt });
+        expect(run.dispatched.attempt).toBe(attempt + 1);
+      }
+      run.send({ type: 'step-lost', ...at(run.dispatched) });
+      expect(run.status).toBe('failed');
+      expect(run.state.failure?.reason).toBe('The execution was lost 3 times.');
+      expect(run.dispatches).toEqual(['review#1.1', 'review#1.2', 'review#1.3']);
+    });
+
+    it('fails a step that runs past its time limit, and takes no late result', () => {
+      const run = new Run();
+      run.send({ type: 'start' });
+      const first = at(run.dispatched);
+      const overdue = run.send({ type: 'step-overdue', ...first });
+      expect(overdue.effects).toEqual([{ type: 'withdraw-step', why: 'overdue', ...first }]);
+      expect(run.status).toBe('failed');
+
+      const late = run.send({ type: 'step-finished', ...first, result: reviewed('standard') });
+      expect(late.ignored).toBeDefined();
+      expect(run.status).toBe('failed');
+    });
+  });
+
+  describe('and events that do not fit (NFR-09)', () => {
+    it('takes a result once', () => {
+      const run = new Run();
+      run.send({ type: 'start' });
+      const first = at(run.dispatched);
+      run.send({ type: 'step-finished', ...first, result: reviewed('development') });
+      const again = run.send({ type: 'step-finished', ...first, result: reviewed('standard') });
+      expect(again.ignored).toBe('The run does not wait for this execution of this step.');
+      expect(again.effects).toEqual([]);
+      expect(run.status).toBe('awaiting-decision');
+    });
+
+    it('takes no result for another step, round or attempt', () => {
+      const run = new Run();
+      run.send({ type: 'start' });
+      const right = at(run.dispatched);
+      for (const wrong of [
+        { ...right, step: 'draft' },
+        { ...right, stage: 'design' },
+        { ...right, round: 2 },
+        { ...right, attempt: 2 },
+      ]) {
+        const decided = run.send({ type: 'step-finished', ...wrong, result: reviewed('standard') });
+        expect(decided.ignored, JSON.stringify(wrong)).toBeDefined();
+      }
+      expect(run.status).toBe('awaiting-step');
+    });
+
+    it('takes no result of the attempt before a retry', () => {
+      const run = new Run();
+      run.send({ type: 'start' });
+      const first = at(run.dispatched);
+      run.finish({ outcome: 'failed', reason: 'x' });
+      run.send({ type: 'retry' });
+      const stale = run.send({ type: 'step-finished', ...first, result: reviewed('standard') });
+      expect(stale.ignored).toBeDefined();
+      expect(run.status).toBe('awaiting-step');
+    });
+
+    it('takes a decision only at the gate it waits at', () => {
+      const run = new Run();
+      run.send({ type: 'start' });
+      expect(run.decision('approved').ignored).toBe(
+        'The run does not wait for a decision at this gate.',
+      );
+      run.finish(reviewed('development'));
+      const elsewhere = run.send({
+        type: 'decision',
+        stage: 'design',
+        round: 1,
+        outcome: 'approved',
+        by: 'x',
+        channel: 'test',
+      });
+      expect(elsewhere.ignored).toBeDefined();
+      expect(run.status).toBe('awaiting-decision');
+    });
+
+    it('takes nothing after its end', () => {
+      const run = atFirstGate();
+      run.send({ type: 'cancel' });
+      for (const event of [
+        { type: 'pause' },
+        { type: 'resume' },
+        { type: 'retry' },
+        { type: 'cancel' },
+      ] as const) {
+        expect(run.send(event).ignored).toBe('The run has ended.');
+      }
+      expect(run.decision('approved').ignored).toBe('The run has ended.');
+    });
+  });
+
+  describe('and its time limits', () => {
+    it('marks a gate as overdue once and keeps waiting', () => {
+      const run = atFirstGate();
+      const event = { type: 'gate-overdue', stage: 'requirement-review', round: 1 } as const;
+      run.send(event);
+      expect(run.state.overdue).toBe(true);
+      expect(run.status).toBe('awaiting-decision');
+      expect(run.send(event).ignored).toBe('The gate is already marked as overdue.');
+      run.decision('approved');
+      expect(run.state.overdue).toBe(false);
+    });
+
+    it('marks no gate the run does not wait at', () => {
+      const run = new Run();
+      run.send({ type: 'start' });
+      const decided = run.send({ type: 'gate-overdue', stage: 'requirement-review', round: 1 });
+      expect(decided.ignored).toBeDefined();
+      expect(run.state.overdue).toBe(false);
+    });
+  });
+
+  describe('that a contributor pauses or cancels (RUN-04)', () => {
+    it('takes the result of the running step but starts nothing new while paused', () => {
+      const run = atFirstGate();
+      run.decision('approved');
+      run.accountable('dana');
+      run.send({ type: 'pause' });
+      expect(run.status).toBe('paused');
+      run.finish(); // draft
+      expect(run.status).toBe('paused');
+      expect(run.state.waiting).toBeNull();
+
+      run.send({ type: 'resume' });
+      expect(run.status).toBe('awaiting-decision');
+    });
+
+    it('takes a decision while paused and goes on after it is resumed', () => {
+      const run = atFirstGate();
+      run.send({ type: 'pause' });
+      run.decision('approved');
+      expect(run.status).toBe('paused');
+      expect(run.dispatches).toEqual(['review#1.1']);
+      expect(run.effects.some((effect) => effect.type === 'find-accountable')).toBe(false);
+
+      run.send({ type: 'resume' });
+      expect(run.status).toBe('awaiting-start');
+      expect(run.state.stage).toBe('design');
+    });
+
+    it('pauses and resumes once', () => {
+      const run = atFirstGate();
+      expect(run.send({ type: 'resume' }).ignored).toBe('The run is not paused.');
+      run.send({ type: 'pause' });
+      expect(run.send({ type: 'pause' }).ignored).toBe('The run is already paused.');
+    });
+
+    it('withdraws the running step when it is cancelled', () => {
+      const run = new Run();
+      run.send({ type: 'start' });
+      const running = at(run.dispatched);
+      const cancelled = run.send({ type: 'cancel' });
+      expect(cancelled.effects).toEqual([{ type: 'withdraw-step', why: 'cancelled', ...running }]);
+      expect(run.status).toBe('stopped');
+      expect(run.state.end).toEqual({ reason: 'cancelled' });
+    });
+
+    it('withdraws nothing when it is cancelled at a gate', () => {
+      const run = atFirstGate();
+      expect(run.send({ type: 'cancel' }).effects).toEqual([]);
+      expect(run.status).toBe('stopped');
+    });
+  });
+
+  it('keeps its rules whatever happens in whatever order', () => {
+    // A small generator of pseudo-random numbers, so that a failure can be repeated.
+    let seed = 20261130;
+    const random = (below: number) => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return seed % below;
+    };
+    const pick = <T>(values: readonly T[]): T => values[random(values.length)] as T;
+
+    for (let n = 0; n < 400; n += 1) {
+      const run = new Run();
+      run.send({ type: 'start' });
+      for (let turn = 0; turn < 80; turn += 1) {
+        const before = run.state;
+        const open = run.effects.filter((effect) => effect.type === 'dispatch-step').at(-1);
+        const event: RunEvent = pick<() => RunEvent>([
+          () => ({
+            type: 'step-finished',
+            ...at(open as Dispatch),
+            result: pick<StepResult>([
+              { outcome: 'succeeded', outputs: { approach: pick(['development', 'standard']) } },
+              { outcome: 'succeeded', checks: pick(['passed', 'blocked', 'incomplete']) },
+              { outcome: 'succeeded' },
+              { outcome: 'failed', reason: 'x' },
+            ]),
+          }),
+          () => ({ type: 'step-lost', ...at(open as Dispatch) }),
+          () => ({ type: 'step-overdue', ...at(open as Dispatch) }),
+          () => ({
+            type: 'decision',
+            stage: pick([run.state.stage, 'design']),
+            round: pick([run.round, 1]),
+            outcome: pick(['approved', 'approved', 'rejected']),
+            by: 'someone',
+            channel: 'test',
+          }),
+          () => ({
+            type: 'accountable-found',
+            stage: run.state.stage,
+            round: run.round,
+            person: pick(['dana', null]),
+          }),
+          () => ({ type: 'stage-started', stage: run.state.stage, round: run.round, person: 'c' }),
+          () => ({ type: 'gate-overdue', stage: run.state.stage, round: run.round }),
+          () => ({ type: 'pause' }),
+          () => ({ type: 'resume' }),
+          () => ({ type: 'retry' }),
+          () => ({ type: pick(['retry', 'retry', 'retry', 'cancel']) }),
+        ])();
+        const decided = run.send(event);
+
+        // An event that is ignored changes nothing and does nothing.
+        if (decided.ignored !== undefined) {
+          expect(decided.state).toBe(before);
+          expect(decided.effects).toEqual([]);
+          expect(decided.history).toEqual([]);
+        }
+        // A run that has ended stays as it is.
+        if (before.end) expect(decided.state).toBe(before);
+        // A run waits for one thing at most, and never while it has ended or failed.
+        const { state } = run;
+        if (state.end || state.failure) expect(state.waiting).toBeNull();
+        // It waits for a step exactly when the last dispatched step is still open.
+        const dispatched = decided.effects.filter((effect) => effect.type === 'dispatch-step');
+        expect(dispatched.length).toBeLessThanOrEqual(1);
+        if (dispatched.length === 1) expect(state.waiting).toBe('step');
+        // A paused run starts nothing.
+        if (before.paused && event.type !== 'resume') expect(dispatched).toEqual([]);
+        // No stage that others return to is entered more often than it may be.
+        expect(state.rounds.implementation ?? 0).toBeLessThanOrEqual(3);
+        // The status says what the state says.
+        expect(statusOf(state)).not.toBe(state.end ? 'running' : 'completed');
+      }
+    }
+  });
+});
+
+function at(dispatch: Dispatch) {
+  const { stage, round, step, attempt } = dispatch;
+  return { stage, round, step, attempt };
+}
+
+describe('the result of a step (AI-02)', () => {
+  const review = abapFeature.stages[0]?.steps?.[0] as Step;
+  const codeReview = abapFeature.stages[4]?.steps?.[0] as Step;
+  const offline = abapFeature.stages[3]?.steps?.[1] as Step;
+  const createFeature = abapFeature.stages[2]?.steps?.[0] as Step;
+  const results = { 'code-review': { outputs: {}, checks: true } };
+
+  it('is taken when it has what its definition names', () => {
+    expect(resultProblem(review, reviewed('development'))).toBeUndefined();
+    expect(
+      resultProblem(codeReview, { outcome: 'succeeded', checks: 'blocked' }, results),
+    ).toBeUndefined();
+    expect(resultProblem(offline, { outcome: 'succeeded', checks: 'passed' })).toBeUndefined();
+    expect(
+      resultProblem(createFeature, { outcome: 'succeeded', outputs: { feature: '6-12' } }),
+    ).toBeUndefined();
+  });
+
+  it('is not judged when the step failed anyway', () => {
+    expect(resultProblem(review, { outcome: 'failed', reason: 'x' })).toBeUndefined();
+  });
+
+  it('must have every value of its definition, of the right kind', () => {
+    expect(resultProblem(review, { outcome: 'succeeded', outputs: { verdict: 'ready' } })).toBe(
+      'The result "approach" is missing.',
+    );
+    expect(resultProblem(review, reviewed('customizing'))).toBe(
+      'The result "approach" is "customizing", which is none of its possible values.',
+    );
+    expect(
+      resultProblem(review, {
+        outcome: 'succeeded',
+        outputs: { verdict: 'ready', approach: 'standard', confidence: 0.9 },
+      }),
+    ).toBe('The result "confidence" is not part of "requirement-review".');
+  });
+
+  it('must say how the checks went where the step checks (COD-08)', () => {
+    expect(resultProblem(offline, { outcome: 'succeeded' })).toBe(
+      'The result does not say whether its checks passed.',
+    );
+    expect(resultProblem(codeReview, { outcome: 'succeeded' }, results)).toBe(
+      'The result does not say whether its checks passed.',
+    );
+  });
+
+  it('must be of a definition that exists', () => {
+    expect(resultProblem(codeReview, { outcome: 'succeeded', checks: 'passed' })).toBe(
+      'No result definition is called "code-review".',
+    );
+  });
+
+  it('carries only plain values to later steps (RUN-10)', () => {
+    const outputs = { feature: { id: 1 } } as unknown as Record<string, string>;
+    expect(resultProblem(createFeature, { outcome: 'succeeded', outputs })).toBe(
+      'The result "feature" is not a text, a number or yes or no.',
+    );
+  });
+});
+
+describe('what starts a run (TPL-05)', () => {
+  const when = { field: 'approvalState', becomes: 'READY_4_APPR' };
+
+  it('is the field reaching the value', () => {
+    const transition = { field: 'approvalState', from: null, to: 'READY_4_APPR' };
+    expect(conditionMet(when, transition, {})).toBe(true);
+  });
+
+  it('is not another field, another value, or the same value again', () => {
+    expect(conditionMet(when, { field: 'status', from: null, to: 'READY_4_APPR' }, {})).toBe(false);
+    expect(conditionMet(when, { field: 'approvalState', from: null, to: 'APPROVED' }, {})).toBe(
+      false,
+    );
+    expect(
+      conditionMet(when, { field: 'approvalState', from: 'READY_4_APPR', to: 'READY_4_APPR' }, {}),
+    ).toBe(false);
+  });
+
+  it('is a work item that appears with the value', () => {
+    const appeared = { field: APPEARED, from: null, to: 'CALMREQU' };
+    expect(conditionMet(when, appeared, { approvalState: 'READY_4_APPR' })).toBe(true);
+    expect(conditionMet(when, appeared, { approvalState: null })).toBe(false);
+    expect(conditionMet(when, appeared, {})).toBe(false);
+  });
+
+  it('is a tag that is added, not one that was there', () => {
+    const tagged = { field: 'tags', becomes: 'ecf-go' };
+    expect(conditionMet(tagged, { field: 'tags', from: ['a'], to: ['a', 'ecf-go'] }, {})).toBe(
+      true,
+    );
+    expect(conditionMet(tagged, { field: 'tags', from: null, to: ['ecf-go'] }, {})).toBe(true);
+    expect(conditionMet(tagged, { field: 'tags', from: ['ecf-go'], to: ['b', 'ecf-go'] }, {})).toBe(
+      false,
+    );
+    expect(conditionMet(tagged, { field: 'tags', from: ['ecf-go'], to: ['b'] }, {})).toBe(false);
+  });
+
+  it('compares numbers and yes or no as Cloud ALM writes them', () => {
+    expect(hasValue(20, '20')).toBe(true);
+    expect(hasValue(true, 'true')).toBe(true);
+    expect(hasValue(null, 'null')).toBe(false);
+    expect(hasValue(undefined, 'undefined')).toBe(false);
+  });
+});
