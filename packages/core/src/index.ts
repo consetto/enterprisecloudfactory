@@ -2,6 +2,7 @@ export { isRole, ROLE_NAMES, ROLES, type Role } from './access/roles.ts';
 export {
   answerTokensWithin,
   costOf,
+  dearestInput,
   highestCost,
   type Price,
   type TokenUsage,
@@ -12,6 +13,7 @@ export {
   type AgentFailureKind,
   type AgentPort,
   type AgentTask,
+  type AgentTools,
   renderSections,
   standingRules,
   type TaskSection,
@@ -63,6 +65,7 @@ export {
 export type { KnownPerson, PersonDirectory, StepExecutor, StepRequest } from './runs/port.ts';
 export { resultProblem } from './runs/results.ts';
 export { conditionMet, hasValue } from './runs/triggers.ts';
+export type { SystemPort, SystemSession, SystemTool, ToolOutcome } from './systems/port.ts';
 export {
   type Accountable,
   AGENT_INPUTS,
@@ -72,6 +75,7 @@ export {
   type CheckStep,
   type CloudAlmApproval,
   type CloudAlmStep,
+  DEFAULT_LOOKUP_TURNS,
   DEFAULT_MAX_ROUNDS,
   DEFAULT_STEP_TIME_MS,
   durationMs,

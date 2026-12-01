@@ -73,6 +73,13 @@ files of the template: adapt `knowledge/system-context.md` to your landscape bef
 review. `/odata/v4/run/AgentCalls` shows every call with its tokens and ECF's estimate of the
 cost; an administrator stops all agent steps with `/odata/v4/admin/stopAgents`.
 
+The reviewer can also look things up in the SAP system the project is about, read-only, through
+an [ARC-1](https://github.com/arc-mcp/arc-1) server. Give the backend the address of ARC-1 and a
+key whose profile there only reads, as `ECF_ARC1_URL_<NAME>` and `ECF_ARC1_KEY_<NAME>`, name the
+system for the project (`/odata/v4/admin/Projects('<id>')/nameSapSystem`), and keep the line
+`sapSystem: read` on the step in the template. `/odata/v4/run/AgentCalls?$expand=toolCalls` shows
+every lookup that was made.
+
 Contract tests check what ECF relies on in the Cloud ALM interfaces against a real tenant. They
 only read, and are skipped unless a tenant is configured:
 
@@ -90,6 +97,7 @@ deployed completely. Both answer without sign-in and without detail.
 | `packages/template-schema`   | Published schema of process templates, and the reader of their files   |
 | `packages/adapter-cloud-alm` | Connection to SAP Cloud ALM, on the client shared with calmcp          |
 | `packages/adapter-claude`    | Connection to the Claude API, for agent steps that read and write text |
+| `packages/adapter-arc1`      | Connection to ARC-1, through which agents read an SAP ABAP system      |
 | `db`                         | Data model in CDS, database deployment, PostgreSQL-specific objects    |
 | `srv`                        | Backend: CAP services and their handlers                               |
 | `templates`                  | Process templates delivered with ECF                                   |

@@ -17,6 +17,9 @@ export const TEMPLATE_SCHEMA = 'ecf/template/v1';
 /** How often a stage that others return to is entered, when the template does not say. */
 export const DEFAULT_MAX_ROUNDS = 3;
 
+/** How many turns with lookups an agent with tools gets when the template does not say. */
+export const DEFAULT_LOOKUP_TURNS = 10;
+
 /** The time a step may take when the template sets no limit, in milliseconds. */
 export const DEFAULT_STEP_TIME_MS = 30 * 60_000;
 
@@ -60,6 +63,8 @@ export interface StepLimits {
   readonly time?: string;
   /** In US dollars. Enforced by the executor of the step, which must know the price. */
   readonly cost?: number;
+  /** For an agent with tools: after this many turns with lookups it is asked to conclude. */
+  readonly turns?: number;
 }
 
 interface StepBase {
@@ -99,6 +104,12 @@ export interface AgentStep extends StepBase {
   readonly knowledge?: readonly string[];
   /** What the agent reads beside its files. Everything its kind of step can read, when not set. */
   readonly inputs?: readonly AgentInput[];
+  /**
+   * `read` allows the agent to look things up in the SAP system of the project, through tools
+   * that only read (D44). Without it the agent never touches a system. Where the project has no
+   * system connected, the step runs without lookups and says so.
+   */
+  readonly sapSystem?: 'read';
   /** The name of the result definition the agent's answer must match (AI-02). */
   readonly result: string;
   /** Where the result is shown to people. */

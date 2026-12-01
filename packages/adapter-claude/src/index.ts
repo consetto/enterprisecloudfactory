@@ -8,6 +8,12 @@
  * here. The input is counted before it is sent, and the cap for the answer is set so that the
  * largest possible answer still fits the limit. A request that leaves no room for an answer is
  * not sent. A request is sent once: nothing here repeats it.
+ *
+ * With tools (AD-18) a task takes several requests: the model asks for a lookup, ECF carries it
+ * out and sends the conversation again with the result. The limit then holds for all requests
+ * together. Before each one the money left is known, and a turn that looks something up is only
+ * allowed while a final answer still fits afterwards, however much the lookup returns. So a task
+ * ends with an answer, not with a cut.
  */
 import { randomBytes } from 'node:crypto';
 import Anthropic from '@anthropic-ai/sdk';
@@ -18,6 +24,8 @@ import {
   type AgentTask,
   answerTokensWithin,
   costOf,
+  dearestInput,
+  highestCost,
   type Price,
   renderSections,
   standingRules,
@@ -37,11 +45,11 @@ const FALLBACK_BETA = 'server-side-fallback-2026-07-01';
  * long input, the higher one stands here, so that an estimate is never too low.
  */
 export const DEFAULT_PRICES: Readonly<Record<string, Price>> = {
-  'claude-fable-5-2': { input: 8, output: 40 },
-  'claude-opus-5-5': { input: 4, output: 20 },
+  'claude-fable-5-2': { input: 8, output: 40, cacheRead: 0.2 },
+  'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.2 },
   'claude-opus-5': { input: 5, output: 25 },
   'claude-opus-4-8': { input: 5, output: 25 },
-  'claude-sonnet-5-5': { input: 2, output: 10 },
+  'claude-sonnet-5-5': { input: 2, output: 10, cacheRead: 0.1 },
   'claude-sonnet-5': { input: 2, output: 10 },
   'claude-haiku-5-5': { input: 0.5, output: 2.5 },
 };
@@ -56,6 +64,17 @@ export const MIN_ANSWER_TOKENS = 2000;
 
 /** What is added to the counted input before the cap is computed, against small differences. */
 const INPUT_MARGIN = 1.05;
+
+/** The cap for the answer of a turn in which the model asks for lookups: thinking and the calls. */
+export const LOOKUP_TURN_TOKENS = 4000;
+
+/**
+ * How much text the lookups of one turn may return, in characters. More is cut, and the model is
+ * told. The reserve for the final answer reckons with two characters to a token, which is
+ * fewer than any text of a system has.
+ */
+export const LOOKUP_CHARACTERS_PER_TURN = 24_000;
+const LOOKUP_TOKENS_PER_TURN = LOOKUP_CHARACTERS_PER_TURN / 2;
 
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
@@ -97,15 +116,28 @@ interface Reply {
   model: string;
   stop_reason: string | null;
   stop_details?: { category?: string | null; explanation?: string | null } | null;
-  content: { type: string; text?: string }[];
+  content: { type: string; text?: string; id?: string; name?: string; input?: unknown }[];
   usage: Attempt & { iterations?: Attempt[] | null };
   _request_id?: string | null;
 }
 
-const tokensIn = (attempt: Attempt) =>
-  (attempt.input_tokens ?? 0) +
-  (attempt.cache_creation_input_tokens ?? 0) +
-  (attempt.cache_read_input_tokens ?? 0);
+const usageOf = (attempt: Attempt): TokenUsage => {
+  const cacheWriteTokens = attempt.cache_creation_input_tokens ?? 0;
+  const cacheReadTokens = attempt.cache_read_input_tokens ?? 0;
+  return {
+    inputTokens: (attempt.input_tokens ?? 0) + cacheWriteTokens + cacheReadTokens,
+    outputTokens: attempt.output_tokens ?? 0,
+    cacheWriteTokens,
+    cacheReadTokens,
+  };
+};
+
+/** What all requests of a task used so far. */
+interface Spent {
+  usage: TokenUsage;
+  cost: number;
+  model: string;
+}
 
 /** A reason for a record: one line, and never what a key or a header said. */
 function reasonOf(error: unknown): string {
@@ -178,7 +210,7 @@ export class ClaudeAgent implements AgentPort {
     let inputTokens = 0;
     let outputTokens = 0;
     for (const attempt of attempts) {
-      const usage = { inputTokens: tokensIn(attempt), outputTokens: attempt.output_tokens ?? 0 };
+      const usage = usageOf(attempt);
       inputTokens += usage.inputTokens;
       outputTokens += usage.outputTokens;
       // An attempt that names no model was made by the model that answered.
@@ -191,88 +223,204 @@ export class ClaudeAgent implements AgentPort {
   async run(task: AgentTask): Promise<AgentAnswer> {
     const unknown = this.problems();
     if (unknown.length > 0) throw new AgentFailure('over-budget', unknown.join(' '));
-    const prices = this.chain.map((model) => this.prices[model] as Price);
+    const tools = task.tools;
+    // With tools the conversation is sent again every turn, so its input is kept between turns.
+    // Kept input is billed dearer once and far cheaper afterwards; before a request the dearer
+    // price is reckoned with.
+    const prices = this.chain
+      .map((model) => this.prices[model] as Price)
+      .map((price) => (tools ? dearestInput(price) : price));
 
     const mark = randomBytes(9).toString('base64url');
-    const request = {
+    const closing = tools
+      ? 'Look up in the system what your assessment depends on, then give your answer in the form asked for.'
+      : 'Give your answer now, in the form asked for.';
+    const messages: { role: 'user' | 'assistant'; content: unknown }[] = [
+      { role: 'user', content: `${renderSections(task.sections, mark)}\n\n${closing}` },
+    ];
+    const base = {
       model: this.model,
-      system: `${task.instructions.trim()}\n\n${standingRules(mark)}`,
-      messages: [
-        {
-          role: 'user' as const,
-          content: `${renderSections(task.sections, mark)}\n\nGive your answer now, in the form asked for.`,
-        },
-      ],
+      system: `${task.instructions.trim()}\n\n${standingRules(mark, tools !== undefined)}`,
       output_config: {
         effort: this.effort,
         format: { type: 'json_schema' as const, schema: { ...task.schema } },
       },
+      ...(tools
+        ? {
+            tools: tools.definitions.map((tool) => ({
+              name: tool.name,
+              description: tool.description,
+              input_schema: tool.inputSchema,
+            })),
+          }
+        : {}),
     };
 
-    let reply: Reply;
-    let cap: number;
-    try {
-      const counted = await this.client.messages.countTokens(request, { signal: task.signal });
-      const inputTokens = Math.ceil(counted.input_tokens * INPUT_MARGIN);
-      cap = Math.min(this.maxAnswerTokens, answerTokensWithin(task.costLimit, inputTokens, prices));
-      if (cap < MIN_ANSWER_TOKENS) {
-        throw new AgentFailure(
-          'over-budget',
-          `The cost limit of ${task.costLimit.toFixed(2)} US dollars leaves room for an answer of ${cap} tokens; ${MIN_ANSWER_TOKENS} are the least. The input has ${counted.input_tokens} tokens. Nothing was sent.`,
+    const total: Spent = { usage: { inputTokens: 0, outputTokens: 0 }, cost: 0, model: this.model };
+    const add = (reply: Reply) => {
+      const spent = this.spent(reply);
+      total.usage = {
+        inputTokens: total.usage.inputTokens + spent.usage.inputTokens,
+        outputTokens: total.usage.outputTokens + spent.usage.outputTokens,
+      };
+      total.cost += spent.cost;
+      total.model = reply.model;
+    };
+    const failure = (kind: ConstructorParameters<typeof AgentFailure>[0], message: string) =>
+      new AgentFailure(kind, message, total.usage.inputTokens > 0 ? total : {});
+
+    let lookupTurns = 0;
+    let requests = 0;
+    // Whether the model is asked to conclude: no tools from here on.
+    let conclude = tools === undefined;
+    for (;;) {
+      let reply: Reply;
+      let cap: number;
+      try {
+        if (tools && lookupTurns >= tools.maxTurns) conclude = true;
+        const request = {
+          ...base,
+          messages,
+          ...(tools ? { tool_choice: { type: conclude ? 'none' : 'auto' } } : {}),
+        } as unknown as Anthropic.MessageCreateParamsNonStreaming;
+        const counted = await this.client.messages.countTokens(
+          request as unknown as Anthropic.MessageCountTokensParams,
+          { signal: task.signal },
+        );
+        const inputTokens = Math.ceil(counted.input_tokens * INPUT_MARGIN);
+        const left = task.costLimit - total.cost;
+
+        if (!conclude) {
+          // A turn that looks something up is allowed only while a final answer still fits
+          // after it: with this turn at its cap, and its lookups returning all they may.
+          const afterLookup = left - highestCost(inputTokens, LOOKUP_TURN_TOKENS, prices);
+          const inputThen = Math.ceil(
+            (counted.input_tokens + LOOKUP_TURN_TOKENS + LOOKUP_TOKENS_PER_TURN) * INPUT_MARGIN,
+          );
+          if (answerTokensWithin(afterLookup, inputThen, prices) < MIN_ANSWER_TOKENS) {
+            conclude = true;
+            (request as { tool_choice?: unknown }).tool_choice = { type: 'none' };
+          }
+        }
+        cap = conclude
+          ? Math.min(this.maxAnswerTokens, answerTokensWithin(left, inputTokens, prices))
+          : LOOKUP_TURN_TOKENS;
+        if (cap < MIN_ANSWER_TOKENS) {
+          throw failure(
+            'over-budget',
+            requests === 0
+              ? `The cost limit of ${task.costLimit.toFixed(2)} US dollars leaves room for an answer of ${cap} tokens; ${MIN_ANSWER_TOKENS} are the least. The input has ${counted.input_tokens} tokens. Nothing was sent.`
+              : `The cost limit of ${task.costLimit.toFixed(2)} US dollars is used up after ${requests} requests: what is left allows an answer of ${cap} tokens, and ${MIN_ANSWER_TOKENS} are the least.`,
+          );
+        }
+        const options = { signal: task.signal };
+        const body = {
+          ...request,
+          max_tokens: cap,
+          // Keeps the conversation so far for the next turn of this task.
+          ...(tools ? { cache_control: { type: 'ephemeral' as const } } : {}),
+        };
+        requests += 1;
+        reply = (this.fallbacks.length === 0
+          ? await this.client.messages.create(body, options)
+          : await this.client.beta.messages.create(
+              {
+                ...body,
+                betas: [FALLBACK_BETA],
+                fallbacks: this.fallbacks.map((model) => ({ model })),
+              } as unknown as Parameters<typeof this.client.beta.messages.create>[0],
+              options,
+            )) as unknown as Reply;
+      } catch (error) {
+        if (error instanceof AgentFailure) throw error;
+        if (task.signal.aborted) {
+          throw failure('overdue', 'The time limit passed before the model answered.');
+        }
+        throw failure('unavailable', reasonOf(error));
+      }
+      add(reply);
+
+      if (reply.stop_reason === 'refusal') {
+        const category = reply.stop_details?.category;
+        throw failure(
+          'declined',
+          `The model declined the task${category ? ` (${category})` : ''}${this.fallbacks.length > 0 ? ', and so did every model it was passed on to' : ''}.`,
         );
       }
-      const options = { signal: task.signal };
-      reply = (this.fallbacks.length === 0
-        ? await this.client.messages.create({ ...request, max_tokens: cap }, options)
-        : await this.client.beta.messages.create(
-            {
-              ...request,
-              max_tokens: cap,
-              betas: [FALLBACK_BETA],
-              fallbacks: this.fallbacks.map((model) => ({ model })),
-            },
-            options,
-          )) as unknown as Reply;
-    } catch (error) {
-      if (error instanceof AgentFailure) throw error;
-      if (task.signal.aborted) {
-        throw new AgentFailure('overdue', 'The time limit passed before the model answered.');
-      }
-      throw new AgentFailure('unavailable', reasonOf(error));
-    }
 
-    const spent = { ...this.spent(reply), model: reply.model };
-    if (reply.stop_reason === 'refusal') {
-      const category = reply.stop_details?.category;
-      throw new AgentFailure(
-        'declined',
-        `The model declined the task${category ? ` (${category})` : ''}${this.fallbacks.length > 0 ? ', and so did every model it was passed on to' : ''}.`,
-        spent,
-      );
+      const calls = reply.content.filter((block) => block.type === 'tool_use');
+      if (tools && !conclude && reply.stop_reason === 'tool_use' && calls.length > 0) {
+        lookupTurns += 1;
+        // The reply goes back as it came, with its reasoning: the model continues from it.
+        messages.push({ role: 'assistant', content: reply.content });
+        let room = LOOKUP_CHARACTERS_PER_TURN;
+        const results: unknown[] = [];
+        for (const call of calls) {
+          let outcome: { text: string; failed: boolean };
+          try {
+            outcome = await tools.call(
+              call.name ?? '',
+              (call.input ?? {}) as Record<string, unknown>,
+            );
+          } catch (error) {
+            if (task.signal.aborted) {
+              throw failure('overdue', 'The time limit passed during a lookup.');
+            }
+            throw failure('unavailable', reasonOf(error));
+          }
+          const share = Math.max(0, Math.floor(room / (calls.length - results.length)));
+          const text =
+            outcome.text.length <= share
+              ? outcome.text
+              : `${outcome.text.slice(0, share)}\n[cut: ${outcome.text.length - share} more characters were returned. Ask more narrowly.]`;
+          room -= Math.min(outcome.text.length, share);
+          // All results of a turn go back together, in one message.
+          results.push({
+            type: 'tool_result',
+            tool_use_id: call.id,
+            content: text === '' ? '(nothing returned)' : text,
+            ...(outcome.failed ? { is_error: true } : {}),
+          });
+        }
+        messages.push({ role: 'user', content: results });
+        continue;
+      }
+
+      if (reply.stop_reason === 'max_tokens') {
+        if (conclude) {
+          throw failure(
+            'no-answer',
+            `The answer was cut off at its cap of ${cap} tokens. A higher cost limit allows a longer answer.`,
+          );
+        }
+        // The turn was spent without a lookup and without an answer. Ask for the answer.
+        conclude = true;
+        continue;
+      }
+
+      const text = reply.content
+        .filter((block) => block.type === 'text')
+        .map((block) => block.text ?? '')
+        .join('');
+      let result: unknown;
+      try {
+        result = JSON.parse(text);
+      } catch {
+        if (conclude) throw failure('no-answer', 'The answer is not in the form asked for.');
+        // The model stopped looking things up but did not answer in the form. Ask once more.
+        messages.push({ role: 'assistant', content: reply.content });
+        messages.push({ role: 'user', content: 'Give your answer now, in the form asked for.' });
+        conclude = true;
+        continue;
+      }
+      return {
+        result,
+        model: reply.model,
+        usage: total.usage,
+        cost: total.cost,
+        requestId: reply._request_id ?? null,
+        requests,
+      };
     }
-    if (reply.stop_reason === 'max_tokens') {
-      throw new AgentFailure(
-        'no-answer',
-        `The answer was cut off at its cap of ${cap} tokens. A higher cost limit allows a longer answer.`,
-        spent,
-      );
-    }
-    const text = reply.content
-      .filter((block) => block.type === 'text')
-      .map((block) => block.text ?? '')
-      .join('');
-    let result: unknown;
-    try {
-      result = JSON.parse(text);
-    } catch {
-      throw new AgentFailure('no-answer', 'The answer is not in the form asked for.', spent);
-    }
-    return {
-      result,
-      model: reply.model,
-      usage: spent.usage,
-      cost: spent.cost,
-      requestId: reply._request_id ?? null,
-    };
   }
 }

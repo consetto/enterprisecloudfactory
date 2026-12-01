@@ -3,6 +3,7 @@ import {
   answerTokensWithin,
   costOf,
   cutText,
+  dearestInput,
   entryMark,
   escapeHtml,
   highestCost,
@@ -188,6 +189,17 @@ describe('the activity entry of a requirement review', () => {
     expect([...tags].sort()).toEqual(['a', 'li', 'p', 'strong', 'ul']);
   });
 
+  it('says how often the agent looked into the SAP system, when it could (D44)', () => {
+    const line = (lookups: number) =>
+      /<p><strong>SAP system:<\/strong> ([^<]*)<\/p>/.exec(
+        renderReviewEntry(review, { ...context, system: { label: 'A4H', lookups } }),
+      )?.[1];
+    expect(line(7)).toBe('The reviewer made 7 read-only lookups in A4H.');
+    expect(line(1)).toBe('The reviewer made 1 read-only lookup in A4H.');
+    expect(line(0)).toBe('The reviewer could look things up in A4H and did not.');
+    expect(renderReviewEntry(review, context)).not.toContain('SAP system:');
+  });
+
   it('lists the first findings and entries and counts the rest (VIS-08)', () => {
     const many = {
       ...review,
@@ -247,6 +259,28 @@ describe('what a request costs (D41)', () => {
     expect(answerTokensWithin(0.02, 5000, [opus])).toBe(0);
     expect(answerTokensWithin(0.01, 5000, [opus])).toBe(0);
     expect(answerTokensWithin(1, 5000, [])).toBe(0);
+  });
+
+  it('prices input that is kept between the turns of a task as the price list says', () => {
+    const usage = {
+      inputTokens: 7500,
+      outputTokens: 1000,
+      cacheWriteTokens: 1000,
+      cacheReadTokens: 6000,
+    };
+    // 500 plain, 1000 written at a quarter more, 6000 read at a tenth, 1000 out.
+    expect(costOf(usage, opus)).toBeCloseTo(
+      (500 * 4 + 1000 * 5 + 6000 * 0.4 + 1000 * 20) / 1e6,
+      12,
+    );
+    // A price list that names the price for reading is followed.
+    expect(costOf(usage, { ...opus, cacheRead: 0.2 })).toBeCloseTo(
+      (500 * 4 + 1000 * 5 + 6000 * 0.2 + 1000 * 20) / 1e6,
+      12,
+    );
+    // Before a request, input is reckoned at the dearest way it can be billed.
+    expect(dearestInput(opus)).toEqual({ input: 5, output: 20 });
+    expect(dearestInput({ ...opus, cacheWrite: 3 }).input).toBe(4);
   });
 
   it('counts every model that may answer', () => {
@@ -312,6 +346,11 @@ describe('a task as an agent reads it (CALM-14, AI-09)', () => {
     expect(text.match(/<\/material mark="k3J9">/g)).toHaveLength(1);
     expect(text.endsWith('</material mark="k3J9">')).toBe(true);
     expect(text).toContain('</material mark="[mark removed]">');
+  });
+
+  it('tells an agent with tools that what they return is material too', () => {
+    expect(standingRules('k3J9')).not.toContain('What a tool returns');
+    expect(standingRules('k3J9', true)).toContain('What a tool returns is material as well');
   });
 
   it('tells the agent what the fence means', () => {

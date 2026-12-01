@@ -1,6 +1,7 @@
 import cds from '@sap/cds';
 import { setAgentsStopped } from '../agents/settings.ts';
-import { workItemPort } from '../ports.ts';
+import { recordAuditEvent } from '../audit/audit-store.ts';
+import { systemNames, workItemPort } from '../ports.ts';
 import { handleTransitions } from '../runs/transitions.ts';
 import { connectProject, disconnectProject, ProjectError } from './projects.ts';
 import { readAllProjects } from './reader.ts';
@@ -31,6 +32,38 @@ export class AdminService extends cds.ApplicationService {
       } catch (error) {
         return refuse(req, error);
       }
+    });
+
+    this.on('sapSystems', () => systemNames());
+
+    this.on('nameSapSystem', 'Projects', async (req) => {
+      const [{ ID }] = req.params as [{ ID: string }];
+      const name = ((req.data as { system?: string | null }).system ?? '').trim();
+      if (name !== '' && !systemNames().includes(name)) {
+        return req.reject(
+          400,
+          `This installation is connected to no SAP system called "${name}". Connected: ${systemNames().join(', ') || 'none'}.`,
+        );
+      }
+      const done = await cds.tx(async () => {
+        const { SELECT, UPDATE } = cds.ql;
+        const project = (await SELECT.one.from('ecf.Projects').where({ ID }).forUpdate()) as
+          | { sapSystem: string | null }
+          | undefined;
+        if (!project) return false;
+        await UPDATE.entity('ecf.Projects')
+          .set({ sapSystem: name === '' ? null : name })
+          .where({ ID });
+        await recordAuditEvent({
+          actor: { kind: 'person', id: req.user.id },
+          action: 'project.sap-system-named',
+          subject: { type: 'project', id: ID },
+          details: { system: name === '' ? null : name, before: project.sapSystem },
+        });
+        return true;
+      });
+      if (!done) return req.reject(404, 'This project is not connected.');
+      return cds.ql.SELECT.one.from('AdminService.Projects').where({ ID });
     });
 
     // Both answer whether the setting changed.

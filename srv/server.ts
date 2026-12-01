@@ -8,14 +8,18 @@ import { RequirementReviewExecutor } from './agents/requirement-review.ts';
 import { configuredConnection, createWorkItemPort } from './cloud-alm/connection.ts';
 import {
   setStepExecutor,
+  setSystemPort,
   setTemplateSource,
   setWorkItemPort,
   stepExecutor,
+  systemNames,
+  systemPort,
   templateSource,
   workItemPort,
 } from './ports.ts';
 import { readinessHandler } from './readiness.ts';
 import { unsafeSignIn } from './start-up-checks.ts';
+import { configuredSystems } from './systems/connection.ts';
 import { FolderTemplates } from './templates/source.ts';
 
 const LOG = cds.log('ecf');
@@ -61,6 +65,13 @@ cds.once('served', async () => {
   if (!workItemPort()) {
     const connection = configuredConnection();
     if (connection) setWorkItemPort(createWorkItemPort(connection));
+  }
+  // The SAP systems agents may read. A system a test put there stays.
+  for (const [name, system] of configuredSystems()) {
+    if (!systemPort(name)) setSystemPort(name, system);
+  }
+  if (systemNames().length > 0) {
+    LOG.info('agents may read SAP systems through ARC-1', { systems: systemNames() });
   }
   // Agent steps in the backend need a key for the model. Without one they cannot run, and a
   // template that has one is refused when it is activated.

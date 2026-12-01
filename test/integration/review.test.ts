@@ -6,11 +6,18 @@ import {
   type AgentTask,
   REQUIREMENT_REVIEW_SCHEMA,
   type RequirementReview,
+  type SystemPort,
+  type SystemSession,
   type WorkItem,
 } from '@ecf/core';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { RequirementReviewExecutor } from '../../srv/agents/requirement-review.ts';
-import { setStepExecutor, setTemplateSource, setWorkItemPort } from '../../srv/ports.ts';
+import {
+  setStepExecutor,
+  setSystemPort,
+  setTemplateSource,
+  setWorkItemPort,
+} from '../../srv/ports.ts';
 import { readAllProjects } from '../../srv/reading/reader.ts';
 import { handleTransitions } from '../../srv/runs/transitions.ts';
 import { FolderTemplates } from '../../srv/templates/source.ts';
@@ -52,6 +59,10 @@ class FakeAgent implements AgentPort {
   answer: unknown = good;
   failure: AgentFailure | undefined;
   unknownPrice = false;
+  /** The lookups the agent makes when it is given tools, before it answers or fails. */
+  lookups: { name: string; input: Record<string, unknown> }[] = [];
+  /** What the lookups returned to the agent. */
+  seen: { text: string; failed: boolean }[] = [];
 
   problems(): string[] {
     return this.unknownPrice ? ['No price is known for the model "claude-opus-5-5".'] : [];
@@ -59,6 +70,13 @@ class FakeAgent implements AgentPort {
 
   async run(task: AgentTask): Promise<AgentAnswer> {
     this.tasks.push(task);
+    let requests = 1;
+    if (task.tools) {
+      for (const lookup of this.lookups) {
+        this.seen.push(await task.tools.call(lookup.name, lookup.input));
+        requests += 1;
+      }
+    }
     if (this.failure) throw this.failure;
     return {
       result: this.answer,
@@ -66,12 +84,51 @@ class FakeAgent implements AgentPort {
       usage: { inputTokens: 5000, outputTokens: 1200 },
       cost: 0.044,
       requestId: 'req_1',
+      requests,
+    };
+  }
+}
+
+/** An SAP system in memory: it offers tools that read and answers what the test tells it to. */
+class FakeSystem implements SystemPort {
+  readonly label = 'A4H';
+  opened = 0;
+  closed = 0;
+  calls: { tool: string; input: Record<string, unknown> }[] = [];
+  unreachable = false;
+  readonly tools = [
+    { name: 'SAPSearch', description: 'Searches objects.', inputSchema: { type: 'object' } },
+    { name: 'SAPRead', description: 'Reads source.', inputSchema: { type: 'object' } },
+  ];
+
+  async open(): Promise<SystemSession> {
+    if (this.unreachable) {
+      throw new Error(
+        'The SAP system A4H could not be reached through ARC-1: connect ECONNREFUSED',
+      );
+    }
+    this.opened += 1;
+    return {
+      tools: this.tools,
+      call: async (tool, input) => {
+        this.calls.push({ tool, input: { ...input } });
+        return tool === 'SAPRead' && input.name === 'ZCL_GONE'
+          ? { text: 'Object not found', failed: true }
+          : {
+              text: `CLASS zcl_promo DEFINITION. "source of ${String(input.name ?? input.query)}`,
+              failed: false,
+            };
+      },
+      close: async () => {
+        this.closed += 1;
+      },
     };
   }
 }
 
 const port = new FakeWorkItems();
 const agent = new FakeAgent();
+const a4h = new FakeSystem();
 // The templates as they are delivered, with the files the agent is really given.
 const delivered = new FolderTemplates(join(ROOT, 'templates'));
 setWorkItemPort(port);
@@ -188,6 +245,13 @@ beforeEach(() => {
   agent.answer = good;
   agent.failure = undefined;
   agent.unknownPrice = false;
+  agent.lookups = [];
+  agent.seen = [];
+  a4h.opened = 0;
+  a4h.closed = 0;
+  a4h.calls = [];
+  a4h.unreachable = false;
+  setSystemPort('A4H', a4h);
   port.written = [];
   port.writeFailure = undefined;
   port.details.clear();
@@ -231,7 +295,9 @@ describe('a requirement review', () => {
     // The role is the instruction; everything else is something to read.
     expect(task.instructions).toContain('You are the requirement reviewer');
     expect(task.schema).toBe(REQUIREMENT_REVIEW_SCHEMA);
-    expect(task.costLimit).toBe(1);
+    expect(task.costLimit).toBe(3);
+    // No system is named for this project, so the agent gets no tools.
+    expect(task.tools).toBeUndefined();
     expect(task.signal.aborted).toBe(false);
     expect(task.sections.map((section) => [section.title, section.untrusted])).toEqual([
       ['Review criteria', false],
@@ -298,7 +364,8 @@ describe('a requirement review', () => {
       requestId: 'req_1',
     });
     // Money is kept as a decimal number, which the service returns as text.
-    expect([Number(call.cost), Number(call.costLimit)]).toEqual([0.044, 1]);
+    expect([Number(call.cost), Number(call.costLimit)]).toEqual([0.044, 3]);
+    expect(call).toMatchObject({ requests: 1, sapSystem: null, lookups: null });
     expect(call.instructionsHash).toMatch(/^[0-9a-f]{64}$/);
     expect(call.inputsHash).toMatch(/^[0-9a-f]{64}$/);
     // The record says what the agent was given, not what it said (AI-08, VIS-17).
@@ -599,6 +666,219 @@ describe('a requirement review that goes wrong', () => {
     const [step] = await rows(`SELECT reason FROM ecf_StepExecutions WHERE run_ID = '${run.ID}'`);
     expect(step.reason).toBe('Cloud ALM no longer has this work item, or does not show it to ECF.');
     expect(agent.tasks).toEqual([]);
+  });
+});
+
+describe('a requirement review that may look into the SAP system (D44)', () => {
+  /** A project whose work items are about the system A4H. */
+  async function projectWithSystem(): Promise<string> {
+    const id = await project();
+    const { data } = await POST(
+      `/odata/v4/admin/Projects('${id}')/nameSapSystem`,
+      { system: 'A4H' },
+      as('administrator'),
+    );
+    expect(data.sapSystem).toBe('A4H');
+    return id;
+  }
+
+  it('gives the agent the tools that read, tells it how to use them, and records each lookup', async () => {
+    const id = await projectWithSystem();
+    agent.lookups = [
+      { name: 'SAPSearch', input: { query: 'ZCL_PROMO*' } },
+      { name: 'SAPRead', input: { type: 'CLAS', name: 'ZCL_GONE' } },
+    ];
+    const item = await ready(id);
+    const run = await runIn(item, 'awaiting-decision');
+
+    const [task] = agent.tasks as [AgentTask];
+    expect(task.tools?.definitions.map((tool) => tool.name)).toEqual(['SAPSearch', 'SAPRead']);
+    expect(task.tools?.maxTurns).toBe(10);
+    const guidance = task.sections.find((section) => section.title === 'The SAP system A4H');
+    expect(guidance?.untrusted).toBe(false);
+    expect(guidance?.text).toContain('They only read');
+    // The guidance comes before the list of what was not given, which stays the last section.
+    expect(task.sections.at(-1)?.title).toBe('What you were not given');
+    expect(task.sections.at(-1)?.text).not.toContain('the SAP system');
+
+    expect(a4h.calls).toEqual([
+      { tool: 'SAPSearch', input: { query: 'ZCL_PROMO*' } },
+      { tool: 'SAPRead', input: { type: 'CLAS', name: 'ZCL_GONE' } },
+    ]);
+    expect(agent.seen.map((outcome) => outcome.failed)).toEqual([false, true]);
+    expect([a4h.opened, a4h.closed]).toEqual([1, 1]);
+
+    const { data } = await GET(
+      `/odata/v4/run/AgentCalls?$filter=run_ID eq ${run.ID}&$expand=toolCalls($orderby=sequence)`,
+      as('viewer'),
+    );
+    const [call] = data.value;
+    expect(call).toMatchObject({ outcome: 'answered', requests: 3, sapSystem: 'A4H', lookups: 2 });
+    expect(call.toolCalls).toMatchObject([
+      { sequence: 1, tool: 'SAPSearch', input: '{"query":"ZCL_PROMO*"}', failed: false },
+      {
+        sequence: 2,
+        tool: 'SAPRead',
+        input: '{"type":"CLAS","name":"ZCL_GONE"}',
+        characters: 16,
+        failed: true,
+      },
+    ]);
+    // What the system returned is not kept: only how much it was.
+    expect(JSON.stringify(call)).not.toContain('zcl_promo DEFINITION');
+
+    const comment = writtenTo(item).find((each) => each.what === 'comment');
+    expect(comment?.value).toContain(
+      '<p><strong>SAP system:</strong> The reviewer made 2 read-only lookups in A4H.</p>',
+    );
+  });
+
+  it('says so when the agent could look and did not', async () => {
+    const id = await projectWithSystem();
+    const item = await ready(id);
+    await runIn(item, 'awaiting-decision');
+    expect(writtenTo(item)[0]?.value).toContain(
+      'The reviewer could look things up in A4H and did not.',
+    );
+  });
+
+  it('makes the review without lookups, and says so, when no system is named for the project', async () => {
+    const id = await project();
+    const item = await ready(id);
+    await runIn(item, 'awaiting-decision');
+    expect(agent.tasks[0]?.tools).toBeUndefined();
+    expect(agent.tasks[0]?.sections.at(-1)?.text).toContain(
+      '- the SAP system: none is named for this project',
+    );
+    expect(writtenTo(item)[0]?.value).toContain(
+      '<li>the SAP system: none is named for this project</li>',
+    );
+    expect(writtenTo(item)[0]?.value).not.toContain('<strong>SAP system:</strong>');
+    expect(a4h.opened).toBe(0);
+  });
+
+  it('says so when the system of the project is not connected to the installation', async () => {
+    const id = await projectWithSystem();
+    setSystemPort('A4H', undefined);
+    const item = await ready(id);
+    await runIn(item, 'awaiting-decision');
+    expect(agent.tasks[0]?.tools).toBeUndefined();
+    expect(writtenTo(item)[0]?.value).toContain(
+      '<li>the SAP system A4H: it is not connected to this installation</li>',
+    );
+  });
+
+  it('never touches the system when the template does not allow it', async () => {
+    const templates = new MemoryTemplates();
+    const loaded = await delivered.load('requirement-review');
+    if (!loaded) throw new Error('the delivered template is missing');
+    const files: Record<string, string> = {};
+    for (const path of [
+      'roles/requirement-reviewer.md',
+      'criteria/requirement.md',
+      'knowledge/system-context.md',
+      'knowledge/guidelines.md',
+    ]) {
+      files[path] = (await loaded.file(path)) as string;
+    }
+    const text = loaded.text
+      .replace(/^\s*sapSystem: read\n/m, '')
+      .replace('limits: { time: 15m, cost: 3.00, turns: 10 }', 'limits: { time: 10m, cost: 1.00 }');
+    expect(text).not.toContain('sapSystem');
+    templates.put('requirement-review', text, files);
+    setTemplateSource(templates);
+    const id = await projectWithSystem();
+    agent.lookups = [{ name: 'SAPSearch', input: { query: 'x' } }];
+    const item = await ready(id);
+    await runIn(item, 'awaiting-decision');
+    expect(agent.tasks[0]?.tools).toBeUndefined();
+    expect(a4h.opened).toBe(0);
+    // Nothing is said about a system the step was never to look at.
+    expect(writtenTo(item)[0]?.value).not.toContain('SAP system');
+  });
+
+  it('fails when the system cannot be reached: the review is not made without it', async () => {
+    const id = await projectWithSystem();
+    a4h.unreachable = true;
+    const item = await ready(id);
+    const failed = await runIn(item, 'failed');
+    const [step] = await rows(
+      `SELECT reason FROM ecf_StepExecutions WHERE run_ID = '${failed.ID}'`,
+    );
+    expect(step.reason).toBe(
+      'The SAP system A4H could not be reached through ARC-1: connect ECONNREFUSED',
+    );
+    expect(agent.tasks).toEqual([]);
+    expect(writtenTo(item)).toEqual([]);
+
+    a4h.unreachable = false;
+    await POST(`/odata/v4/run/Runs(${failed.ID})/retry`, {}, as('contributor'));
+    await runIn(item, 'awaiting-decision');
+    expect(agent.tasks).toHaveLength(1);
+  });
+
+  it('records the lookups of a call that ended without an answer, and closes the connection', async () => {
+    const id = await projectWithSystem();
+    agent.lookups = [{ name: 'SAPSearch', input: { query: 'ZPROMO' } }];
+    agent.failure = new AgentFailure(
+      'over-budget',
+      'The cost limit of 3.00 US dollars is used up after 2 requests.',
+      {
+        usage: { inputTokens: 9000, outputTokens: 500 },
+        cost: 0.05,
+        model: 'claude-opus-5-5',
+      },
+    );
+    const item = await ready(id);
+    const failed = await runIn(item, 'failed');
+    const calls = await rows(
+      `SELECT i.outcome, i.lookups, t.tool FROM ecf_AgentInvocations i
+         JOIN ecf_AgentToolCalls t ON t.invocation_ID = i.ID WHERE i.run_ID = '${failed.ID}'`,
+    );
+    expect(calls).toEqual([{ outcome: 'over-budget', lookups: 1, tool: 'SAPSearch' }]);
+    expect([a4h.opened, a4h.closed]).toEqual([1, 1]);
+  });
+
+  it('keeps the line about the lookups when only the writing is repeated', async () => {
+    const id = await projectWithSystem();
+    agent.lookups = [{ name: 'SAPSearch', input: { query: 'ZPROMO' } }];
+    port.writeFailure = new Error('Cloud ALM answered 503');
+    const item = await ready(id);
+    const failed = await runIn(item, 'failed');
+    await POST(`/odata/v4/run/Runs(${failed.ID})/retry`, {}, as('contributor'));
+    await runIn(item, 'awaiting-decision');
+    expect(agent.tasks).toHaveLength(1);
+    expect(a4h.opened).toBe(1);
+    expect(writtenTo(item).find((each) => each.what === 'comment')?.value).toContain(
+      'The reviewer made 1 read-only lookup in A4H.',
+    );
+  });
+
+  describe('and the system of a project', () => {
+    it('is named by an administrator, from the systems the installation is connected to', async () => {
+      const id = await project();
+      expect((await GET('/odata/v4/admin/sapSystems()', as('administrator'))).data.value).toEqual([
+        'A4H',
+      ]);
+      const path = `/odata/v4/admin/Projects('${id}')/nameSapSystem`;
+      expect(await refused(POST(path, { system: 'S4P' }, as('administrator')))).toMatchObject({
+        status: 400,
+        message: 'This installation is connected to no SAP system called "S4P". Connected: A4H.',
+      });
+      expect((await POST(path, { system: 'A4H' }, as('administrator'))).data.sapSystem).toBe('A4H');
+      expect((await POST(path, { system: '' }, as('administrator'))).data.sapSystem).toBeNull();
+      const audits = await rows(
+        `SELECT details FROM ecf_AuditEvents
+          WHERE action = 'project.sap-system-named' AND subjectId = '${id}' ORDER BY sequence`,
+      );
+      expect(audits.map((audit) => JSON.parse(audit.details))).toEqual([
+        { system: 'A4H', before: null },
+        { system: null, before: 'A4H' },
+      ]);
+      for (const user of ['viewer', 'contributor', 'process-owner']) {
+        expect((await refused(POST(path, { system: 'A4H' }, as(user)))).status, user).toBe(403);
+      }
+    });
   });
 });
 

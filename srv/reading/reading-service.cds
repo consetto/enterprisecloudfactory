@@ -12,11 +12,19 @@ service AdminService {
     actions {
       /** Stops reading the work items of this project. What was read stays. */
       action disconnect() returns Projects;
+      /**
+       * Names the SAP system the work items of this project are about, so that agent steps
+       * whose template allows it can look things up there (D44). Empty: none.
+       */
+      action nameSapSystem(system : String(40)) returns Projects;
     };
 
   /** How far the reading of each kind of work item of each project has come. */
   @readonly
   entity ReadingStatus as projection on ecf.ReadCursors;
+
+  /** The names of the SAP systems this installation is connected to. */
+  function sapSystems() returns many String;
 
   /** Settings an administrator changes while the installation runs. */
   @readonly

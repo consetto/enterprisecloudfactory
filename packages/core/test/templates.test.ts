@@ -132,6 +132,21 @@ describe('validating a template', () => {
     ]);
   });
 
+  it('wants a limit for turns only where an agent may look things up (D44)', () => {
+    const withTurns = changed((t) => {
+      (t.stages[0]?.steps?.[0] as { limits: object }).limits = { time: '10m', cost: 2, turns: 5 };
+    });
+    expect(messages(withTurns)).toEqual([
+      'Step "review" has no tools, so it takes one request and needs no limit for turns.',
+    ]);
+    const allowed = changed((t) => {
+      const step = t.stages[0]?.steps?.[0] as { limits: object; sapSystem?: string };
+      step.limits = { time: '10m', cost: 2, turns: 5 };
+      step.sapSystem = 'read';
+    });
+    expect(messages(allowed)).toEqual([]);
+  });
+
   it('refuses durations it cannot read', () => {
     const template = changed((t) => {
       (t.stages[2]?.steps?.[0] as { limits?: object }).limits = { time: '2 hours' };

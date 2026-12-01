@@ -49,6 +49,8 @@ export interface ReviewEntryContext {
   readonly agent: { readonly product: string; readonly model: string };
   /** What the review did not see, in ECF's own words (NFR-18). */
   readonly notRead: readonly string[];
+  /** The SAP system the agent looked things up in, and how often (D44). */
+  readonly system?: { readonly label: string; readonly lookups: number };
   /** The permanent address of the run, when ECF has one that Cloud ALM users can open. */
   readonly runUrl?: string;
   readonly runId: string;
@@ -111,6 +113,14 @@ export function renderReviewEntry(review: RequirementReview, context: ReviewEntr
   parts.push(
     bullets('Open questions to the owner of the requirement', review.questions),
     bullets('Assumptions of the review', review.assumptions),
+    context.system === undefined
+      ? ''
+      : paragraph(
+          'SAP system:',
+          context.system.lookups === 0
+            ? `The reviewer could look things up in ${context.system.label} and did not.`
+            : `The reviewer made ${context.system.lookups} read-only ${context.system.lookups === 1 ? 'lookup' : 'lookups'} in ${context.system.label}.`,
+        ),
     bullets('Not read by the review', context.notRead),
     paragraph('Next:', 'A person decides on the approval of this requirement in Cloud ALM.'),
   );

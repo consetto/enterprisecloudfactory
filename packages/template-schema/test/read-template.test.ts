@@ -212,6 +212,16 @@ describe('reading a template file', () => {
       ]);
     });
 
+    it('lets a step read the SAP system, and nothing more than read (D44)', () => {
+      const step = (line: string, limits = 'limits: { time: 10m, cost: 1.00, turns: 5 }') =>
+        `${MINIMAL}    steps:\n      - id: review\n        type: agent\n        mode: review\n        runs: backend\n        role: roles/r.md\n        result: requirement-review\n        ${line}\n        ${limits}\n`;
+      expect(problemsOf(step('sapSystem: read'))).toEqual([]);
+      expect(problemsOf(step('sapSystem: write'))).toEqual(['18: Must be "read".']);
+      expect(
+        problemsOf(step('sapSystem: read', 'limits: { time: 10m, cost: 1.00, turns: 0 }')),
+      ).toEqual(['19: must be >= 1.']);
+    });
+
     it('refuses a way out of a rejected stage that is none', () => {
       expect(problemsOf(withLine('    gate:', '    gate:\n      onReject: retry'))).toEqual([
         '10: Must be "stop", or returnTo with the name of a stage.',

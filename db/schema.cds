@@ -62,6 +62,8 @@ entity Projects {
       connectedAt : Timestamp   not null;
       /** The person who connected it. */
       connectedBy : String(255) not null;
+      /** The SAP system the work items of the project are about, by the name the installation gives it (D44). */
+      sapSystem   : String(40);
 }
 
 /**
@@ -371,8 +373,30 @@ entity AgentInvocations {
       costLimit        : Decimal(12, 6) not null;
       /** The provider's identifier of the request. */
       requestId        : String(100);
+      /** How many requests the call took: one without tools, one per turn with them. */
+      requests         : Integer;
+      /** The SAP system the agent could look things up in, and how many lookups it made (D44). */
+      sapSystem        : String(40);
+      lookups          : Integer;
       startedAt        : Timestamp   not null;
       endedAt          : Timestamp   not null;
+      toolCalls        : Composition of many AgentToolCalls on toolCalls.invocation = $self;
+}
+
+/**
+ * One lookup an agent made in an SAP system (AI-08, D44): which tool, what it asked for, and how
+ * much came back. Not what came back: source of the system is not kept here.
+ */
+entity AgentToolCalls {
+  key invocation : Association to AgentInvocations;
+  key sequence   : Integer;
+      tool       : String(60)   not null;
+      /** JSON of what the agent asked for, cut to 2000 characters. */
+      input      : String(2000) not null;
+      /** How many characters the system returned. */
+      characters : Integer      not null;
+      failed     : Boolean      not null;
+      at         : Timestamp    not null;
 }
 
 /**

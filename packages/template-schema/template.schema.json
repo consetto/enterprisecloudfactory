@@ -275,6 +275,12 @@
           "type": "number",
           "exclusiveMinimum": 0,
           "maximum": 10000
+        },
+        "turns": {
+          "description": "For an agent step that may look things up: after this many turns with lookups it is asked to conclude. 10 when not set.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
         }
       }
     },
@@ -351,6 +357,10 @@
                     "linked-work-items"
                   ]
                 }
+              },
+              "sapSystem": {
+                "description": "read allows the agent to look things up in the SAP system of the project, through tools that only read. Without it the agent never touches a system.",
+                "const": "read"
               },
               "result": {
                 "description": "The name of the result definition the agent's answer must match, for example requirement-review.",

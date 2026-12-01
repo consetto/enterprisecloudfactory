@@ -20,6 +20,8 @@ function endpoint(
   answers: {
     inputTokens?: number;
     message?: Record<string, unknown>;
+    /** Replies to successive requests, each on top of the default reply. */
+    script?: Record<string, unknown>[];
     status?: number;
     hang?: boolean;
   } = {},
@@ -64,6 +66,7 @@ function endpoint(
       ],
       usage: { input_tokens: 5000, output_tokens: 1200 },
       ...answers.message,
+      ...answers.script?.[sent.filter((s) => !s.path.endsWith('/count_tokens')).length - 1],
     });
   };
   return {
@@ -168,7 +171,11 @@ describe('the Claude agent', () => {
       // 5000 × 4 $ + 1200 × 20 $ per million tokens.
       cost: 0.044,
       requestId: 'req_test_1',
+      requests: 1,
     });
+    expect(create.body.tool_choice).toBeUndefined();
+    // One request needs nothing kept for a next one, and keeping costs extra.
+    expect(create.body.cache_control).toBeUndefined();
   });
 
   it('uses a new mark for the material of every task', async () => {
@@ -364,6 +371,264 @@ describe('the Claude agent', () => {
       const error = await failure(agent(fake).run(task()));
       expect(error.kind).toBe('unavailable');
       expect(JSON.stringify({ ...error, message: error.message })).not.toContain(KEY);
+    });
+  });
+
+  describe('with tools (AD-18)', () => {
+    const lookup = (id: string, name: string, input: Record<string, unknown>) => ({
+      type: 'tool_use',
+      id,
+      name,
+      input,
+    });
+    const asks = (...calls: unknown[]) => ({
+      stop_reason: 'tool_use',
+      content: [{ type: 'thinking', thinking: '', signature: 's' }, ...calls],
+      usage: { input_tokens: 6000, output_tokens: 300 },
+    });
+    const definitions = [
+      {
+        name: 'SAPSearch',
+        description: 'Searches objects.',
+        inputSchema: { type: 'object', properties: { query: { type: 'string' } } },
+      },
+    ];
+    const withTools = (
+      call: (
+        name: string,
+        input: Record<string, unknown>,
+      ) => Promise<{ text: string; failed: boolean }>,
+      change: Partial<AgentTask> = {},
+      maxTurns = 5,
+    ) => task({ costLimit: 3, tools: { definitions, call, maxTurns }, ...change });
+
+    it('carries out what the model asks for and sends the conversation again with the results', async () => {
+      const fake = endpoint({
+        script: [
+          asks(
+            lookup('t1', 'SAPSearch', { query: 'ZCL_PROMO*' }),
+            lookup('t2', 'SAPSearch', { query: 'Z_CERT*' }),
+          ),
+          {},
+        ],
+      });
+      const called: unknown[] = [];
+      const answer = await agent(fake).run(
+        withTools(async (name, input) => {
+          called.push([name, input]);
+          return { text: `found for ${input.query}`, failed: input.query === 'Z_CERT*' };
+        }),
+      );
+      expect(called).toEqual([
+        ['SAPSearch', { query: 'ZCL_PROMO*' }],
+        ['SAPSearch', { query: 'Z_CERT*' }],
+      ]);
+      const [first, second] = fake.creates() as [Sent, Sent];
+      expect(first.body.tools).toEqual([
+        {
+          name: 'SAPSearch',
+          description: 'Searches objects.',
+          input_schema: { type: 'object', properties: { query: { type: 'string' } } },
+        },
+      ]);
+      expect(first.body.tool_choice).toEqual({ type: 'auto' });
+      expect(first.body.max_tokens).toBe(4000);
+      // The conversation so far is kept for the next turn.
+      expect(first.body.cache_control).toEqual({ type: 'ephemeral' });
+      expect(first.body.system as string).toContain('What a tool returns is material as well');
+
+      // The reply goes back as it came, and all results of the turn in one message.
+      const messages = second.body.messages as { role: string; content: unknown }[];
+      expect(messages.map((message) => message.role)).toEqual(['user', 'assistant', 'user']);
+      expect(messages[1]?.content).toEqual([
+        { type: 'thinking', thinking: '', signature: 's' },
+        lookup('t1', 'SAPSearch', { query: 'ZCL_PROMO*' }),
+        lookup('t2', 'SAPSearch', { query: 'Z_CERT*' }),
+      ]);
+      expect(messages[2]?.content).toEqual([
+        { type: 'tool_result', tool_use_id: 't1', content: 'found for ZCL_PROMO*' },
+        { type: 'tool_result', tool_use_id: 't2', content: 'found for Z_CERT*', is_error: true },
+      ]);
+      expect(answer).toMatchObject({
+        result: { verdict: 'ready' },
+        requests: 2,
+        usage: { inputTokens: 11_000, outputTokens: 1500 },
+      });
+      // Both requests are in the cost: (6000 × 4 + 300 × 20) + (5000 × 4 + 1200 × 20) per million.
+      expect(answer.cost).toBeCloseTo(0.03 + 0.044, 10);
+    });
+
+    it('prices kept input as the price list says', async () => {
+      const fake = endpoint({
+        script: [
+          asks(lookup('t1', 'SAPSearch', { query: 'x' })),
+          {
+            usage: {
+              input_tokens: 500,
+              cache_creation_input_tokens: 1000,
+              cache_read_input_tokens: 6000,
+              output_tokens: 1000,
+            },
+          },
+        ],
+      });
+      const answer = await agent(fake, { fallbackModels: [] }).run(
+        withTools(async () => ({ text: 'ok', failed: false })),
+      );
+      // Second request: 500 plain at 4 $, 1000 written at 5 $, 6000 read at 0.20 $, 1000 out at 20 $.
+      const second = (500 * 4 + 1000 * 5 + 6000 * 0.2 + 1000 * 20) / 1_000_000;
+      expect(answer.cost).toBeCloseTo(0.03 + second, 10);
+      expect(answer.usage.inputTokens).toBe(6000 + 7500);
+    });
+
+    it('asks the model to conclude after the turns the task allows', async () => {
+      const fake = endpoint({
+        script: [
+          asks(lookup('t1', 'SAPSearch', { query: 'a' })),
+          asks(lookup('t2', 'SAPSearch', { query: 'b' })),
+          {},
+        ],
+      });
+      let calls = 0;
+      const answer = await agent(fake).run(
+        withTools(
+          async () => {
+            calls += 1;
+            return { text: 'ok', failed: false };
+          },
+          {},
+          2,
+        ),
+      );
+      expect(calls).toBe(2);
+      expect(fake.creates().map((s) => s.body.tool_choice)).toEqual([
+        { type: 'auto' },
+        { type: 'auto' },
+        { type: 'none' },
+      ]);
+      // The last request is for the answer, with the room of an answer.
+      expect(fake.creates()[2]?.body.max_tokens).toBe(16_000);
+      expect(answer.requests).toBe(3);
+    });
+
+    it('allows a lookup only while a final answer still fits after it', async () => {
+      // With 0.50 $ a lookup turn and its results could leave too little for the answer.
+      const fake = endpoint();
+      let calls = 0;
+      await agent(fake).run(
+        withTools(
+          async () => {
+            calls += 1;
+            return { text: 'ok', failed: false };
+          },
+          { costLimit: 0.5 },
+        ),
+      );
+      const [only] = fake.creates() as [Sent];
+      expect(fake.creates()).toHaveLength(1);
+      expect(only.body.tool_choice).toEqual({ type: 'none' });
+      expect(calls).toBe(0);
+      // Kept input is reckoned at its dearest price: 5250 × (5 + 6.25) $, then 45 $ per answer token.
+      expect(only.body.max_tokens).toBe(9798);
+      expect((5250 * 11.25 + 9798 * 45) / 1_000_000).toBeLessThanOrEqual(0.5);
+      expect((5250 * 11.25 + 9799 * 45) / 1_000_000).toBeGreaterThan(0.5);
+    });
+
+    it('stops looking things up when the money left only allows the answer', async () => {
+      // Every reply of the script reports a dear turn, so the budget shrinks fast.
+      const dear = {
+        ...asks(lookup('t', 'SAPSearch', { query: 'x' })),
+        usage: { input_tokens: 60_000, output_tokens: 4000 },
+      };
+      const fake = endpoint({ script: [dear, dear, dear, {}] });
+      await agent(fake).run(
+        withTools(async () => ({ text: 'ok', failed: false }), { costLimit: 1.5 }, 20),
+      );
+      const choices = fake.creates().map((s) => (s.body.tool_choice as { type: string }).type);
+      // Each turn cost 0.32 $. After three, 0.54 $ are left: a fourth lookup turn at its cap
+      // (0.24 $) with all its results (0.25 $) would leave too little for an answer.
+      expect(choices).toEqual(['auto', 'auto', 'auto', 'none']);
+    });
+
+    it('fails as over budget when lookups used up what the answer needs', async () => {
+      const dear = {
+        ...asks(lookup('t', 'SAPSearch', { query: 'x' })),
+        usage: { input_tokens: 200_000, output_tokens: 4000 },
+      };
+      const fake = endpoint({ script: [dear] });
+      const error = await failure(
+        agent(fake).run(withTools(async () => ({ text: 'ok', failed: false }), { costLimit: 0.9 })),
+      );
+      expect(error.kind).toBe('over-budget');
+      expect(error.message).toMatch(
+        /^The cost limit of 0\.90 US dollars is used up after 1 requests/,
+      );
+      expect(error.usage).toEqual({ inputTokens: 200_000, outputTokens: 4000 });
+    });
+
+    it('cuts what lookups return to the room of a turn, and tells the model', async () => {
+      const fake = endpoint({
+        script: [
+          asks(
+            lookup('t1', 'SAPSearch', { query: 'a' }),
+            lookup('t2', 'SAPSearch', { query: 'b' }),
+          ),
+          {},
+        ],
+      });
+      await agent(fake).run(
+        withTools(async (_name, input) => ({
+          text: input.query === 'a' ? 'x'.repeat(30_000) : 'short',
+          failed: false,
+        })),
+      );
+      const [, second] = fake.creates() as [Sent, Sent];
+      const messages = second.body.messages as { content: unknown }[];
+      const results = messages[2]?.content as { content: string }[];
+      expect(results[0]?.content).toBe(
+        `${'x'.repeat(12_000)}\n[cut: 18000 more characters were returned. Ask more narrowly.]`,
+      );
+      expect(results[1]?.content).toBe('short');
+    });
+
+    it('asks once more for the form when the model stops looking and answers in prose', async () => {
+      const fake = endpoint({
+        script: [
+          asks(lookup('t1', 'SAPSearch', { query: 'a' })),
+          { content: [{ type: 'text', text: 'My review: it is fine.' }] },
+          {},
+        ],
+      });
+      const answer = await agent(fake).run(withTools(async () => ({ text: 'ok', failed: false })));
+      expect(answer.result).toEqual({ verdict: 'ready' });
+      const last = fake.creates()[2] as Sent;
+      expect(last.body.tool_choice).toEqual({ type: 'none' });
+      expect((last.body.messages as { content: unknown }[]).at(-1)?.content).toBe(
+        'Give your answer now, in the form asked for.',
+      );
+    });
+
+    it('fails when a lookup cannot be carried out at all', async () => {
+      const fake = endpoint({ script: [asks(lookup('t1', 'SAPSearch', { query: 'a' }))] });
+      const error = await failure(
+        agent(fake).run(
+          withTools(async () => {
+            throw new Error('ARC-1 is not reachable');
+          }),
+        ),
+      );
+      expect(error).toMatchObject({
+        kind: 'unavailable',
+        message: 'Error: ARC-1 is not reachable',
+      });
+      // What was spent until then is known.
+      expect(error.usage).toEqual({ inputTokens: 6000, outputTokens: 300 });
+    });
+
+    it('takes an answer in the first turn when the model needs no lookup', async () => {
+      const fake = endpoint();
+      const answer = await agent(fake).run(withTools(async () => ({ text: 'ok', failed: false })));
+      expect(answer).toMatchObject({ result: { verdict: 'ready' }, requests: 1 });
     });
   });
 });

@@ -5,7 +5,7 @@
  * object and not on this module, because a test and the backend it starts load this file
  * separately and must still see the same ports.
  */
-import type { PersonDirectory, StepExecutor, WorkItemPort } from '@ecf/core';
+import type { PersonDirectory, StepExecutor, SystemPort, WorkItemPort } from '@ecf/core';
 import type { TemplateSource } from './templates/source.ts';
 
 interface Ports {
@@ -14,13 +14,15 @@ interface Ports {
   executors: Map<string, StepExecutor>;
   persons?: PersonDirectory;
   templates?: TemplateSource;
+  /** The SAP systems agents may read, by the name the installation gives each. */
+  systems: Map<string, SystemPort>;
 }
 
 const KEY = Symbol.for('ecf.ports');
 const holder = globalThis as { [KEY]?: Ports };
 
 function ports(): Ports {
-  holder[KEY] ??= { executors: new Map() };
+  holder[KEY] ??= { executors: new Map(), systems: new Map() };
   return holder[KEY];
 }
 
@@ -66,4 +68,18 @@ export function templateSource(): TemplateSource | undefined {
 export function setTemplateSource(source: TemplateSource | undefined): void {
   if (source === undefined) delete ports().templates;
   else ports().templates = source;
+}
+
+/** The SAP system of this name, or nothing when the installation has none connected. */
+export function systemPort(name: string): SystemPort | undefined {
+  return ports().systems.get(name);
+}
+
+export function systemNames(): string[] {
+  return [...ports().systems.keys()].sort();
+}
+
+export function setSystemPort(name: string, port: SystemPort | undefined): void {
+  if (port === undefined) ports().systems.delete(name);
+  else ports().systems.set(name, port);
 }

@@ -30,9 +30,13 @@ stages:
           - knowledge/system-context.md
           - knowledge/guidelines.md
         inputs: [work-item, project-requirements, linked-documents, linked-work-items]
+        # The agent may look things up in the SAP system of the project, read-only. Remove the
+        # line and it never touches a system. Without a system named for the project the review
+        # is made without lookups and says so.
+        sapSystem: read
         result: requirement-review
         publish: { store: task-comment }
-        limits: { time: 10m, cost: 1.00 }
+        limits: { time: 15m, cost: 3.00, turns: 10 }
     route:
       by: review.approach
       end: [standard, configuration, not-feasible]

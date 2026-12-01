@@ -1,0 +1,156 @@
+/**
+ * An SAP ABAP system as agents of ECF may read it, through ARC-1 (requirements D44; architecture
+ * AD-18). This is the only package of ECF that speaks to ARC-1.
+ *
+ * ARC-1 is a server of its own that holds the connection to the SAP system and its credentials;
+ * ECF holds a key for ARC-1 and nothing of the SAP system. Reading only is kept in three places
+ * that do not depend on what an agent asks for:
+ *
+ *   1. here: of the tools ARC-1 offers, agents get the four that read, and a request for the
+ *      content of a table is refused before it is sent;
+ *   2. in ARC-1: the key of ECF has a profile that reads only, without table contents and SQL;
+ *   3. in the SAP system: the user behind ARC-1 has display rights.
+ *
+ * ARC-1 is used unchanged (D17).
+ */
+import type { SystemPort, SystemSession, SystemTool, ToolOutcome } from '@ecf/core';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+
+/**
+ * The tools of ARC-1 that agents of ECF get: search, read source and definitions, navigate to
+ * definitions and references, and dependencies with where-used. Everything else ARC-1 can do,
+ * such as writing, activating, transports, SQL, running tests, stays out.
+ */
+export const READ_TOOLS: readonly string[] = ['SAPSearch', 'SAPRead', 'SAPNavigate', 'SAPContext'];
+
+/** What one lookup may return, in characters. More is cut, and the agent is told. */
+export const MAX_RESULT_CHARACTERS = 20_000;
+
+/** How long one lookup may take, in milliseconds. */
+const CALL_TIMEOUT_MS = 60_000;
+
+/** Kinds of read that return the content of tables. ECF asks for none of them. */
+const TABLE_CONTENT = /^TABLE_(CONTENTS|QUERY)$/i;
+
+export interface Arc1Connection {
+  /** The address of ARC-1's MCP endpoint, for example `https://arc1.example.com/mcp`. */
+  url: string;
+  /** The key of ECF at ARC-1. Its profile there must be one that reads only. */
+  apiKey: string;
+  /** The name of the SAP system for people, for example its system id. */
+  label: string;
+  /** For tests: the transport to use instead of HTTP. */
+  transport?: () => Transport;
+}
+
+const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/** A reason for a record: one line, and never what a key or a header said. */
+function reasonOf(error: unknown): string {
+  const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+  return message.replace(/\s+/g, ' ').slice(0, 300);
+}
+
+export class Arc1System implements SystemPort {
+  readonly label: string;
+  private readonly connection: Arc1Connection;
+
+  constructor(connection: Arc1Connection) {
+    if (!/^[\w .-]{1,40}$/.test(connection.label)) {
+      throw new Error('The name of the SAP system has a form that no name has.');
+    }
+    if (connection.apiKey.trim() === '') throw new Error('The key for ARC-1 is empty.');
+    let url: URL;
+    try {
+      url = new URL(connection.url);
+    } catch {
+      throw new Error('The address of ARC-1 is no address.');
+    }
+    // The key travels with every request. Unprotected it may only travel on this machine.
+    if (url.protocol !== 'https:' && !(url.protocol === 'http:' && LOOPBACK.has(url.hostname))) {
+      throw new Error('ARC-1 is reached over https, or over http on this machine only.');
+    }
+    this.label = connection.label;
+    this.connection = connection;
+  }
+
+  async open(signal?: AbortSignal): Promise<SystemSession> {
+    const { label } = this;
+    const client = new Client({ name: 'ECF', version: '0.0.0' });
+    let tools: SystemTool[];
+    try {
+      const transport =
+        this.connection.transport?.() ??
+        new StreamableHTTPClientTransport(new URL(this.connection.url), {
+          requestInit: { headers: { Authorization: `Bearer ${this.connection.apiKey.trim()}` } },
+        });
+      await client.connect(transport, signal ? { signal } : {});
+      const listed = await client.listTools(undefined, signal ? { signal } : {});
+      tools = listed.tools
+        .filter((tool) => READ_TOOLS.includes(tool.name))
+        .map((tool) => ({
+          name: tool.name,
+          description: tool.description ?? '',
+          inputSchema: tool.inputSchema as Record<string, unknown>,
+        }));
+    } catch (error) {
+      await client.close().catch(() => {});
+      throw new Error(
+        `The SAP system ${label} could not be reached through ARC-1: ${reasonOf(error)}`,
+      );
+    }
+    if (tools.length === 0) {
+      await client.close().catch(() => {});
+      throw new Error(
+        `ARC-1 offers ECF none of its tools that read the SAP system ${label}. Check the profile of ECF's key at ARC-1.`,
+      );
+    }
+    const offered = new Set(tools.map((tool) => tool.name));
+
+    const call = async (
+      tool: string,
+      input: Readonly<Record<string, unknown>>,
+    ): Promise<ToolOutcome> => {
+      // What an agent asks for is checked here, whatever ARC-1 would do with it.
+      if (!offered.has(tool)) {
+        return {
+          text: `There is no tool "${tool}". Use one of the tools you were given.`,
+          failed: true,
+        };
+      }
+      if (
+        Object.values(input).some((value) => typeof value === 'string' && TABLE_CONTENT.test(value))
+      ) {
+        return {
+          text: 'The content of tables is not read. Ask for definitions and source.',
+          failed: true,
+        };
+      }
+      let result: Awaited<ReturnType<Client['callTool']>>;
+      try {
+        result = await client.callTool({ name: tool, arguments: { ...input } }, undefined, {
+          timeout: CALL_TIMEOUT_MS,
+          ...(signal ? { signal } : {}),
+        });
+      } catch (error) {
+        // The lookup could not be made. The agent hears it and can go on without it.
+        return { text: `The lookup failed: ${reasonOf(error)}`, failed: true };
+      }
+      const parts = Array.isArray(result.content) ? result.content : [];
+      const texts = parts
+        .filter((part): part is { type: 'text'; text: string } => part.type === 'text')
+        .map((part) => part.text);
+      const other = parts.length - texts.length;
+      let text = texts.join('\n');
+      if (other > 0) text += `\n[${other} parts that are no text were left out.]`;
+      if (text.length > MAX_RESULT_CHARACTERS) {
+        text = `${text.slice(0, MAX_RESULT_CHARACTERS)}\n[cut: ${text.length - MAX_RESULT_CHARACTERS} more characters were returned. Ask more narrowly.]`;
+      }
+      return { text, failed: result.isError === true };
+    };
+
+    return { tools, call, close: () => client.close() };
+  }
+}

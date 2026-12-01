@@ -15,7 +15,9 @@ import {
   AGENT_INPUTS,
   AgentFailure,
   type AgentPort,
+  type AgentTools,
   canonicalJson,
+  DEFAULT_LOOKUP_TURNS,
   entryMark,
   type JsonValue,
   REQUIREMENT_REVIEW_SCHEMA,
@@ -27,19 +29,22 @@ import {
   type StepExecutor,
   type StepRequest,
   type StepResult,
+  type SystemPort,
+  type SystemSession,
   type TaskSection,
   type WorkItemDetail,
   type WorkItemPort,
   type WorkItemRef,
 } from '@ecf/core';
 import cds from '@sap/cds';
-import { workItemPort } from '../ports.ts';
+import { systemPort, workItemPort } from '../ports.ts';
 import { expectWrite } from '../reading/expected-writes.ts';
 
 const STATES = 'ecf.WorkItemStates';
 const INVOCATIONS = 'ecf.AgentInvocations';
 const ARTIFACTS = 'ecf.Artifacts';
 const PUBLICATIONS = 'ecf.Publications';
+const PROJECTS = 'ecf.Projects';
 
 const RESULT = 'requirement-review';
 /** The tag on every work item a run of ECF works on. */
@@ -74,6 +79,24 @@ interface Gathered {
   notRead: string[];
   detail: WorkItemDetail;
 }
+
+/** One lookup an agent made, for the record (AI-08). */
+interface Lookup {
+  tool: string;
+  input: string;
+  characters: number;
+  failed: boolean;
+  at: string;
+}
+
+/** What an agent that may look things up is told about it. Written by ECF, so it is trusted. */
+const systemGuidance = (label: string) =>
+  [
+    `You can look things up in the SAP system ${label} with the tools you were given. They only read: search for objects, source and definitions, references, dependencies. You cannot change anything, and you see no business data.`,
+    'Use them for what your assessment depends on: whether objects the requirement names exist, which custom objects are already there for the topic, whether an object or interface the solution would build on exists and is released.',
+    'Each lookup takes time and money. Look up what would change your assessment, not everything that could be looked up, and stop when you know enough.',
+    'Say in your findings, assumptions or points to confirm what you found, and what you looked for without finding it. One search that finds nothing does not prove that something is absent.',
+  ].join('\n\n');
 
 /** The permanent address of a run (VIS-18). */
 export function runUrl(publicUrl: string, runId: string): string {
@@ -232,6 +255,7 @@ export class RequirementReviewExecutor implements StepExecutor {
     model: string,
     notRead: readonly string[],
     tags: readonly string[],
+    system: { label: string; lookups: number } | undefined,
   ): Promise<void> {
     const writer = port.writer;
     if (!writer) throw new Error('Writing to Cloud ALM is switched off for this installation.');
@@ -273,6 +297,7 @@ export class RequirementReviewExecutor implements StepExecutor {
       runId: request.run.id,
       stage: request.stage,
       ...(url === undefined ? {} : { runUrl: url }),
+      ...(system === undefined ? {} : { system }),
     });
     // The entry of this run and stage, wherever it is known from: ECF's own note of it, or, when
     // an earlier attempt wrote it and could not note it, the entry itself in Cloud ALM.
@@ -320,6 +345,23 @@ export class RequirementReviewExecutor implements StepExecutor {
       ? gathered.detail.item.fields.tags
       : [];
 
+    // The SAP system, where the template allows the step to look things up (D44). A step that
+    // may look and has no system to look at says so.
+    let systemToRead: SystemPort | undefined;
+    if (step.sapSystem === 'read') {
+      const project = (await cds.tx(() =>
+        SELECT.one.from(PROJECTS).columns('sapSystem').where({ ID: request.run.project }),
+      )) as { sapSystem: string | null } | undefined;
+      systemToRead = project?.sapSystem ? systemPort(project.sapSystem) : undefined;
+      if (!systemToRead) {
+        gathered.notRead.push(
+          project?.sapSystem
+            ? `the SAP system ${project.sapSystem}: it is not connected to this installation`
+            : 'the SAP system: none is named for this project',
+        );
+      }
+    }
+
     // A review that was made for this round of this stage is not paid for twice.
     const kept = (await cds.tx(() =>
       SELECT.one
@@ -330,12 +372,21 @@ export class RequirementReviewExecutor implements StepExecutor {
     )) as { content: string; invocation_ID: string | null } | undefined;
     let review: RequirementReview;
     let model: string;
+    let system: { label: string; lookups: number } | undefined;
     if (kept) {
       review = JSON.parse(kept.content) as RequirementReview;
       const invocation = (await cds.tx(() =>
-        SELECT.one.from(INVOCATIONS).columns('answeredBy').where({ ID: kept.invocation_ID }),
-      )) as { answeredBy: string | null } | undefined;
+        SELECT.one
+          .from(INVOCATIONS)
+          .columns('answeredBy', 'sapSystem', 'lookups')
+          .where({ ID: kept.invocation_ID }),
+      )) as
+        | { answeredBy: string | null; sapSystem: string | null; lookups: number | null }
+        | undefined;
       model = invocation?.answeredBy ?? this.agent.model;
+      if (invocation?.sapSystem) {
+        system = { label: invocation.sapSystem, lookups: invocation.lookups ?? 0 };
+      }
     } else {
       const costLimit = step.limits?.cost;
       if (costLimit === undefined) {
@@ -369,6 +420,58 @@ export class RequirementReviewExecutor implements StepExecutor {
       const record = (outcome: string, more: Record<string, unknown>) =>
         cds.tx(() => INSERT.into(INVOCATIONS).entries(invocation(outcome, more)));
 
+      const lookups: Lookup[] = [];
+      let session: SystemSession | undefined;
+      let tools: AgentTools | undefined;
+      if (systemToRead) {
+        try {
+          session = await systemToRead.open(request.signal);
+        } catch (error) {
+          // A review that was to look at the system is not made without it.
+          return {
+            outcome: 'failed',
+            reason: error instanceof Error ? error.message : String(error),
+          };
+        }
+        const open = session;
+        system = { label: systemToRead.label, lookups: 0 };
+        tools = {
+          definitions: open.tools,
+          maxTurns: step.limits?.turns ?? DEFAULT_LOOKUP_TURNS,
+          call: async (name, input) => {
+            const outcome = await open.call(name, input);
+            lookups.push({
+              tool: name.slice(0, 60),
+              input: JSON.stringify(input).slice(0, 2000),
+              characters: outcome.text.length,
+              failed: outcome.failed,
+              at: new Date().toISOString(),
+            });
+            return outcome;
+          },
+        };
+      }
+      // What the agent is told depends on what it can do, so it is settled only now.
+      const last = gathered.sections.pop() as TaskSection;
+      if (system) {
+        gathered.sections.push({
+          title: `The SAP system ${system.label}`,
+          text: systemGuidance(system.label),
+          untrusted: false,
+        });
+      }
+      gathered.sections.push({
+        ...last,
+        text: `${gathered.notRead.map((note) => `- ${note}`).join('\n')}\n\nDo not guess what these contain. Where your assessment depends on them, say so in an assumption or in what is to be confirmed.`,
+      });
+      /** The lookups of this call, kept with it. */
+      const lookedUp = () => ({
+        requests: null as number | null,
+        sapSystem: system?.label ?? null,
+        lookups: system ? lookups.length : null,
+        toolCalls: lookups.map((lookup, index) => ({ sequence: index + 1, ...lookup })),
+      });
+
       let answer: Awaited<ReturnType<AgentPort['run']>>;
       try {
         answer = await this.agent.run({
@@ -377,10 +480,12 @@ export class RequirementReviewExecutor implements StepExecutor {
           schema: REQUIREMENT_REVIEW_SCHEMA,
           costLimit,
           signal: request.signal,
+          ...(tools ? { tools } : {}),
         });
       } catch (error) {
         if (!(error instanceof AgentFailure)) throw error;
         await record(error.kind, {
+          ...lookedUp(),
           reason: error.message.slice(0, 1000),
           answeredBy: error.model ?? null,
           inputTokens: error.usage?.inputTokens ?? null,
@@ -388,8 +493,13 @@ export class RequirementReviewExecutor implements StepExecutor {
           cost: error.cost ?? null,
         });
         return { outcome: 'failed', reason: error.message };
+      } finally {
+        await session?.close().catch(() => {});
       }
+      if (system) system = { ...system, lookups: lookups.length };
       const spent = {
+        ...lookedUp(),
+        requests: answer.requests,
         answeredBy: answer.model,
         inputTokens: answer.usage.inputTokens,
         outputTokens: answer.usage.outputTokens,
@@ -422,7 +532,7 @@ export class RequirementReviewExecutor implements StepExecutor {
     }
 
     if (step.publish) {
-      await this.publish(request, port, review, model, gathered.notRead, tags);
+      await this.publish(request, port, review, model, gathered.notRead, tags, system);
     }
     const high = review.findings.filter((finding) => finding.severity === 'high').length;
     return {

@@ -208,7 +208,7 @@ Biome, Vitest, npm lock file):
 | `db/` | Domain model in CDS |
 | `app/` | Fiori UI |
 | `packages/core/` | Core domain as plain TypeScript, no CAP imports |
-| `packages/adapter-*/` | One package per outbound adapter: `adapter-cloud-alm`, `adapter-claude` |
+| `packages/adapter-*/` | One package per outbound adapter: `adapter-cloud-alm`, `adapter-claude`, `adapter-arc1` |
 | `packages/template-schema/` | JSON Schema of templates and step definitions, published for customers, and the reader that checks a template file against it |
 | `packages/step-runner/` | Step CLI and container image |
 | `workflows/` | Reusable workflow definitions for the central repository |
@@ -266,6 +266,7 @@ erDiagram
 | RunEvent | The history of a run: every line the engine noted, in order, with who caused it | RUN-03 |
 | AgentInvocation | Agent product and version, model, endpoint, hash of instructions and inputs, usage, cost, transcript pointer | AI-08 |
 | Artifact | Kind, store, pointer (commit and path, document id, or row), hash, revision | Content of large artifacts stays in git or Cloud ALM |
+| AgentToolCall | One lookup of an agent in an SAP system: tool, what was asked, size of the answer, failure | The answer itself is not kept |
 | Publication | What ECF wrote to a work item for a run and stage: comment, link or tag, with the id Cloud ALM gave it | Lets a comment be changed in place and nothing be written twice |
 | Setting | What an administrator changes at run time: the kill switch | Each change is in the audit record |
 | Finding | Origin, severity, file, line, text, suggested fix, resolution state, locator record | COD-04, COD-13 |
@@ -409,6 +410,20 @@ characters of rich text, arrived complete in Cloud ALM with link and tag, and EC
 back as its own change. The first requirement waited for its approval and ended with it; the other
 two ended with a hand-over. A key that is not tied to one workspace is refused by the interface
 unless the request names the workspace, which is a setting.
+
+**Looking into the SAP system (D44, AD-18).** Built on 2026-12-01; not yet run against a real
+system. Where the template allows it for the step (`sapSystem: read`) and the project names a
+system the installation is connected to, the agent gets tools and the task takes several
+requests:
+
+| Part | Design |
+| --- | --- |
+| Configuration | Three levels. The installation connects a system: the address of its ARC-1 and a key, by name. An administrator names the system of a project. The template allows the lookups per step. Where the template allows them and the project has no system, the review is made without and says so. Where the system cannot be reached, the step fails: a review that was to look at the system is not made without it. |
+| Connection | ARC-1 is a server of its own; ECF speaks MCP to it, and only `packages/adapter-arc1` does. ECF holds the key for ARC-1, never a credential of the SAP system (NFR-03). The key travels over https, or over http on the same machine only. |
+| Reading only | Kept in three places that do not depend on the agent: ECF passes on four tools of ARC-1 (search, read, navigate, context) and refuses a request for the content of a table before it is sent; ECF's key at ARC-1 has a profile that only reads; the SAP user behind ARC-1 has display rights. |
+| The loop | ECF runs it. The model asks for lookups, ECF carries them out and sends the conversation again with the results, as one message per turn. What a lookup returns is cut to a size per call and per turn, and the model is told. Results are material, never instruction. |
+| Cost | The limit of the step holds for all requests together. Before each request the money left is known. A turn that looks something up is allowed only while a final answer still fits after it, with that turn at its cap and its lookups returning all they may; otherwise, and after the turns the template allows (ten by default), the model is asked to conclude. Input that is kept between turns is reckoned at its dearest price before a request and at the price list's price afterwards. |
+| Record | Every lookup is stored with its call: the tool, what was asked, how much came back, whether it failed. Not what came back: source of the system is not kept in ECF. The entry in Cloud ALM says how many lookups were made in which system. |
 
 The kill switch (AI-11) is a setting an administrator changes at run time. Every agent step asks
 it before it starts; a refused step fails and a contributor retries it when agents are allowed

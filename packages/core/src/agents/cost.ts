@@ -11,18 +11,50 @@
 export interface Price {
   readonly input: number;
   readonly output: number;
+  /**
+   * Input that is kept for the next request of the same task, and input that was kept. An agent
+   * that works in turns sends its whole conversation again every turn; kept input makes that
+   * cheap. Where a model's price list does not say, writing costs a quarter more than plain
+   * input and reading a tenth of it.
+   */
+  readonly cacheWrite?: number;
+  readonly cacheRead?: number;
 }
 
 export interface TokenUsage {
+  /** All input: plain, written to the cache, and read from it. */
   readonly inputTokens: number;
   readonly outputTokens: number;
+  /** The part of the input that was written to the cache, and the part read from it. */
+  readonly cacheWriteTokens?: number;
+  readonly cacheReadTokens?: number;
 }
 
 const MILLION = 1_000_000;
 
+const cacheWritePrice = (price: Price) => price.cacheWrite ?? price.input * 1.25;
+const cacheReadPrice = (price: Price) => price.cacheRead ?? price.input * 0.1;
+
 /** What a request cost, from the tokens the interface reported. ECF's estimate, not an invoice. */
 export function costOf(usage: TokenUsage, price: Price): number {
-  return (usage.inputTokens * price.input + usage.outputTokens * price.output) / MILLION;
+  const written = usage.cacheWriteTokens ?? 0;
+  const read = usage.cacheReadTokens ?? 0;
+  const plain = usage.inputTokens - written - read;
+  return (
+    (plain * price.input +
+      written * cacheWritePrice(price) +
+      read * cacheReadPrice(price) +
+      usage.outputTokens * price.output) /
+    MILLION
+  );
+}
+
+/**
+ * The price to reckon with before a request is sent, when its input may be written to the cache:
+ * the dearest way input can be billed.
+ */
+export function dearestInput(price: Price): Price {
+  return { ...price, input: Math.max(price.input, cacheWritePrice(price)) };
 }
 
 /**
