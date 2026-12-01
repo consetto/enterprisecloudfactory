@@ -411,8 +411,7 @@ back as its own change. The first requirement waited for its approval and ended 
 two ended with a hand-over. A key that is not tied to one workspace is refused by the interface
 unless the request names the workspace, which is a setting.
 
-**Looking into the SAP system (D44, AD-18).** Built on 2026-12-01; not yet run against a real
-system. Where the template allows it for the step (`sapSystem: read`) and the project names a
+**Looking into the SAP system (D44, AD-18).** Built on 2026-12-01. Where the template allows it for the step (`sapSystem: read`) and the project names a
 system the installation is connected to, the agent gets tools and the task takes several
 requests:
 
@@ -424,6 +423,21 @@ requests:
 | The loop | ECF runs it. The model asks for lookups, ECF carries them out and sends the conversation again with the results, as one message per turn. What a lookup returns is cut to a size per call and per turn, and the model is told. Results are material, never instruction. |
 | Cost | The limit of the step holds for all requests together. Before each request the money left is known. A turn that looks something up is allowed only while a final answer still fits after it, with that turn at its cap and its lookups returning all they may; otherwise, and after the turns the template allows (ten by default), the model is asked to conclude. Input that is kept between turns is reckoned at its dearest price before a request and at the price list's price afterwards. |
 | Record | Every lookup is stored with its call: the tool, what was asked, how much came back, whether it failed. Not what came back: source of the system is not kept in ECF. The entry in Cloud ALM says how many lookups were made in which system. |
+
+Checked live (2026-12-01) against A4H through ARC-1 1.10.1, run as a local server with writes,
+table contents and SQL switched off and a key of the profile that only reads. ARC-1 offered that
+key twelve tools; ECF passed on its four, whose descriptions are about 18,500 characters. A
+request for table contents and a call of the writing tool were refused by ECF before they were
+sent. A test requirement asked to extend the custom promotions app in package ZPROMO and made two
+false statements about the system on purpose: that the promotion table has a field for the sales
+organisation, and that an overlap check exists in a class ZCL_PROMO_VALIDATOR. The reviewer made
+eight lookups in four requests: it searched for the named objects, listed the package, and read
+the table, the view, the behaviour definition and two classes. Its review states that the table
+has no such field, that the class does not exist and that the business object has no overlap
+check at all, and names the objects a solution would touch. It took 56 seconds, 66,330 input
+tokens, most of them kept between the turns, and 4,419 output tokens, and cost 20 cents by ECF's
+estimate. Tools and the fixed form of the answer work together. One review is one sample: the
+cost of others will differ.
 
 The kill switch (AI-11) is a setting an administrator changes at run time. Every agent step asks
 it before it starts; a refused step fails and a contributor retries it when agents are allowed
