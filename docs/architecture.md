@@ -893,6 +893,16 @@ What the spike found beyond the question:
 - **A deletion in a transportable package leaves a directory entry marked as deleted until its transport request is released.** When the request is deleted instead, the entry stays and the package cannot be removed. Deletions therefore belong in the work item's transport request and travel with it, and a sandbox that is restored by deleting should use local packages.
 - **Object types outside the translator were reported before anything was written** (a search help, a table type, a view), as DEP-04 requires. Of these, ARC-1 can write table types; classic views and search helps are not in its list of writable types.
 
+**Reading the repository (2026-12-01).** `packages/abapgit` reads a revision of a repository in
+abapGit format from its files: the settings in `.abapgit.xml`, the objects with their source parts
+and metadata, the package of each folder by the folder logic PREFIX or FULL (MIXED is refused), and
+what changed between two revisions, object by object, in the order of writing and of deletion.
+Objects of types outside the first milestone are reported apart, so that a deployment can refuse
+them before it writes. Checked against SAP's public flight reference scenario, which abapGit wrote:
+all 699 files and 385 objects in 17 namespaced packages were read without a problem, and between
+its releases 2022 and 2023 it found 10 objects created, 125 changed and 5 of unsupported types.
+The root package comes from outside the files, because abapGit keeps it in the system.
+
 Still open: foreign keys, search help assignments, currency and quantity reference fields, includes
 and appends, indexes and texts in further languages, none of which the sample contained; and the
 comparison with files written by abapGit itself. The samples were abapGit-format files from the
