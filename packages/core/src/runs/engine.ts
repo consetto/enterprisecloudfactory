@@ -314,12 +314,12 @@ class Move {
         case 'route': {
           const route = stage.route;
           if (route) {
-            const valueOf = (by: string) => {
+            const resultOf = (by: string) => {
               const [stepId = '', output = ''] = by.split('.');
               return state.outputs[stepId]?.[output];
             };
-            const value = valueOf(route.by);
-            const second = route.and === undefined ? undefined : valueOf(route.and.by);
+            const value = resultOf(route.by);
+            const second = route.and === undefined ? undefined : resultOf(route.and.by);
             const alsoHolds =
               route.and === undefined ||
               (typeof second === 'string' && route.and.in.includes(second));
