@@ -5,6 +5,19 @@ export {
   type ObjectChange,
   WRITE_ORDER,
 } from './changes.ts';
+export {
+  type DataElement,
+  type Domain,
+  dataElement,
+  dataTypeName,
+  domain,
+  type FixedValue,
+  type Labels,
+  type Message,
+  type MessageClass,
+  messageClass,
+  type Translation,
+} from './ddic.ts';
 export { decodeName, encodeName, type ObjectFile, parseFileName } from './files.ts';
 export {
   type FolderLogic,

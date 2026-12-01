@@ -916,6 +916,18 @@ same table, apart from layout; 6 are refused (foreign keys in 4, an append, and 
 an append). Foreign keys could not be checked, because A4H's own definition of the table shows
 none; they are to be built with a deployment test that writes one and reads it back.
 
+**Data elements, domains, message classes (2026-12-01).** These have no source; `dataElement`,
+`domain` and `messageClass` turn their abapGit metadata into the values that are written, in
+plain names independent of the tool that writes them. Built-in types are given by the names the
+development interface uses (abapGit writes `STRG`, `RSTR`, `SSTR` for `STRING`, `RAWSTRING`,
+`SSTRING`; the table translation uses the same names). What the system would refuse and the files
+do not show is reported first: labels longer than their declared length, fixed values longer than
+ten characters, message texts longer than 73. Of a message class, the messages of its original
+language are written; other languages are named and not written yet. Reference types are refused.
+Checked against A4H with the reference scenario's release 2023: 58 of 58 data elements and 7 of 7
+message classes are the same as in A4H; of 39 domains 38 are, and one has a value table in A4H
+that the files of both releases lack.
+
 Still open: foreign keys, search help assignments, currency and quantity reference fields, includes
 and appends, indexes and texts in further languages, none of which the sample contained; and the
 comparison with files written by abapGit itself. The samples were abapGit-format files from the

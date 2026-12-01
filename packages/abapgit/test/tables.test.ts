@@ -69,7 +69,9 @@ ${row({ FIELDNAME: 'CURRENCY_CODE', DATATYPE: 'CUKY', LENG: '000005' })}
 ${row({ FIELDNAME: 'MAX_QUANTITY', ROLLNAME: 'ZPROMO_QUANTITY', REFTABLE: 'ZPROMO_A', REFFIELD: 'UNIT', COMPTYPE: 'E' })}
 ${row({ FIELDNAME: 'UNIT', DATATYPE: 'UNIT', LENG: '000003' })}
 ${row({ FIELDNAME: 'STATUS_CRITICALITY', DATATYPE: 'INT1', LENG: '000003' })}
-${row({ FIELDNAME: 'NOTE', DATATYPE: 'STRING', LENG: '000000' })}
+${row({ FIELDNAME: 'NOTE', DATATYPE: 'STRG', LENG: '000000' })}
+${row({ FIELDNAME: 'PICTURE', DATATYPE: 'RSTR', LENG: '000000' })}
+${row({ FIELDNAME: 'REMARK', DATATYPE: 'SSTR', LENG: '000255' })}
 ${row({ FIELDNAME: '.INCLUDE', PRECFIELD: 'SYCH_BDL_DRAFT_ADMIN_INC', MASK: '      S', COMPTYPE: 'S', GROUPNAME: '%ADMIN' })}
    </DD03P_TABLE>`);
 
@@ -100,6 +102,8 @@ define table zpromo_a {
   unit : abap.unit(3);
   status_criticality : abap.int1;
   note : abap.string(0);
+  picture : abap.rawstring(0);
+  remark : abap.sstring(255);
   "%admin" : include sych_bdl_draft_admin_inc;
 
 }

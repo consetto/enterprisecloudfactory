@@ -9,6 +9,7 @@
  * transparent tables and structures. The technical settings (DD09L) are not part of the source;
  * they are returned apart, as the system takes them as a write of their own.
  */
+import { dataTypeName } from './ddic.ts';
 import type { RepositoryObject } from './repository.ts';
 
 /** What the generator needs to know about data elements the fields refer to. */
@@ -86,7 +87,7 @@ function rows(values: Readonly<Record<string, unknown>>, list: string, row: stri
 }
 
 function builtInType(row: Row): string | undefined {
-  const type = field(row, 'DATATYPE');
+  const type = dataTypeName(field(row, 'DATATYPE'));
   if (WITHOUT_LENGTH.has(type)) return `abap.${type.toLowerCase()}`;
   if (WITH_LENGTH.has(type)) return `abap.${type.toLowerCase()}(${number(field(row, 'LENG'))})`;
   if (WITH_DECIMALS.has(type)) {
