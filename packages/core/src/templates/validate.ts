@@ -178,37 +178,60 @@ export function validateTemplate(
 
     if (stage.route) {
       const routeAt = [...at, 'route'];
-      const [stepId, output, ...rest] = stage.route.by.split('.');
-      const step = steps.find((candidate) => candidate.id === stepId);
-      const definition =
-        step?.type === 'agent' && Object.hasOwn(results, step.result)
-          ? results[step.result]?.outputs[output ?? '']
-          : undefined;
-      if (!step || output === undefined || rest.length > 0) {
-        problem(
-          [...routeAt, 'by'],
-          `"${stage.route.by}" must name a step of stage "${stage.id}" and one of its results, as in "review.approach".`,
-        );
-      } else if (definition?.type !== 'enum') {
-        problem(
-          [...routeAt, 'by'],
-          `Step "${step.id}" has no result "${output}" with a fixed list of values to route by.`,
-        );
-      } else {
-        const unknown = stage.route.end.filter((value) => !definition.values.includes(value));
+      /** The values a result named as `step.output` can have, or what is wrong with the name. */
+      const valuesOf = (by: string, where: readonly (string | number)[]) => {
+        const [stepId, output, ...rest] = by.split('.');
+        const step = steps.find((candidate) => candidate.id === stepId);
+        const definition =
+          step?.type === 'agent' && Object.hasOwn(results, step.result)
+            ? results[step.result]?.outputs[output ?? '']
+            : undefined;
+        if (!step || output === undefined || rest.length > 0) {
+          problem(
+            where,
+            `"${by}" must name a step of stage "${stage.id}" and one of its results, as in "review.approach".`,
+          );
+          return undefined;
+        }
+        if (definition?.type !== 'enum') {
+          problem(
+            where,
+            `Step "${step.id}" has no result "${output}" with a fixed list of values to route by.`,
+          );
+          return undefined;
+        }
+        return definition.values;
+      };
+      /** Whether the listed values are values the result can have; and whether they are all of them. */
+      const covers = (
+        by: string,
+        listed: readonly string[],
+        possible: readonly string[],
+        where: readonly (string | number)[],
+      ) => {
+        const unknown = listed.filter((value) => !possible.includes(value));
         if (unknown.length > 0) {
           problem(
-            [...routeAt, 'end'],
-            `"${stage.route.by}" is never ${summary(unknown, 'or')}. Possible: ${summary(definition.values)}.`,
+            where,
+            `"${by}" is never ${summary(unknown, 'or')}. Possible: ${summary(possible)}.`,
           );
         }
-        if (duplicates(stage.route.end).length > 0) {
-          problem([...routeAt, 'end'], 'A value is listed twice.');
-        }
-        if (definition.values.every((value) => stage.route?.end.includes(value))) {
-          ended = stage.id;
-        }
+        if (duplicates(listed).length > 0) problem(where, 'A value is listed twice.');
+        return possible.every((value) => listed.includes(value));
+      };
+
+      const { route } = stage;
+      const possible = valuesOf(route.by, [...routeAt, 'by']);
+      let always =
+        possible !== undefined && covers(route.by, route.end, possible, [...routeAt, 'end']);
+      if (route.and) {
+        const also = valuesOf(route.and.by, [...routeAt, 'and', 'by']);
+        always =
+          also !== undefined &&
+          covers(route.and.by, route.and.in, also, [...routeAt, 'and', 'in']) &&
+          always;
       }
+      if (always) ended = stage.id;
     }
 
     const gate = stage.gate;

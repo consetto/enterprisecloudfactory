@@ -176,6 +176,33 @@ describe('a run', () => {
     }
   });
 
+  it('ends with a hand-over only when a second result agrees, where the template asks for one', () => {
+    const template: Template = {
+      ...abapFeature,
+      stages: abapFeature.stages.map((stage, index) =>
+        index === 0 && stage.route
+          ? { ...stage, route: { ...stage.route, and: { by: 'review.verdict', in: ['ready'] } } }
+          : stage,
+      ),
+    };
+    const outcome = (verdict: string, approach: string) => {
+      const run = new Run(template);
+      run.send({ type: 'start' });
+      run.finish({ outcome: 'succeeded', outputs: { verdict, approach } });
+      return run;
+    };
+    const ended = outcome('ready', 'standard');
+    expect(ended.status).toBe('completed');
+    expect(ended.state.end).toEqual({
+      reason: 'handed-over',
+      detail: 'review.approach is "standard" and review.verdict is "ready".',
+    });
+    // Standard may cover it, but the requirement is not clear yet: a person decides.
+    expect(outcome('needs-clarification', 'standard').status).toBe('awaiting-decision');
+    expect(outcome('not-feasible', 'not-feasible').status).toBe('awaiting-decision');
+    expect(outcome('ready', 'development').status).toBe('awaiting-decision');
+  });
+
   it('goes on to the gate for the approaches that need development', () => {
     for (const approach of ['extension', 'development']) {
       const run = new Run();

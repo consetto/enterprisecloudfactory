@@ -199,6 +199,11 @@ export interface Route {
   readonly by: string;
   /** The values for which the run ends here with a hand-over. */
   readonly end: readonly string[];
+  /**
+   * A second result that must have one of the listed values as well, for the run to end. For
+   * example: end for a requirement that standard covers, but only when the review found it ready.
+   */
+  readonly and?: { readonly by: string; readonly in: readonly string[] };
 }
 
 /** Who answers for what agents write in a stage (RUN-11, GOV-04). */

@@ -157,6 +157,26 @@
               "items": {
                 "$ref": "#/$defs/value"
               }
+            },
+            "and": {
+              "description": "A second result that must have one of the listed values as well, for the run to end.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["by", "in"],
+              "properties": {
+                "by": {
+                  "description": "A step of this stage and one of its results, for example review.approach.",
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*\\.[A-Za-z][A-Za-z0-9]*$"
+                },
+                "in": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "$ref": "#/$defs/value"
+                  }
+                }
+              }
             }
           }
         },

@@ -314,11 +314,23 @@ class Move {
         case 'route': {
           const route = stage.route;
           if (route) {
-            const [stepId = '', output = ''] = route.by.split('.');
-            const value = state.outputs[stepId]?.[output];
-            if (typeof value === 'string' && route.end.includes(value)) {
+            const valueOf = (by: string) => {
+              const [stepId = '', output = ''] = by.split('.');
+              return state.outputs[stepId]?.[output];
+            };
+            const value = valueOf(route.by);
+            const second = route.and === undefined ? undefined : valueOf(route.and.by);
+            const alsoHolds =
+              route.and === undefined ||
+              (typeof second === 'string' && route.and.in.includes(second));
+            if (typeof value === 'string' && route.end.includes(value) && alsoHolds) {
               this.note('stage.passed');
-              this.end('handed-over', `${route.by} is "${value}".`);
+              this.end(
+                'handed-over',
+                route.and === undefined
+                  ? `${route.by} is "${value}".`
+                  : `${route.by} is "${value}" and ${route.and.by} is "${second}".`,
+              );
               break;
             }
           }

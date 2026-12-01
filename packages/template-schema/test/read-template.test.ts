@@ -222,6 +222,16 @@ describe('reading a template file', () => {
       ).toEqual(['19: must be >= 1.']);
     });
 
+    it('takes a second result on a route, in the same form', () => {
+      const route = (and: string) =>
+        `${MINIMAL}    route:\n      by: review.approach\n      end: [standard]\n      and: ${and}\n`;
+      expect(problemsOf(route('{ by: review.verdict, in: [ready] }'))).toEqual([]);
+      expect(problemsOf(route('{ by: review.verdict }'))).toEqual(['14: "in" is missing.']);
+      expect(problemsOf(route('{ by: review.verdict, in: [ready], or: x }'))).toEqual([
+        '14: Unknown key "or".',
+      ]);
+    });
+
     it('refuses a way out of a rejected stage that is none', () => {
       expect(problemsOf(withLine('    gate:', '    gate:\n      onReject: retry'))).toEqual([
         '10: Must be "stop", or returnTo with the name of a stage.',

@@ -3,7 +3,7 @@
 # the approval in Cloud ALM, as before. ECF only reads that decision.
 #
 # The review also says how the requirement is best met. Where SAP standard or configuration
-# covers it, or it is not feasible, the run ends there with a hand-over: nothing is to be built.
+# covers a requirement that is ready, the run ends there with a hand-over: nothing is to be built.
 #
 # What the agent is told is in the files next to this one. Adapt them to your project, above all
 # knowledge/system-context.md. The values of approvalState are written as Cloud ALM returns them.
@@ -37,9 +37,12 @@ stages:
         result: requirement-review
         publish: { store: task-comment }
         limits: { time: 15m, cost: 3.00, turns: 10 }
+    # Nothing is to be built: the run ends here. Only for a requirement the review found ready;
+    # one that needs clarification waits for the decision in Cloud ALM like every other.
     route:
       by: review.approach
       end: [standard, configuration, not-feasible]
+      and: { by: review.verdict, in: [ready] }
     gate:
       approval: { channel: cloud-alm, field: approvalState, approved: APPROVED, rejected: REJECTED }
       onReject: stop

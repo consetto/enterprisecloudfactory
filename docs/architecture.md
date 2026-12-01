@@ -565,7 +565,7 @@ stages:
 | `start` | The change of a work item that starts a run: a field reaching a value. `tags` reaches a value when the tag is added. A work item that appears with the value has reached it. A change ECF made itself starts nothing unless `ownChanges` is set (CALM-08). |
 | `stages` | Passed in order. A stage is: enter, steps, route, gate, leave. |
 | `steps` | Carried out one after the other. A step that checks returns whether its checks passed, were blocked, or are incomplete; anything but passed rejects the stage (COD-08). A step that fails for a technical reason fails the run until a contributor retries it. |
-| `route` | After the steps: ends the run with a hand-over when one result of one step is one of the listed values. This is the only kind of condition a template has. |
+| `route` | After the steps: ends the run with a hand-over when one result of one step is one of the listed values, and, where `and` names a second result, that one is one of its listed values as well. This is the only kind of condition a template has. The delivered review template ends a run this way only for a requirement the review found ready; one that needs clarification waits for the decision in Cloud ALM (decided on 2026-12-01). |
 | `gate` | An approval, in Cloud ALM or in a pull request, and where a rejected stage goes: `stop`, or back to this or an earlier stage. A time limit marks the run as overdue; the run keeps waiting. |
 | `accountable` | For a stage in which an agent generates: the person who answers for the result (GOV-04) and the role that may start it (RUN-11). |
 | `maxRounds` | How often a stage that others return to is entered at most; three when not set. At the limit the run stops (TPL-12). |

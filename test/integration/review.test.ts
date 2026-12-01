@@ -448,6 +448,15 @@ describe('a requirement review', () => {
     expect(writtenTo(item)[0]?.value).toContain('Solution approach: Covered by configuration.');
   });
 
+  it('keeps the run open for a requirement that standard may cover but that is not clear yet', async () => {
+    const id = await project();
+    agent.answer = { ...good, approach: { ...good.approach, kind: 'standard' } };
+    const item = await ready(id);
+    // The verdict is "needs clarification": a person decides in Cloud ALM, as for every other.
+    const run = await runIn(item, 'awaiting-decision');
+    expect(run.endReason).toBeNull();
+  });
+
   it('goes on to the approval in Cloud ALM and ends with the decision (D35)', async () => {
     const id = await project();
     const item = await ready(id);

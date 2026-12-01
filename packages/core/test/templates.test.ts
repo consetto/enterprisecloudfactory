@@ -242,6 +242,36 @@ describe('validating a template', () => {
       ]);
     });
 
+    it('checks a second result the same way', () => {
+      const withAnd = (by: string, values: string[]) =>
+        changed((t) => {
+          (t.stages[0] as { route: object }).route = {
+            by: 'review.approach',
+            end: ['standard'],
+            and: { by, in: values },
+          };
+        });
+      expect(messages(withAnd('review.verdict', ['ready']))).toEqual([]);
+      expect(messages(withAnd('review.verdict', ['approved']))).toEqual([
+        '"review.verdict" is never "approved". Possible: "ready", "needs-clarification" and "not-feasible".',
+      ]);
+      expect(messages(withAnd('draft.verdict', ['ready']))).toEqual([
+        '"draft.verdict" must name a step of stage "requirement-review" and one of its results, as in "review.approach".',
+      ]);
+    });
+
+    it('knows that later stages stay reachable when a second result can keep the run going', () => {
+      const all = ['standard', 'configuration', 'extension', 'development', 'not-feasible'];
+      const template = changed((t) => {
+        (t.stages[0] as { route: object }).route = {
+          by: 'review.approach',
+          end: all,
+          and: { by: 'review.verdict', in: ['ready'] },
+        };
+      });
+      expect(messages(template)).toEqual([]);
+    });
+
     it('finds the stages no run can reach (TPL-14)', () => {
       const all = ['standard', 'configuration', 'extension', 'development', 'not-feasible'];
       expect(messages(withRoute('review.approach', all)).slice(0, 2)).toEqual([
