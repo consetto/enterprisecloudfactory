@@ -765,6 +765,7 @@ How the audit record is built (in the code since the foundation package):
 | AD-15 | Own append-only, chained audit table; platform audit log as a second sink | The product's record must outlive platform retention and be exportable | Platform audit log as the record |
 | AD-16 | Secrets, identity and artifact storage behind ports | BTP services on BTP, ordinary equivalents elsewhere | Direct use of BTP services in the core |
 | AD-17 | Schema changes by expand and contract; blue-green deployment | Two versions can run against one database | Downtime deployments |
+| AD-18 | An agent step in the backend may read the SAP system through ARC-1 as its tool server (requirements D44). ECF runs the agent's loop itself, offers only tools that read, and connects to ARC-1 with a key that ARC-1 limits to reading without table contents and without SQL. | The review can follow what it finds in the real system; ARC-1 is needed for system checks and deployment anyway; no CI job is needed for a review | Lookups by a step without an agent: cheaper and the agent reaches nothing, but one round only. The agent in the CI runner: one job would hold the model key and an SAP user (AD-10) |
 
 ## 10. Design of the first milestone
 
@@ -939,6 +940,12 @@ Confirmed on 2026-11-30, before work package 5:
 | 18 | **What ECF writes to the requirement.** | One comment per stage in a fixed layout, changed in place when the review is repeated; a link "ECF run"; the tag `ECF`. |
 | 19 | **A model that declines.** | The request is passed on to another Claude model, the answering model is recorded, and a setting switches it off. |
 
+Confirmed on 2026-12-01:
+
+| # | Point | Confirmed as |
+| --- | --- | --- |
+| 20 | **How a review gets facts from the SAP system.** Proposed: lookups by a step without an agent. | The product owner chose the agent in the backend with ARC-1 as tool server, read-only, switched on per step by configuration (requirements D44, AD-18). To be designed with its work package: the loop under the cost limit, the tools offered, how results are fenced as material, and the set-up of ARC-1 on BTP with the Cloud Connector. This needs a path from BTP to an on-premise system, which the design did not need before (NFR-08). |
+
 ## 12. Spikes before and during M1
 
 | ID | Question | Blocks |
@@ -1010,6 +1017,7 @@ memory and its container engine stopped answering.
 
 | Risk | Effect | Answer |
 | --- | --- | --- |
+| An agent that can read the SAP system is steered by text in a requirement, a document or source code (D44). | It reads what the review does not need, and what it read can end up in a comment in Cloud ALM. | Three limits that do not depend on the agent: ECF offers it only tools that read; the key ECF uses at ARC-1 allows no table contents, no SQL and no writes; the SAP user behind ARC-1 has display rights only. Everything a tool returns is fenced as material. The entry in Cloud ALM is built from the checked result, and holds no source (VIS-17). |
 | The abapGit translator meets table features the spike did not cover: foreign keys, reference fields, includes, indexes. | Tables with these features cannot be deployed until the translator handles them. | The spike showed the basic translation to be small and without loss. The pre-check stops before writing and names the feature; the features are added by need. |
 | Deletions in transportable packages leave directory entries until their transport is released (SP-2). | A sandbox cannot be restored cleanly by deleting; an abandoned run leaves traces. | Sandbox packages are local; deletions stay in the work item's transport request; ECF lists what an abandoned run left behind. |
 | CAP's event queue does not recover a message whose first attempt was cut off by the death of its instance (SP-1). | A step would wait forever. | The sweep recovers it from ECF's own tables, by the sign of life of the instance; a step runs at least once and counts once. Report to the CAP project. |

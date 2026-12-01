@@ -68,7 +68,7 @@ Non-goals:
 
 ## 3. Decisions taken
 
-These were decided by the product owner on 2026-11-28, D39 to D43 on 2026-11-30, and are binding
+These were decided by the product owner on 2026-11-28, D39 to D43 on 2026-11-30, D44 on 2026-12-01, and are binding
 for this document. Where a later decision changed an earlier one, the row states what holds now.
 
 | ID | Topic | Decision |
@@ -81,7 +81,7 @@ for this document. Where a later decision changed an earlier one, the row states
 | D6 | Place of approval | The template decides per gate: ECF UI, Cloud ALM status change, or pull request review. |
 | D7 | ABAP write path | Pluggable. Agents write files to git only; a deployment adapter brings them into the system. Two adapters: ARC-1 through the ADT interfaces, and abapGit pull as the channel SAP names as endorsed. ECF starts with ARC-1 (D28, D31). |
 | D8 | Meaning of "before the system" | The template decides which checks run at which gate and against which target (offline, sandbox, development system). |
-| D9 | Agent runtime | Split by step type: text-only steps run in the ECF backend; steps that touch code or an SAP system run in the customer's CI runner. Running every step in CI runners is a later template option. |
+| D9 | Agent runtime | Split by step type: text-only steps run in the ECF backend; steps that touch code or an SAP system run in the customer's CI runner. Running every step in CI runners is a later template option. Changed for reading by D44: a backend step may read an SAP system through ARC-1 where configuration allows it. |
 | D10 | AI provider | Agent-agnostic: an agent step is defined by task, inputs and result format; the customer chooses the agent product. |
 | D11 | End of a run | ECF follows a feature until it is deployed to production. Up to the development system ECF acts itself: the change is reviewed, checked and present there, the feature is set to a testing status and linked to its evidence. Beyond that the deployment owner differs by technology. **ABAP:** Cloud ALM deploys the transports to quality, where used pre-production, and production; ECF does not deploy but knows and shows the status. **Non-SAP code:** ECF reads the feature status and triggers the pipeline that deploys to the matching environment. The decision to move a feature forward is always taken by people in Cloud ALM. |
 | D12 | Technologies in release 1 | ABAP, CAP and UI5/Fiori, generic non-SAP code. SAP Integration Suite is specified here and delivered later. |
@@ -116,6 +116,7 @@ for this document. Where a later decision changed an earlier one, the row states
 | D41 | Cost limits | The model interfaces enforce no limit in money. ECF keeps a cost limit itself, in the way each kind of step allows, and shows every cost as its own estimate. A template that sets a cost limit ECF cannot keep, for example for a model without a known price, is refused at activation. |
 | D42 | What the requirement review reads | The requirement itself, the titles of the project's other requirements, the project's guidelines, everything linked to the requirement (documents, related work items, links), and the content of the repository. The repository is read once ECF is connected to git; until then every review states that it did not see the code. ECF opens no web addresses outside Cloud ALM and git. |
 | D43 | Model for text steps | The Claude API is called directly. The model is a setting of the installation, Claude Opus 5.5 by default. A request the model declines is passed on to another Claude model unless the installation switches that off; the model that answered is recorded. SAP AI Core's generative AI hub is added when a subaccount with it is available. |
+| D44 | SAP system access for agent steps in the backend | An agent step in the backend may look things up in the SAP system, so that a review rests on what is really there. The agent runs in the ECF backend and uses ARC-1 as its tool server, read-only; ARC-1 is deployed where it reaches the system, on BTP through the Cloud Connector for an on-premise system. Whether a step may do this is configuration: the installation connects ARC-1, the project names its system, and the template allows it per step. Chosen for flexibility over lookups by a step without an agent, knowing that it uses more tokens (estimate of 2026-12-01: 30 cents to 1 dollar per review instead of 12 to 20 cents) and that the agent, which holds no SAP credential, can cause any read ARC-1 allows it. This changes D9 for reading. |
 
 ## 4. Feasibility summary
 
