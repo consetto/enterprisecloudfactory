@@ -1042,6 +1042,25 @@ calls of several minutes inside a handler; the same on SAP HANA. The last check,
 after a kill, was observed for 30 seconds instead of the planned 90, because the machine ran out of
 memory and its container engine stopped answering.
 
+### 12.3 Observations for the deployment design (2026-12-01, open)
+
+A first look at ARC-1's tool interface for writing, on A4H with a local ARC-1 1.10.1. Nothing is
+decided from it yet; it feeds the choice between the tool interface and the command line (AD-13).
+
+- A key that writes outside `$TMP` needs ARC-1's `admin` profile on a server whose package list is
+  restricted; the `developer` profile is capped to `$TMP`. The server's package list was enforced:
+  a write to `$TMP` was refused when only the test packages were allowed.
+- A source with a syntax error was refused at writing with SAP's message, but the object had
+  already been created. Activating it afterwards reported success, for the object as it was
+  before the refused write.
+- Activating two objects together answered "requested" with a warning that SAP did not execute
+  the activation, and no per-object outcome.
+- The structured result format of the checking tool exists only for unit tests and ATC, not for
+  the syntax check.
+- With ARC-1's default for HTTP, error texts of SAP are hidden; a deployment needs them.
+
+Test objects left on A4H: package `$ECF_T1` with classes `ZCL_ECF_T1_OK` and `ZCL_ECF_T1_BAD`.
+
 ## 13. Risks of the design
 
 | Risk | Effect | Answer |
