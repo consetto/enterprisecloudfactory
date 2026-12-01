@@ -19,3 +19,10 @@ export {
   type SourcePart,
   SUPPORTED_TYPES,
 } from './repository.ts';
+export {
+  type DataElementTypes,
+  dataElementsOf,
+  type TableDefinition,
+  type TableTranslation,
+  tableSource,
+} from './tables.ts';

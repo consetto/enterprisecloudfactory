@@ -903,6 +903,19 @@ all 699 files and 385 objects in 17 namespaced packages were read without a prob
 its releases 2022 and 2023 it found 10 objects created, 125 changed and 5 of unsupported types.
 The root package comes from outside the files, because abapGit keeps it in the system.
 
+**Tables (2026-12-01).** `tableSource` writes the definition source of a transparent table or a
+structure from abapGit's metadata: label, enhancement category, delivery class, data
+maintenance, fields with data elements or built-in types, key and not-null, includes with their
+group names, and the references of amounts and quantities. Whether a field typed by a data
+element is an amount or a quantity is taken from the data element where the repository has it,
+otherwise from the type of the field it refers to; where neither tells, the table is refused.
+The technical settings are returned apart. Foreign keys, indexes, appends and other kinds of
+table are refused with the reason. Checked against A4H: for the 57 tables and structures of the
+reference scenario's release 2022, all 51 it accepts are identical to the source A4H shows for the
+same table, apart from layout; 6 are refused (foreign keys in 4, an append, and a structure with
+an append). Foreign keys could not be checked, because A4H's own definition of the table shows
+none; they are to be built with a deployment test that writes one and reads it back.
+
 Still open: foreign keys, search help assignments, currency and quantity reference fields, includes
 and appends, indexes and texts in further languages, none of which the sample contained; and the
 comparison with files written by abapGit itself. The samples were abapGit-format files from the
