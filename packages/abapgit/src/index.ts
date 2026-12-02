@@ -33,6 +33,18 @@ export {
   SUPPORTED_TYPES,
 } from './repository.ts';
 export {
+  type ClassCategory,
+  type ClassObject,
+  type Include,
+  type OtherSourceObject,
+  type ServiceBinding,
+  SOURCE_TYPES,
+  type SourceInclude,
+  type SourceObject,
+  serviceBinding,
+  sourceObject,
+} from './sources.ts';
+export {
   type DataElementTypes,
   dataElementsOf,
   type TableDefinition,

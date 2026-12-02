@@ -928,6 +928,25 @@ Checked against A4H with the reference scenario's release 2023: 58 of 58 data el
 message classes are the same as in A4H; of 39 domains 38 are, and one has a value table in A4H
 that the files of both releases lack.
 
+**Source-based objects and service bindings (2026-12-02).** `sourceObject` gives a class,
+interface, CDS definition, access control, metadata extension, behaviour definition or service
+definition as its description and its source parts, by the names the development interface uses
+(abapGit's `locals_def`, `locals_imp`, `macros`, `testclasses` of a class become `definitions`,
+`implementations`, `macros`, `testclasses`), main source first, line ends as the system keeps
+them. A class also carries its category, and a behaviour pool the behaviour definition it
+implements; a CDS and a service definition carry the kind of source from the metadata. The base
+information abapGit writes next to a CDS definition is derived by the system and not written. A
+file the type does not have, a missing source, and a description that is missing or longer than
+60 characters are reported. `serviceBinding` gives a binding as its OData version (V2 or V4),
+category (user interface or web API), service name and version, and service definition; other
+binding types and more than one service version are refused. Checked against A4H, whose copy of
+the reference scenario is a mix of releases (its CDS definitions match release 2025, its classes
+release 2023): all 177 objects of release 2023 and 232 of release 2025 are translated without a
+refusal; every object is identical to A4H in source and description in at least one of the two
+releases, except four that match neither: one binding whose description in A4H ends with a full
+stop, and three service definitions with blanks for alignment or an added `provider contracts` line
+in A4H. Those are changes made in the system, not in the translation.
+
 Still open: foreign keys, search help assignments, currency and quantity reference fields, includes
 and appends, indexes and texts in further languages, none of which the sample contained; and the
 comparison with files written by abapGit itself. The samples were abapGit-format files from the
