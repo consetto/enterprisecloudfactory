@@ -4,10 +4,10 @@
  *
  * abapGit keeps a table as metadata only (DD02V, DD03P, DD09L). Tools that write tables through
  * the development interface take the source of the table definition language instead. This
- * module writes that source from the metadata. What it cannot carry over, it reports, and writes
- * nothing for that table: foreign keys, indexes, appends, and kinds of table other than
- * transparent tables and structures. The technical settings (DD09L) are not part of the source;
- * they are returned apart, as the system takes them as a write of their own.
+ * module writes that source from the metadata, foreign keys included (DD08V, DD05M). What it
+ * cannot carry over, it reports, and writes nothing for that table: indexes, appends, and kinds of
+ * table other than transparent tables and structures. The technical settings (DD09L) are not part
+ * of the source; they are returned apart, as the system takes them as a write of their own.
  */
 import { dataTypeName } from './ddic.ts';
 import type { RepositoryObject } from './repository.ts';
@@ -76,7 +76,8 @@ const nameOf = (name: string) => {
   return /^[a-z_/][a-z0-9_/]*$/.test(lower) ? lower : `"${lower}"`;
 };
 
-const label = (text: string) => `'${text.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}'`;
+/** A text literal: the definition language doubles a quote and takes a backslash as it is (2026-12-02). */
+const label = (text: string) => `'${text.replaceAll("'", "''")}'`;
 
 /** The rows of a list in the values: abapGit writes one row as an object and several as a list. */
 function rows(values: Readonly<Record<string, unknown>>, list: string, row: string): Row[] {
@@ -96,6 +97,125 @@ function builtInType(row: Row): string | undefined {
   return undefined;
 }
 
+/** A foreign key as the definition language writes it on its field. */
+interface ForeignKeySource {
+  readonly annotations: readonly string[];
+  /** `with foreign key …` and its `where` lines, without indentation. */
+  readonly clause: readonly string[];
+}
+
+/**
+ * The cardinality of a foreign key: abapGit keeps the side of the foreign key table in CARD and
+ * the side of the check table in CARDLEFT; the definition language writes them in that order.
+ */
+const CARDINALITY: Readonly<Record<string, string>> = {
+  '1': '1',
+  C: '0..1',
+  N: '1..*',
+  CN: '0..*',
+};
+
+/** The type of the foreign key fields. The system keeps non-key fields as `REF` (spike, 2026-12-02). */
+const KEY_TYPE: Readonly<Record<string, string>> = {
+  KEY: '#KEY',
+  REF: '#NON_KEY',
+  TEXT: '#TEXT_KEY',
+};
+
+/**
+ * The foreign keys of a table, by the field that carries them. A generic field of the check table
+ * is left out of the condition, as the system writes it; a constant is written as a literal.
+ */
+function foreignKeysOf(
+  values: Readonly<Record<string, unknown>>,
+  table: string,
+  problems: string[],
+): Map<string, ForeignKeySource> {
+  const conditions = rows(values, 'DD05M_TABLE', 'DD05M');
+  const keys = new Map<string, ForeignKeySource>();
+  for (const header of rows(values, 'DD08V_TABLE', 'DD08V')) {
+    const fieldName = field(header, 'FIELDNAME');
+    const checkTable = field(header, 'CHECKTABLE');
+    const where: string[] = [];
+    const fields = conditions
+      .filter((row) => field(row, 'FIELDNAME') === fieldName)
+      .sort((a, b) => Number(field(a, 'PRIMPOS')) - Number(field(b, 'PRIMPOS')));
+    for (const row of fields) {
+      const checkField = nameOf(field(row, 'CHECKFIELD'));
+      const ownTable = field(row, 'FORTABLE');
+      const ownField = field(row, 'FORKEY');
+      if (ownTable === '*') continue;
+      if (ownTable === table && ownField !== '') {
+        where.push(`${checkField} = ${nameOf(table)}.${nameOf(ownField)}`);
+      } else if (ownTable === '' && ownField !== '') {
+        const literal = /^'.*'$/.test(ownField) ? ownField.slice(1, -1) : ownField;
+        where.push(`${checkField} = ${label(literal)}`);
+      } else {
+        problems.push(
+          `${table}-${fieldName}: the foreign key field ${field(row, 'CHECKFIELD')} refers to ${ownTable || 'nothing'}-${ownField}, which is not written yet.`,
+        );
+      }
+    }
+    if (where.length === 0) {
+      problems.push(`${table}-${fieldName}: the foreign key to ${checkTable} has no fields.`);
+      continue;
+    }
+    const card = field(header, 'CARD');
+    const cardLeft = field(header, 'CARDLEFT');
+    let cardinality = '';
+    if (card !== '' || cardLeft !== '') {
+      const own = CARDINALITY[card];
+      const check = cardLeft === '1' || cardLeft === 'C' ? CARDINALITY[cardLeft] : undefined;
+      if (own === undefined || check === undefined) {
+        problems.push(
+          `${table}-${fieldName}: the cardinality ${cardLeft || 'none'}:${card || 'none'} is not known.`,
+        );
+      } else cardinality = `[${own},${check}] `;
+    }
+    const annotations: string[] = [];
+    const text = field(header, 'DDTEXT');
+    if (text !== '') annotations.push(`@AbapCatalog.foreignKey.label : ${label(text)}`);
+    const kind = field(header, 'FRKART');
+    if (kind !== '') {
+      const keyType = KEY_TYPE[kind];
+      if (keyType === undefined) {
+        problems.push(`${table}-${fieldName}: the foreign key type ${kind} is not known.`);
+      } else annotations.push(`@AbapCatalog.foreignKey.keyType : ${keyType}`);
+    }
+    // abapGit writes only what is set; CHECKFLAG X is the input check the system offers by default.
+    annotations.push(
+      `@AbapCatalog.foreignKey.screenCheck : ${field(header, 'CHECKFLAG') === 'X' ? 'true' : 'false'}`,
+    );
+    const messageClass = field(header, 'ARBGB');
+    const messageNumber = field(header, 'MSGNR');
+    if (messageClass !== '') {
+      annotations.push(
+        `@AbapCatalog.foreignKey.messageClass : ${label(messageClass.toLowerCase())}`,
+      );
+    }
+    if (messageNumber !== '') {
+      annotations.push(`@AbapCatalog.foreignKey.messageNumber : ${label(messageNumber)}`);
+    }
+    keys.set(fieldName, {
+      annotations,
+      clause: [
+        `with foreign key ${cardinality}${nameOf(checkTable)}`,
+        `  where ${where[0]}`,
+        ...where.slice(1).map((condition) => `    and ${condition}`),
+      ],
+    });
+  }
+  const headers = new Set(
+    rows(values, 'DD08V_TABLE', 'DD08V').map((header) => field(header, 'FIELDNAME')),
+  );
+  for (const fieldName of new Set(conditions.map((row) => field(row, 'FIELDNAME')))) {
+    if (!headers.has(fieldName)) {
+      problems.push(`${table}-${fieldName} has foreign key fields but no foreign key header.`);
+    }
+  }
+  return keys;
+}
+
 export function tableSource(
   object: RepositoryObject,
   dataElements: DataElementTypes = { dataTypeOf: () => undefined },
@@ -113,12 +233,7 @@ export function tableSource(
       ],
     };
   }
-  if (
-    rows(object.values, 'DD05M_TABLE', 'DD05M').length > 0 ||
-    rows(object.values, 'DD08V_TABLE', 'DD08V').length > 0
-  ) {
-    problems.push(`${name} has foreign keys, which are not written yet.`);
-  }
+  const foreignKeys = foreignKeysOf(object.values, name, problems);
   if (rows(object.values, 'DD12V_TABLE', 'DD12V').length > 0) {
     problems.push(`${name} has secondary indexes, which are not written yet.`);
   }
@@ -186,7 +301,23 @@ export function tableSource(
         `  @Semantics.${semantics} : '${referenceTable.toLowerCase()}.${referenceField.toLowerCase()}'`,
       );
     }
-    lines.push(`  ${key}${nameOf(fieldName)} : ${type}${notNull};`);
+    const foreignKey = foreignKeys.get(fieldName);
+    foreignKeys.delete(fieldName);
+    if (foreignKey === undefined) {
+      lines.push(`  ${key}${nameOf(fieldName)} : ${type}${notNull};`);
+    } else {
+      lines.push(
+        ...foreignKey.annotations.map((annotation) => `  ${annotation}`),
+        `  ${key}${nameOf(fieldName)} : ${type}${notNull}`,
+        ...foreignKey.clause.map((line) => `    ${line}`),
+      );
+      lines[lines.length - 1] += ';';
+    }
+  }
+  for (const fieldName of foreignKeys.keys()) {
+    problems.push(
+      `${name} has a foreign key on ${fieldName}, which is no field of the table itself; foreign keys on included fields are not written yet.`,
+    );
   }
   if (problems.length > 0) return { problems };
 

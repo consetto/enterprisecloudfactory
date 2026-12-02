@@ -17,10 +17,12 @@ ${body}
 </abapGit>
 `;
 
-const row = (fields: Record<string, string>) =>
-  `    <DD03P>\n${Object.entries(fields)
+const tagged = (tag: string, fields: Record<string, string>) =>
+  `    <${tag}>\n${Object.entries(fields)
     .map(([key, value]) => `     <${key}>${value}</${key}>`)
-    .join('\n')}\n    </DD03P>`;
+    .join('\n')}\n    </${tag}>`;
+
+const row = (fields: Record<string, string>) => tagged('DD03P', fields);
 
 /** The objects of a small repository: the tables given, and data elements typed as given. */
 function objects(tables: Record<string, string>, dataElements: Record<string, string> = {}) {
@@ -132,7 +134,8 @@ ${row({ FIELDNAME: '.INCLUDE', PRECFIELD: 'ZPROMO_MORE', COMPTYPE: 'S' })}
    </DD03P_TABLE>`),
     });
     expect((tableSource(table(read, 'ZPROMO_S')) as { source: string }).source).toBe(
-      `@EndUserText.label : 'Promotion\\'s data'
+      // The definition language doubles a quote; a backslash escape is refused (2026-12-02).
+      `@EndUserText.label : 'Promotion''s data'
 @AbapCatalog.enhancement.category : #EXTENSIBLE_ANY
 define structure zpromo_s {
 
@@ -157,6 +160,67 @@ define structure zpromo_s {
     expect(source).toContain("@Semantics.quantity.unitOfMeasure : 'zpromo_a.unit'\n  max_quantity");
   });
 
+  it('writes foreign keys as A4H took them back (2026-12-02)', () => {
+    const read = objects({
+      zecf_fk5: xml(`   <DD02V>
+    <TABNAME>ZECF_FK5</TABNAME>
+    <TABCLASS>TRANSP</TABCLASS>
+    <DDTEXT>ECF probe a\\b</DDTEXT>
+    <CONTFLAG>A</CONTFLAG>
+    <EXCLASS>1</EXCLASS>
+   </DD02V>
+   <DD03P_TABLE>
+${row({ FIELDNAME: 'CLIENT', KEYFLAG: 'X', NOTNULL: 'X', DATATYPE: 'CLNT', LENG: '000003' })}
+${row({ FIELDNAME: 'BOOKID', KEYFLAG: 'X', NOTNULL: 'X', ROLLNAME: 'S_BOOK_ID', COMPTYPE: 'E' })}
+${row({ FIELDNAME: 'CARRID', NOTNULL: 'X', ROLLNAME: 'S_CARR_ID', COMPTYPE: 'E' })}
+${row({ FIELDNAME: 'CONNID', ROLLNAME: 'S_CONN_ID', COMPTYPE: 'E' })}
+   </DD03P_TABLE>
+   <DD05M_TABLE>
+${tagged('DD05M', { FIELDNAME: 'CONNID', FORTABLE: 'ZECF_FK5', FORKEY: 'CONNID', CHECKTABLE: 'SPFLI', CHECKFIELD: 'CONNID', PRIMPOS: '0003' })}
+${tagged('DD05M', { FIELDNAME: 'CARRID', FORTABLE: '*', CHECKTABLE: 'SCARR', CHECKFIELD: 'MANDT', PRIMPOS: '0001' })}
+${tagged('DD05M', { FIELDNAME: 'CARRID', FORTABLE: 'ZECF_FK5', FORKEY: 'CARRID', CHECKTABLE: 'SCARR', CHECKFIELD: 'CARRID', PRIMPOS: '0002' })}
+${tagged('DD05M', { FIELDNAME: 'CONNID', FORTABLE: 'ZECF_FK5', FORKEY: 'CLIENT', CHECKTABLE: 'SPFLI', CHECKFIELD: 'MANDT', PRIMPOS: '0001' })}
+${tagged('DD05M', { FIELDNAME: 'CONNID', FORKEY: "'LH'", CHECKTABLE: 'SPFLI', CHECKFIELD: 'CARRID', PRIMPOS: '0002' })}
+   </DD05M_TABLE>
+   <DD08V_TABLE>
+${tagged('DD08V', { FIELDNAME: 'CARRID', CHECKTABLE: 'SCARR', FRKART: 'KEY', CARD: 'CN', CHECKFLAG: 'X', DDTEXT: "Airline's check", CARDLEFT: '1', ARBGB: '00', MSGNR: '058' })}
+${tagged('DD08V', { FIELDNAME: 'CONNID', CHECKTABLE: 'SPFLI', FRKART: 'REF', CARD: 'N', DDTEXT: 'Connection', CARDLEFT: 'C' })}
+   </DD08V_TABLE>`),
+    });
+    // The generic client field of the first key is left out, the constant of the second written
+    // as a literal; A4H activated this source and showed it back unchanged apart from layout.
+    expect((tableSource(table(read, 'ZECF_FK5')) as { source: string }).source).toBe(
+      `@EndUserText.label : 'ECF probe a\\b'
+@AbapCatalog.enhancement.category : #NOT_EXTENSIBLE
+@AbapCatalog.tableCategory : #TRANSPARENT
+@AbapCatalog.deliveryClass : #A
+@AbapCatalog.dataMaintenance : #RESTRICTED
+define table zecf_fk5 {
+
+  key client : abap.clnt not null;
+  key bookid : s_book_id not null;
+  @AbapCatalog.foreignKey.label : 'Airline''s check'
+  @AbapCatalog.foreignKey.keyType : #KEY
+  @AbapCatalog.foreignKey.screenCheck : true
+  @AbapCatalog.foreignKey.messageClass : '00'
+  @AbapCatalog.foreignKey.messageNumber : '058'
+  carrid : s_carr_id not null
+    with foreign key [0..*,1] scarr
+      where carrid = zecf_fk5.carrid;
+  @AbapCatalog.foreignKey.label : 'Connection'
+  @AbapCatalog.foreignKey.keyType : #NON_KEY
+  @AbapCatalog.foreignKey.screenCheck : false
+  connid : s_conn_id
+    with foreign key [1..*,0..1] spfli
+      where mandt = zecf_fk5.client
+        and carrid = 'LH'
+        and connid = zecf_fk5.connid;
+
+}
+`,
+    );
+  });
+
   describe('is refused, with the reason, where it would lose something', () => {
     const refused = (fields: string, header = '<TABCLASS>TRANSP</TABCLASS>') =>
       tableSource(
@@ -168,15 +232,83 @@ define structure zpromo_s {
         ),
       );
 
-    it('for foreign keys and indexes', () => {
+    it('for indexes', () => {
       expect(
         refused(
-          '   <DD08V_TABLE>\n    <DD08V>\n     <FIELDNAME>F</FIELDNAME>\n     <CHECKTABLE>T</CHECKTABLE>\n    </DD08V>\n   </DD08V_TABLE>\n   <DD12V_TABLE>\n    <DD12V>\n     <INDEXNAME>Z01</INDEXNAME>\n    </DD12V>\n   </DD12V_TABLE>',
+          '   <DD12V_TABLE>\n    <DD12V>\n     <INDEXNAME>Z01</INDEXNAME>\n    </DD12V>\n   </DD12V_TABLE>',
+        ),
+      ).toEqual({ problems: ['ZT has secondary indexes, which are not written yet.'] });
+    });
+
+    it('for foreign keys it cannot write', () => {
+      const fields = `   <DD03P_TABLE>\n${row({ FIELDNAME: 'F', ROLLNAME: 'ZF', COMPTYPE: 'E' })}\n${row({ FIELDNAME: '.INCLUDE', PRECFIELD: 'ZINC', COMPTYPE: 'S' })}\n   </DD03P_TABLE>`;
+      const keys = (headers: string, conditions: string) =>
+        refused(
+          `${fields}\n   <DD05M_TABLE>\n${conditions}\n   </DD05M_TABLE>\n   <DD08V_TABLE>\n${headers}\n   </DD08V_TABLE>`,
+        );
+      const header = (fields: Record<string, string>) => tagged('DD08V', fields);
+      const condition = (fields: Record<string, string>) => tagged('DD05M', fields);
+      // On a field of an include, and with a cardinality and key type that are not known.
+      expect(
+        keys(
+          [
+            header({ FIELDNAME: 'INC_F', CHECKTABLE: 'T' }),
+            header({ FIELDNAME: 'F', CHECKTABLE: 'T', CARD: 'X', CARDLEFT: '1', FRKART: 'ODD' }),
+          ].join('\n'),
+          [
+            condition({
+              FIELDNAME: 'INC_F',
+              FORTABLE: 'ZT',
+              FORKEY: 'INC_F',
+              CHECKFIELD: 'K',
+              PRIMPOS: '0001',
+            }),
+            condition({
+              FIELDNAME: 'F',
+              FORTABLE: 'ZT',
+              FORKEY: 'F',
+              CHECKFIELD: 'K',
+              PRIMPOS: '0001',
+            }),
+          ].join('\n'),
         ),
       ).toEqual({
         problems: [
-          'ZT has foreign keys, which are not written yet.',
-          'ZT has secondary indexes, which are not written yet.',
+          'ZT-F: the cardinality 1:X is not known.',
+          'ZT-F: the foreign key type ODD is not known.',
+          'ZT has a foreign key on INC_F, which is no field of the table itself; foreign keys on included fields are not written yet.',
+        ],
+      });
+      // Referring to another table, without any field, or without a header.
+      expect(
+        keys(
+          [
+            header({ FIELDNAME: 'F', CHECKTABLE: 'T' }),
+            header({ FIELDNAME: 'G', CHECKTABLE: 'T' }),
+          ].join('\n'),
+          [
+            condition({
+              FIELDNAME: 'F',
+              FORTABLE: 'ZOTHER',
+              FORKEY: 'X',
+              CHECKFIELD: 'K',
+              PRIMPOS: '0001',
+            }),
+            condition({
+              FIELDNAME: 'H',
+              FORTABLE: 'ZT',
+              FORKEY: 'H',
+              CHECKFIELD: 'K',
+              PRIMPOS: '0001',
+            }),
+          ].join('\n'),
+        ),
+      ).toEqual({
+        problems: [
+          'ZT-F: the foreign key field K refers to ZOTHER-X, which is not written yet.',
+          'ZT-F: the foreign key to T has no fields.',
+          'ZT-G: the foreign key to T has no fields.',
+          'ZT-H has foreign key fields but no foreign key header.',
         ],
       });
     });

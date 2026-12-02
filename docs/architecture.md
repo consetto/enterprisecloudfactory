@@ -916,6 +916,31 @@ same table, apart from layout; 6 are refused (foreign keys in 4, an append, and 
 an append). Foreign keys could not be checked, because A4H's own definition of the table shows
 none; they are to be built with a deployment test that writes one and reads it back.
 
+**Foreign keys (2026-12-02).** `tableSource` now writes foreign keys (DD08V, DD05M) on their field:
+label, key type, input check, message class and number as annotations, then `with foreign key
+[cardinality] check_table where …`. Settled by writing probe tables to `$ECF_T1` on A4H, activating
+and reading them back, and by reading 132 foreign keys of SAP's own tables in A4H:
+
+- A generic field of the check table is left out of the `where` condition; the system writes it so
+  (`tdevc → tcetral` without `version`), and neither `= *` nor `= table.*` can be saved. A constant
+  is written as a literal (`and as4local = 'A'`).
+- The cardinality is written as [foreign key table, check table], from CARD and CARDLEFT: `1`, `C`
+  = `0..1`, `N` = `1..*`, `CN` = `0..*`. The key type is kept as `KEY`, `REF` (written `#NON_KEY`)
+  or `TEXT`; the system refuses `#NON_KEY` on a key field with "dependency factor REF is incorrect
+  here".
+- `CHECKFLAG X` is written as `screenCheck : true`. This is inferred, not read from the stored
+  key: abapGit writes only set values, all six foreign keys in SAP's reference files carry it, and
+  every foreign key of SAP's own tables in A4H shows the input check on.
+- A text literal doubles a quote (`'Airline''s check'`); the backslash escape written before could
+  not be saved, which also affected labels of tables. A backslash is taken as it is.
+
+A probe table with all of these was activated and shown back by A4H line for line as written.
+Foreign keys on fields of an include, unknown cardinalities and key types, and condition fields
+that refer to another table are refused. Of the reference scenario's release 2022, 55 of 57 tables
+are now accepted; the four with foreign keys cannot be compared with A4H, whose newer copies of
+them have none. The probe writes showed the behaviour of section 12.3 again: a write refused on
+save left an empty table behind, and activating it reported success.
+
 **Data elements, domains, message classes (2026-12-01).** These have no source; `dataElement`,
 `domain` and `messageClass` turn their abapGit metadata into the values that are written, in
 plain names independent of the tool that writes them. Built-in types are given by the names the
@@ -947,7 +972,7 @@ releases, except four that match neither: one binding whose description in A4H e
 stop, and three service definitions with blanks for alignment or an added `provider contracts` line
 in A4H. Those are changes made in the system, not in the translation.
 
-Still open: foreign keys, search help assignments, currency and quantity reference fields, includes
+Still open: search help assignments (`with value help`), currency and quantity reference fields, includes
 and appends, indexes and texts in further languages, none of which the sample contained; and the
 comparison with files written by abapGit itself. The samples were abapGit-format files from the
 workspace, and at least one was written by hand. abapGit on A4H is installed as its standalone
