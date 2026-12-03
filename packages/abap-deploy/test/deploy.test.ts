@@ -501,6 +501,137 @@ describe('deletions', () => {
   });
 });
 
+describe('a deployment to packages that record changes', () => {
+  const NEW = { softwareComponent: 'HOME', transportLayer: 'ZDEV' };
+
+  /** A system that holds the files as active objects, in a package that records. */
+  const recordingWith = (files: Files): FakeSystem => {
+    const system = systemWith(files);
+    system.recording.add('ZPROMO');
+    system.open('REQ-A');
+    return system;
+  };
+
+  it('creates the package as the system wants it, and records everything in the request', async () => {
+    const system = new FakeSystem();
+    system.open('REQ-A');
+    const head = [...PACKAGE, ...classFiles('ZCL_A', 'result = 1.')];
+    const report = await deploy(planOf([], head), system, { transport: 'REQ-A', newPackages: NEW });
+    expect(report.outcome).toBe('deployed');
+    expect(system.packageSettings.get('ZPROMO')).toEqual(NEW);
+    expect((await system.request('REQ-A'))?.objects.map((object) => object.name)).toEqual([
+      'ZPROMO',
+      'ZCL_A',
+    ]);
+  });
+
+  it('is refused before anything is written when it was given no request', async () => {
+    // A package that exists and records.
+    const system = recordingWith(PACKAGE);
+    const head = [...PACKAGE, ...classFiles('ZCL_A', 'result = 1.')];
+    const report = await deploy(planOf(PACKAGE, head), system);
+    expect(report.outcome).toBe('refused');
+    expect(report.problems).toEqual([
+      'The package ZPROMO records changes in transport requests, and the deployment was given no transport request.',
+    ]);
+    expect(system.changes).toEqual([]);
+
+    // A package the deployment would create as one that records. Without this check the system
+    // was seen to create the package, with a request of its own making, and to refuse the rest.
+    const empty = new FakeSystem();
+    const second = await deploy(planOf([], head), empty, { newPackages: NEW });
+    expect(second.outcome).toBe('refused');
+    expect(empty.changes).toEqual([]);
+  });
+
+  it('is refused when the request does not exist or is released', async () => {
+    const system = recordingWith(PACKAGE);
+    const plan = planOf(PACKAGE, [...PACKAGE, ...classFiles('ZCL_A', 'result = 1.')]);
+    expect((await deploy(plan, system, { transport: 'REQ-X' })).problems).toEqual([
+      'The transport request REQ-X does not exist in the system.',
+    ]);
+    (system.requests.get('REQ-A') as { released: boolean }).released = true;
+    expect((await deploy(plan, system, { transport: 'REQ-A' })).problems).toEqual([
+      'The transport request REQ-A is released and takes no more changes.',
+    ]);
+    expect(system.changes).toEqual([]);
+  });
+
+  it('is refused when another request holds an object it would change or delete', async () => {
+    const base = [
+      ...PACKAGE,
+      ...classFiles('ZCL_A', 'result = 1.'),
+      ...classFiles('ZCL_B', 'result = 2.'),
+      ...classFiles('ZCL_C', 'result = 3.'),
+    ];
+    const system = recordingWith(base);
+    system.open('REQ-B', 'OTHER');
+    system.held.set('CLAS ZCL_A', 'REQ-B');
+    system.held.set('CLAS ZCL_B', 'REQ-B');
+    // Held by the request of the deployment itself, as after an earlier deployment.
+    system.held.set('CLAS ZCL_C', 'REQ-A');
+    const head = [
+      ...PACKAGE,
+      ...classFiles('ZCL_A', 'result = 11.'),
+      ...classFiles('ZCL_C', 'result = 33.'),
+    ];
+    const report = await deploy(planOf(base, head), system, { transport: 'REQ-A' });
+    expect(report.outcome).toBe('refused');
+    expect(report.problems).toEqual([
+      'CLAS ZCL_A is held by the transport request REQ-B of OTHER, and the system takes changes to it in that request only.',
+      'CLAS ZCL_B is held by the transport request REQ-B of OTHER, and the system takes changes to it in that request only.',
+    ]);
+    expect(system.changes).toEqual([]);
+  });
+
+  it('needs no request when nothing in such a package is written', async () => {
+    const files = [...PACKAGE, ...classFiles('ZCL_A', 'result = 1.')];
+    const system = recordingWith(files);
+    const report = await deploy(planOf([], files), system);
+    expect(report.outcome).toBe('unchanged');
+
+    // Settings of a table alone are a change that is recorded.
+    const table = [...PACKAGE, ...tableFiles('ZPROMO_A', { settings: { TABKAT: '3' } })];
+    const second = recordingWith([...PACKAGE, ...tableFiles('ZPROMO_A')]);
+    expect((await deploy(planOf([], table), second)).outcome).toBe('refused');
+    expect((await deploy(planOf([], table), second, { transport: 'REQ-A' })).outcome).toBe(
+      'deployed',
+    );
+  });
+
+  it('does not create a local package in a package that records', async () => {
+    const system = recordingWith(PACKAGE);
+    const head = [...PACKAGE, ...packageFiles('src/util/', 'Helpers')];
+    const report = await deploy(planOf(PACKAGE, head), system, { transport: 'REQ-A' });
+    expect(report.problems).toEqual([
+      'The package ZPROMO_UTIL would be created as a local package in ZPROMO, which records changes in transport requests. The deployment has to be told the software component and the transport layer of new packages.',
+    ]);
+    expect(system.changes).toEqual([]);
+    const told = await deploy(planOf(PACKAGE, head), system, {
+      transport: 'REQ-A',
+      newPackages: NEW,
+    });
+    expect(told.outcome).toBe('deployed');
+    expect(system.recording.has('ZPROMO_UTIL')).toBe(true);
+  });
+
+  it('takes back a failed deployment in the same request', async () => {
+    const base = [...PACKAGE, ...classFiles('ZCL_A', 'result = 1.')];
+    const system = recordingWith(base);
+    const head = [
+      ...PACKAGE,
+      ...classFiles('ZCL_A', 'SYNTAX ERROR'),
+      ...classFiles('ZCL_NEW', 'result = 2.'),
+    ];
+    const report = await deploy(planOf(base, head), system, { transport: 'REQ-A' });
+    expect(report.outcome).toBe('failed');
+    expect(results(report)).toEqual({ 'CLAS ZCL_A': 'failed', 'CLAS ZCL_NEW': 'withdrawn' });
+    // The request goes on holding the class that was created and removed again.
+    expect(system.held.get('CLAS ZCL_NEW')).toBe('REQ-A');
+    expect(system.objects.has('CLAS ZCL_NEW')).toBe(false);
+  });
+});
+
 describe('the checks after a deployment', () => {
   const files = [
     ...PACKAGE,

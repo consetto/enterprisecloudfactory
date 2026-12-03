@@ -92,6 +92,13 @@ It writes the objects that differ between the two folders, activates them togeth
 that they are active as written, runs the syntax check and the unit tests, and prints the report.
 `--plan` shows what would be written and touches nothing.
 
+A package that records changes needs a transport request: `--transport <request>`, or
+`--new-request '<description>'` to create one first. A deployment without one is refused before
+anything is written. `--software-component <name>` and `--transport-layer <layer>` say how the
+packages are set up that the deployment creates; without them a new package is a local one. At
+ARC-1, limit the key for deployment to the root package with its sub-packages (`ZPROJECT/**`) and
+allow it to write transport requests.
+
 Contract tests check what ECF relies on in the Cloud ALM interfaces against a real tenant. They
 only read, and are skipped unless a tenant is configured:
 
@@ -101,11 +108,16 @@ The file sets `CALM_TENANT`, `CALM_REGION`, `CALM_CLIENT_ID` and `CALM_CLIENT_SE
 tenant, and never commit the file.
 
 The contract tests of the deployment check what ECF relies on in ARC-1 and the SAP system behind
-it. They write: they create, change and delete three classes named `ZCL_ECF_C_*` in the package
-they are given. Run them after every change of the version of ARC-1:
+it. They write: they create, change and delete classes named `ZCL_ECF_C_*` in the package they
+are given. Run them after every change of the version of ARC-1:
 
     ECF_CONTRACT_ARC1_ENV_FILE=/path/to/arc1-env-file ECF_CONTRACT_ARC1_SYSTEM=<NAME> \
       ECF_CONTRACT_ARC1_PACKAGE='<test package>' npm run test:contract
+
+With `ECF_CONTRACT_ARC1_TRANSPORT_PACKAGE='<package that records changes>'` the cases with a
+transport request run as well. The first run creates a request and prints its number; give it to
+later runs as `ECF_CONTRACT_ARC1_TRANSPORT`, because the request goes on holding the test classes
+until it is released.
 
 `/health` says that the process lives, `/ready` that it can work: the database answers and is
 deployed completely. Both answer without sign-in and without detail.

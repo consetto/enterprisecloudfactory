@@ -4,7 +4,9 @@
  *
  *   - an object whose source is refused on creation stays, with an empty template;
  *   - objects activated together are activated all or none;
- *   - a deletion is carried out whether or not something uses the object.
+ *   - a deletion is carried out whether or not something uses the object;
+ *   - a package that records changes takes none without a transport request, and an object that
+ *     an open request holds takes changes in that request only; a deleted object stays held.
  *
  * A source that contains `SYNTAX ERROR` cannot be activated; one that contains `REFUSED` cannot
  * be saved. An object uses another when its active source names it.
@@ -18,10 +20,13 @@ import type {
   ObjectRef,
   ObjectState,
   Outcome,
+  PackageSettings,
   Part,
   PartState,
+  RequestOutcome,
   SourcePart,
   TableSettings,
+  TransportRequest,
   UnitTestResult,
   UsersOutcome,
   ValueDefinition,
@@ -84,6 +89,42 @@ export class FakeSystem implements AbapSession {
   cutUsers = false;
   /** The transport request of each change, by call. */
   readonly transports: (string | undefined)[] = [];
+  /** The packages that record changes in transport requests. */
+  readonly recording = new Set<string>();
+  /** The transport requests, by number. */
+  readonly requests = new Map<
+    string,
+    { description: string; owner: string; released: boolean; target: string | null }
+  >();
+  /** The request that holds an object, by object. */
+  readonly held = new Map<string, string>();
+  /** The settings each package was created with. */
+  readonly packageSettings = new Map<string, PackageSettings | undefined>();
+
+  /** Puts an open transport request into the system. */
+  open(id: string, owner = 'ECF'): void {
+    this.requests.set(id, { description: `Request ${id}`, owner, released: false, target: 'QAS' });
+  }
+
+  /**
+   * What the system does with a change to an object of a package: nothing for a package that
+   * does not record, otherwise it records the change in the request or refuses it.
+   */
+  private record(ref: ObjectRef, packageName: string, options: WriteOptions): Outcome {
+    if (!this.recording.has(packageName)) return ok;
+    if (!options.transport) {
+      return refused(`Package "${packageName}" requires a transport number.`);
+    }
+    const request = this.requests.get(options.transport);
+    if (!request) return refused(`Request ${options.transport} does not exist.`);
+    if (request.released) return refused(`Request ${options.transport} is released.`);
+    const holder = this.held.get(key(ref));
+    if (holder !== undefined && holder !== options.transport) {
+      return refused(`Object ${key(ref)} is already locked in request ${holder}.`);
+    }
+    this.held.set(key(ref), options.transport);
+    return ok;
+  }
 
   /** Puts an active object into the system, as if it had always been there. */
   seed(object: DeployObject): void {
@@ -160,9 +201,25 @@ export class FakeSystem implements AbapSession {
       .map(({ type, name }) => ({ type, name }));
   }
 
-  async create(object: DeployObject, options: WriteOptions): Promise<Outcome> {
+  async create(
+    object: DeployObject,
+    options: WriteOptions & { readonly newPackage?: PackageSettings },
+  ): Promise<Outcome> {
     this.note(`create ${key(object)}`, true, options);
     if (this.objects.has(key(object))) return refused(`${object.name} does already exist.`);
+    if (object.definition.kind === 'package') {
+      this.packageSettings.set(object.name, options.newPackage);
+      const settings = options.newPackage;
+      if (settings?.transportLayer || (settings?.softwareComponent ?? 'LOCAL') !== 'LOCAL') {
+        this.recording.add(object.name);
+      }
+    }
+    const recorded = this.record(
+      object,
+      object.definition.kind === 'package' ? object.name : object.package,
+      options,
+    );
+    if (!recorded.ok) return recorded;
     const stored: Stored = {
       type: object.type,
       name: object.name,
@@ -206,6 +263,8 @@ export class FakeSystem implements AbapSession {
     );
     const stored = this.objects.get(key(object));
     if (!stored) return refused(`${object.name} does not exist.`);
+    const recorded = this.record(object, stored.package, options);
+    if (!recorded.ok) return recorded;
     const seen = stored.draft?.get(part.part) ?? stored.active?.get(part.part);
     if (
       options.expected !== undefined &&
@@ -229,6 +288,8 @@ export class FakeSystem implements AbapSession {
       return refused('Not an object with values.');
     }
     if (object.description.includes('REFUSED')) return refused('The values could not be saved.');
+    const recorded = this.record(object, stored.package, options);
+    if (!recorded.ok) return recorded;
     stored.draftValues = object.definition;
     return ok;
   }
@@ -247,6 +308,8 @@ export class FakeSystem implements AbapSession {
     const stored = this.objects.get(key(table));
     if (!stored?.activated) return refused('The table is not active.');
     if (settings.dataClass === 'REFUSED') return refused('The data class is not known.');
+    const recorded = this.record(table, stored.package, options);
+    if (!recorded.ok) return recorded;
     stored.settings = settings;
     return ok;
   }
@@ -285,8 +348,61 @@ export class FakeSystem implements AbapSession {
   async delete(ref: ObjectRef, options: WriteOptions): Promise<Outcome> {
     this.note(`delete ${key(ref)}`, true, options);
     if (this.undeletable.has(key(ref))) return refused('The object is locked.');
-    if (!this.objects.delete(key(ref))) return refused(`${ref.name} does not exist.`);
+    const stored = this.objects.get(key(ref));
+    if (!stored) return refused(`${ref.name} does not exist.`);
+    // The deletion is recorded as well, and the request goes on holding the object.
+    const recorded = this.record(ref, stored.package, options);
+    if (!recorded.ok) return recorded;
+    this.objects.delete(key(ref));
     return ok;
+  }
+
+  async records(packageName: string): Promise<boolean> {
+    this.note(`records ${packageName}`, false);
+    return this.recording.has(packageName);
+  }
+
+  async heldBy(ref: ObjectRef): Promise<{ request: string; owner: string | null } | null> {
+    this.note(`held ${key(ref)}`, false);
+    const request = this.held.get(key(ref));
+    if (request === undefined) return null;
+    return { request, owner: this.requests.get(request)?.owner ?? null };
+  }
+
+  async request(id: string): Promise<TransportRequest | null> {
+    this.note(`request ${id}`, false);
+    const request = this.requests.get(id);
+    if (!request) return null;
+    return {
+      id,
+      description: request.description,
+      owner: request.owner,
+      modifiable: !request.released,
+      target: request.target,
+      tasks: [`${id}-TASK`],
+      objects: [...this.held]
+        .filter(([, holder]) => holder === id)
+        .map(([held]) => {
+          const [type = '', name = ''] = held.split(' ');
+          return { type, name, whole: true };
+        }),
+    };
+  }
+
+  async createRequest(request: {
+    readonly description: string;
+    readonly package?: string;
+    readonly transportLayer?: string;
+  }): Promise<RequestOutcome> {
+    const id = `REQ${this.requests.size + 1}`;
+    this.note(`request ${id} created`, true);
+    this.requests.set(id, {
+      description: request.description,
+      owner: 'ECF',
+      released: false,
+      target: request.package || request.transportLayer ? 'QAS' : null,
+    });
+    return { ok: true, request: (await this.request(id)) as TransportRequest };
   }
 
   async users(ref: ObjectRef): Promise<UsersOutcome> {

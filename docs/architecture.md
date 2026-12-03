@@ -506,7 +506,7 @@ For a revision ECF committed itself, the step:
 1. Reads the revision and the base of its branch from the git provider as files, and the manifest from the protected ref.
 2. Computes the changed objects from the difference between the two (DEP-21) and plans what to write and what to delete. It stops here, before the system is touched, when a changed object is of a type that cannot be written, when the translation refuses its metadata, or when an object moved to another package.
 3. Checks what the files do not say: the work item is still open in Cloud ALM (DEP-08); no other open run has deployed a different version of the same object to this system (RUN-13); the system has a role the template allows for this revision (D34).
-4. Reads what the system has of each object and decides per object: create, change, activate only, or nothing. It stops without writing when an object is in another package in the system than in the files, when the package of a new object does not exist, or when an object that is to be deleted is used by an object the revision does not touch (DEP-04).
+4. Reads what the system has of each object and decides per object: create, change, activate only, or nothing. It stops without writing when an object is in another package in the system than in the files, when the package of a new object does not exist, or when an object that is to be deleted is used by an object the revision does not touch (DEP-04). Where a package records changes in transport requests, it also stops when it was given no request, when the request does not exist or is released, or when another open request holds an object it would write or delete (DEP-07, RUN-13).
 5. Writes in dependency order: only the parts that differ, and a part only if it is still as it was read. Then it reads back that the system stored what was written.
 6. Activates everything it wrote in one activation, and reads again that the active version of each object is the one that was written. What the activation reports is not relied on.
 7. Writes the technical settings of tables, then deletes, asking for the users of each object once more.
@@ -528,15 +528,31 @@ port with ARC-1's tools and is the only package that speaks to ARC-1. Where ARC-
 the answer is read as JSON; an activation is answered in sentences, so the adapter relies on whether
 the call failed and on the state read afterwards.
 
+**Transport requests.** The request of the work item is given to the deployment and passed on
+with every change. ECF creates a request for a package, so that it takes the target of that
+package's transport layer; a request without that target is refused by the system. The system
+holds an object in the open request that recorded a change to it, and takes further changes in
+that request only, also after the object was deleted. So one work item keeps one request until it
+is released, and two open runs cannot change the same object in a package that records. Besides
+the objects written, the system records what it generates for them (section 12.4).
+
+**New packages.** abapGit's files do not say in which software component and transport layer a
+package is, because that belongs to the system. A deployment is therefore told both for the
+packages it creates in a system; without them a new package is a local one. It refuses to create a
+local package inside one that records changes. At ARC-1 the key for deployment is limited to the
+root package of the project with its sub-packages (`ZPROJECT/**`).
+
 The installation names each system with its role, sandbox or development, the address of ARC-1 for
 it, and the keys: one that reads, for agents (AD-18), and one for deployment. A system without a
 role is no target. Which revisions may go to a system of which role is decided by the template: a
 sandbox by default; the development system only for an approved revision, unless the template
 allows otherwise (D34).
 
-Built on 2026-12-03: steps 2 and 4 to 9, and the configuration of the systems. Until revisions come
-from the git provider, `dev/deploy.ts` deploys the difference between two folders. Steps 1 and 3
-come with the executor of the step, once the GitHub adapter exists.
+Built on 2026-12-03: steps 2 and 4 to 9, transport requests and new packages as above, and the
+configuration of the systems. Until revisions come from the git provider, `dev/deploy.ts` deploys
+the difference between two folders. Steps 1 and 3 come with the executor of the step, once the
+GitHub adapter exists; it also decides when a request is created for a work item and where the
+settings for new packages are kept (GIT-09).
 
 ### 7.6 Human decisions
 
@@ -1029,17 +1045,32 @@ ARC-1 1.11.0, in the local package `$ECF_T1`, from folders of abapGit files:
 - A deletion of a class that another class outside the revision uses was refused before anything
   was written. Deleting all objects again, in the reverse order of writing, left nothing behind.
 
+The same revisions were then deployed to a package that records changes, `ZECF_T1` (software
+component HOME, transport layer ZDEV with the target DEV), with a transport request:
+
+- The deployment created the package itself, with the software component and transport layer it
+  was told, and the 14 objects: 43 seconds. The request recorded the package and all 14 objects,
+  and three entries the system made itself: the service group and the authorization defaults that
+  belong to the service binding, and the technical settings of the table.
+- Changes with a deletion, a compile error with a new class, a source the system refused, a
+  failing unit test with an ATC finding, and deleting everything went as in the local package. A
+  class that was deleted was created again in the same request.
+- A sub-package with a class was created inside the package: 4 seconds.
+- Without a request, with one that does not exist, with a released one, and with a second open
+  request while the first held the objects, the deployment was refused before anything was
+  written, in 2 to 3 seconds.
+
 These cases are kept as tests: against a stand-in for the system that behaves as A4H was seen to,
-and, where a system is configured, as contract tests against it (seven cases with three classes,
-26 seconds on A4H).
+and, where a system is configured, as contract tests against it (eleven cases with five classes, 45
+seconds on A4H; four of them need a package that records changes).
 
 Not built or not tested yet in the deployment:
 
-- The transport request of the work item (DEP-07) is passed on with every change, but ECF neither
-  finds nor creates it, and no transportable package was written to: A4H has only the local test
-  package.
-- Creating a package is built and was not tried on A4H, whose key for deployment is limited to
-  the test package. Deleting a package and moving an object to another package are refused.
+- Which request belongs to a work item (DEP-07): creating a request and deploying with one are
+  built, the step executor decides when. ECF does not check afterwards that the request recorded
+  each object; a change to an object that came with an earlier, released request may be recorded
+  as parts of the object, which was not tried.
+- Deleting a package and moving an object to another package are refused.
 - Behaviour definitions and structures are written like the other source objects and were not
   tried on A4H. A service binding is written and not published.
 - The description of an existing source object is not changed, and a part of a class that the
@@ -1294,6 +1325,28 @@ Seen while the deployment was built (2026-12-03, ARC-1 1.11.0 on A4H):
   data element and its domain do.
 - **An activation is answered in sentences**, the other operations as JSON. ECF relies on whether
   the call failed and on the state it reads afterwards.
+
+Seen with a package that records changes (2026-12-03, ARC-1 1.11.0 on A4H):
+
+- **A package created without a transport request gets one the system makes itself.** Creating
+  `ZECF_T1` in a transport layer without naming a request succeeded, and the system put the package
+  into a new request called "Generated Request for Change Recording". The objects after it were
+  refused. A deployment therefore checks for the request before it writes anything.
+- **A request created for a transport layer alone has no target**, and the system refuses such a
+  request for a package of that layer. A request created for the package, or with the target of
+  the layer named, has it. The list of requests shows no target; reading the single request does.
+- **An open request holds the objects it recorded.** A write with another request was refused
+  ("already locked in request"). The request goes on holding an object after it was deleted, and a
+  class that a failed deployment created and removed again stays in the request as an entry.
+- **A request given with a change to a local package is ignored**; nothing is recorded.
+- **Whether a package records changes** is answered by ARC-1's transport check for the package. For
+  a package that does not exist it answers that nothing is recorded, so existence is checked apart.
+- **A request cannot be deleted while it holds objects**; ARC-1 can strip them first. ECF does not
+  delete requests.
+
+Left on A4H: the packages `ZECF_T1` and `ZECF_T1_UTIL`, empty; the open request `A4HK900164`, which
+holds the deleted test objects and both packages; the open request `A4HK900172` of the contract
+tests, to be given to later runs.
 
 Test objects left on A4H in `$ECF_T1`: classes `ZCL_ECF_D1A`, `D1B`, `D2A`, `D2C` (uses the deleted
 `D2B`), `D2D`, `D7`, `D9A` to `D9E` (`D9E` an empty draft), tables `ZECF_D8` (active with a client

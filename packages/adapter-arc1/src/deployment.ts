@@ -22,11 +22,14 @@ import type {
   ObjectRef,
   ObjectState,
   Outcome,
+  PackageSettings,
   Part,
   PartState,
+  RequestOutcome,
   Severity,
   SourcePart,
   TableSettings,
+  TransportRequest,
   UnitTestResult,
   UsersOutcome,
   ValueDefinition,
@@ -35,7 +38,10 @@ import type {
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { type Arc1Connection, checkConnection, connect, reasonOf } from './connection.ts';
 
-/** The tools of ARC-1 a deployment uses. Packages are created with `SAPManage`. */
+/**
+ * The tools of ARC-1 a deployment uses. Packages are created with `SAPManage`. `SAPTransport`
+ * says whether a package records changes and which request holds an object, and creates requests.
+ */
 export const DEPLOYMENT_TOOLS: readonly string[] = [
   'SAPSearch',
   'SAPRead',
@@ -43,6 +49,7 @@ export const DEPLOYMENT_TOOLS: readonly string[] = [
   'SAPActivate',
   'SAPDiagnose',
   'SAPNavigate',
+  'SAPTransport',
   'SAPManage',
 ];
 
@@ -384,7 +391,10 @@ class Arc1Session implements AbapSession {
     return [...seen.values()];
   }
 
-  async create(object: DeployObject, options: WriteOptions): Promise<Outcome> {
+  async create(
+    object: DeployObject,
+    options: WriteOptions & { readonly newPackage?: PackageSettings },
+  ): Promise<Outcome> {
     const { definition } = object;
     const transport = options.transport ? { transport: options.transport } : {};
     if (definition.kind === 'package') {
@@ -396,6 +406,12 @@ class Arc1Session implements AbapSession {
         name: object.name,
         description: object.description,
         ...(definition.parent ? { superPackage: definition.parent } : {}),
+        ...(options.newPackage?.softwareComponent
+          ? { softwareComponent: options.newPackage.softwareComponent }
+          : {}),
+        ...(options.newPackage?.transportLayer
+          ? { transportLayer: options.newPackage.transportLayer }
+          : {}),
         ...transport,
       });
     }
@@ -577,6 +593,103 @@ class Arc1Session implements AbapSession {
       users.set(`${type} ${name}`, { type, name, package: text(usage, 'packageName') || null });
     }
     return { users: [...users.values()], complete: found.truncated !== true };
+  }
+
+  async records(packageName: string): Promise<boolean> {
+    const answer = jsonOf(
+      await this.read('SAPTransport', {
+        action: 'check',
+        type: 'DEVC',
+        name: packageName,
+        package: packageName,
+      }),
+    ) as Json;
+    return flag(answer, 'transportRequired');
+  }
+
+  async heldBy(ref: ObjectRef): Promise<{ request: string; owner: string | null } | null> {
+    // The action is named `history` in ARC-1 and gives the request that holds the object now.
+    const answer = jsonOf(
+      await this.read('SAPTransport', { action: 'history', type: ref.type, name: ref.name }),
+    ) as Json;
+    const request = text(answer, 'lockedTransport');
+    if (request === '') return null;
+    const row = list(answer.relatedTransports).find((related) => text(related, 'id') === request);
+    return { request, owner: text(row, 'owner') || null };
+  }
+
+  async request(id: string): Promise<TransportRequest | null> {
+    const answer = await this.call('SAPTransport', { action: 'get', id }, READ_TIMEOUT_MS);
+    if (answer.failed) {
+      if (/status 404|does not exist/i.test(answer.text)) return null;
+      throw new Error(`SAPTransport failed: ${reasonOf(answer.text)}`);
+    }
+    const row = jsonOf(answer.text) as Json;
+    const tasks = list(row.tasks);
+    const objects = new Map<string, ObjectRef & { whole: boolean }>();
+    for (const holder of [row, ...tasks]) {
+      for (const entry of list(holder.objects)) {
+        const whole = text(entry, 'pgmid') === 'R3TR';
+        if (!whole && text(entry, 'pgmid') !== 'LIMU') continue;
+        const ref = { type: text(entry, 'type'), name: text(entry, 'name'), whole };
+        objects.set(`${text(entry, 'pgmid')} ${ref.type} ${ref.name}`, ref);
+      }
+    }
+    return {
+      id: text(row, 'id') || id,
+      description: text(row, 'description'),
+      owner: text(row, 'owner'),
+      // `D` modifiable, `L` modifiable and protected; everything else is being released or is.
+      modifiable: ['D', 'L'].includes(text(row, 'status')),
+      target: text(row, 'target') || null,
+      tasks: tasks.map((task) => text(task, 'id')).filter((task) => task !== ''),
+      objects: [...objects.values()],
+    };
+  }
+
+  async createRequest(request: {
+    readonly description: string;
+    readonly package?: string;
+    readonly transportLayer?: string;
+  }): Promise<RequestOutcome> {
+    const input: Record<string, unknown> = { action: 'create', description: request.description };
+    if (request.package) {
+      input.package = request.package;
+    } else if (request.transportLayer) {
+      // A request made for a layer alone gets no target (seen with ARC-1 1.11.0 on A4H), and the
+      // system refuses a request without target for a package of that layer. So the target of
+      // the layer is looked up and given.
+      const layers = list(
+        (jsonOf(await this.read('SAPTransport', { action: 'layers' })) as Json).transportLayers,
+      );
+      const layer = layers.find(
+        (candidate) =>
+          text(candidate, 'name').toUpperCase() === request.transportLayer?.toUpperCase(),
+      );
+      if (!layer) {
+        return {
+          ok: false,
+          message: `The system has no transport layer ${request.transportLayer}.`,
+        };
+      }
+      if (text(layer, 'target') !== '') input.target = text(layer, 'target');
+    }
+    let answer: { failed: boolean; text: string };
+    try {
+      answer = await this.call('SAPTransport', input, WRITE_TIMEOUT_MS);
+    } catch (error) {
+      return { ok: false, message: `The call did not return: ${reasonOf(error)}` };
+    }
+    if (answer.failed) return { ok: false, message: said(answer.text) };
+    const id = /Created transport request:\s*([A-Z0-9]+)/i.exec(answer.text)?.[1];
+    const created = id ? await this.request(id) : null;
+    if (!created) {
+      return {
+        ok: false,
+        message: `ARC-1 answered in a form ECF does not know: ${said(answer.text)}`,
+      };
+    }
+    return { ok: true, request: created };
   }
 
   async syntax(

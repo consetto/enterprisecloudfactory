@@ -108,6 +108,39 @@ export interface WriteOptions {
   readonly transport?: string;
 }
 
+/**
+ * How a package that a deployment creates is set up in a system. The files do not say it: abapGit
+ * leaves it out, because it belongs to the system and not to the development.
+ */
+export interface PackageSettings {
+  /** For example `HOME`. Without it the package is a local one. */
+  readonly softwareComponent?: string;
+  /** With it, changes in the package are recorded in transport requests of this layer. */
+  readonly transportLayer?: string;
+}
+
+/** A transport request, as far as a deployment needs to know it. */
+export interface TransportRequest {
+  readonly id: string;
+  readonly description: string;
+  readonly owner: string;
+  /** Whether it still takes changes. A released request does not. */
+  readonly modifiable: boolean;
+  /** Where it goes when it is released. Nothing for a request that stays in the system. */
+  readonly target: string | null;
+  /** Its tasks. The system names a change by the request or by a task of it. */
+  readonly tasks: readonly string[];
+  /**
+   * What it records, in its tasks as well. `whole` says that the entry is the object and not a
+   * part of it. The system adds entries of its own, for what it generates for an object.
+   */
+  readonly objects: readonly (ObjectRef & { readonly whole: boolean })[];
+}
+
+export type RequestOutcome =
+  | { readonly ok: true; readonly request: TransportRequest }
+  | { readonly ok: false; readonly message: string };
+
 export interface ActivationOutcome {
   readonly ok: boolean;
   /** What the system said about the activation as a whole. */
@@ -162,8 +195,15 @@ export interface AbapSession {
   /** The objects of which the system holds a version that is not active. */
   inactive(): Promise<readonly ObjectRef[]>;
 
-  /** Creates the object: with its main source, its values, or as a package. */
-  create(object: DeployObject, options: WriteOptions): Promise<Outcome>;
+  /**
+   * Creates the object: with its main source, its values, or as a package.
+   *
+   * @param options.newPackage For a package: how it is set up in this system.
+   */
+  create(
+    object: DeployObject,
+    options: WriteOptions & { readonly newPackage?: PackageSettings },
+  ): Promise<Outcome>;
   /**
    * Writes one part of the source of an object that exists.
    *
@@ -184,6 +224,34 @@ export interface AbapSession {
   activate(refs: readonly ObjectRef[]): Promise<ActivationOutcome>;
   delete(ref: ObjectRef, options: WriteOptions): Promise<Outcome>;
   users(ref: ObjectRef): Promise<UsersOutcome>;
+
+  /**
+   * Whether the system records changes to the objects of the package in transport requests. A
+   * local package does not, and neither does a package that does not exist.
+   */
+  records(packageName: string): Promise<boolean>;
+  /**
+   * The transport request that holds the object, where one does: an open request in which a
+   * change to the object was recorded. The system then takes changes to the object in that
+   * request only. An object that was deleted is held until the request is released.
+   */
+  heldBy(
+    ref: ObjectRef,
+  ): Promise<{ readonly request: string; readonly owner: string | null } | null>;
+  /** The transport request, or nothing when the system has none of that number. */
+  request(id: string): Promise<TransportRequest | null>;
+  /**
+   * Creates a transport request that goes where the changes of a package go.
+   *
+   * @param request.package A package that exists. The request takes the target of its layer.
+   * @param request.transportLayer Used without a package, for a package that is yet to be
+   *   created.
+   */
+  createRequest(request: {
+    readonly description: string;
+    readonly package?: string;
+    readonly transportLayer?: string;
+  }): Promise<RequestOutcome>;
 
   /**
    * The system's syntax check of the stored source, in the order of `refs`. Nothing for an object

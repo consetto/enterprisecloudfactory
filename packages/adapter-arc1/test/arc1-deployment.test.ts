@@ -324,6 +324,13 @@ describe('writing through ARC-1', () => {
     const { system, calls } = arc1(() => 'Created package.');
     const session = await system.open();
     expect(await session.create(devc, {})).toEqual({ ok: true });
+    // In a system where packages record changes: with what the system wants for a new one.
+    expect(
+      await session.create(devc, {
+        transport: 'A4HK900164',
+        newPackage: { softwareComponent: 'HOME', transportLayer: 'ZDEV' },
+      }),
+    ).toEqual({ ok: true });
     expect(calls).toEqual([
       {
         tool: 'SAPManage',
@@ -332,6 +339,18 @@ describe('writing through ARC-1', () => {
           name: 'ZPROMO_UTIL',
           description: 'Helpers',
           superPackage: 'ZPROMO',
+        },
+      },
+      {
+        tool: 'SAPManage',
+        input: {
+          action: 'create_package',
+          name: 'ZPROMO_UTIL',
+          description: 'Helpers',
+          superPackage: 'ZPROMO',
+          softwareComponent: 'HOME',
+          transportLayer: 'ZDEV',
+          transport: 'A4HK900164',
         },
       },
     ]);
@@ -673,11 +692,157 @@ describe('the checks through ARC-1', () => {
   });
 });
 
+describe('transport requests through ARC-1', () => {
+  it('asks whether a package records changes, and which request holds an object', async () => {
+    const { system, calls } = arc1((_tool, input) => {
+      if (input.action === 'check') {
+        return JSON.stringify({
+          operation: 'create',
+          package: input.package,
+          transportRequired: input.package === 'ZPROMO',
+          isLocal: input.package !== 'ZPROMO',
+          deliveryUnit: input.package === 'ZPROMO' ? 'HOME' : 'LOCAL',
+        });
+      }
+      return input.name === 'ZCL_PROMO'
+        ? JSON.stringify({
+            lockedTransport: 'A4HK900164',
+            relatedTransports: [
+              { id: 'A4HK900100', owner: 'OTHER', status: 'D' },
+              { id: 'A4HK900164', owner: 'DEVELOPER', status: 'D' },
+            ],
+          })
+        : // An object that does not exist, or that no request holds.
+          JSON.stringify({ lockStatusUnknown: true, relatedTransports: [] });
+    });
+    const session = await system.open();
+    expect(await session.records('ZPROMO')).toBe(true);
+    expect(await session.records('$PROMO')).toBe(false);
+    expect(await session.heldBy({ type: 'CLAS', name: 'ZCL_PROMO' })).toEqual({
+      request: 'A4HK900164',
+      owner: 'DEVELOPER',
+    });
+    expect(await session.heldBy({ type: 'CLAS', name: 'ZCL_NEW' })).toBeNull();
+    expect(calls.map((call) => call.input)).toEqual([
+      { action: 'check', type: 'DEVC', name: 'ZPROMO', package: 'ZPROMO' },
+      { action: 'check', type: 'DEVC', name: '$PROMO', package: '$PROMO' },
+      { action: 'history', type: 'CLAS', name: 'ZCL_PROMO' },
+      { action: 'history', type: 'CLAS', name: 'ZCL_NEW' },
+    ]);
+    await session.close();
+  });
+
+  it('reads a request with what its tasks record, and tells one that is released', async () => {
+    const { system } = arc1((_tool, input) => {
+      if (input.id === 'A4HK999999') {
+        return {
+          text: 'ADT API error: status 404 at /sap/bc/adt/cts/transportrequests/A4HK999999: Resource Transport Request/Task A4HK999999 does not exist.',
+          isError: true,
+        };
+      }
+      if (input.id === 'A4HK900001') return { text: 'The system is not available.', isError: true };
+      return JSON.stringify({
+        id: input.id,
+        description: 'Promotions',
+        owner: 'DEVELOPER',
+        status: input.id === 'A4HK900154' ? 'R' : 'D',
+        type: 'K',
+        target: input.id === 'A4HK900154' ? '' : 'DEV',
+        tasks: [
+          {
+            id: 'A4HK900165',
+            status: 'D',
+            objects: [
+              { pgmid: 'R3TR', type: 'CLAS', name: 'ZCL_PROMO', locked: true },
+              { pgmid: 'LIMU', type: 'TABT', name: 'ZPROMO_A', locked: true },
+            ],
+          },
+        ],
+        // What the system notes about the release is no object.
+        requestObjects: [{ pgmid: 'CORR', type: 'RELE', name: 'A4HK900165 20261125' }],
+      });
+    });
+    const session = await system.open();
+    expect(await session.request('A4HK900164')).toEqual({
+      id: 'A4HK900164',
+      description: 'Promotions',
+      owner: 'DEVELOPER',
+      modifiable: true,
+      target: 'DEV',
+      tasks: ['A4HK900165'],
+      objects: [
+        { type: 'CLAS', name: 'ZCL_PROMO', whole: true },
+        { type: 'TABT', name: 'ZPROMO_A', whole: false },
+      ],
+    });
+    expect(await session.request('A4HK900154')).toMatchObject({ modifiable: false, target: null });
+    expect(await session.request('A4HK999999')).toBeNull();
+    await expect(session.request('A4HK900001')).rejects.toThrow('SAPTransport failed');
+    await session.close();
+  });
+
+  it('creates a request for a package, or with the target of the layer of a package to come', async () => {
+    const { system, calls } = arc1((_tool, input) => {
+      if (input.action === 'layers') {
+        return JSON.stringify({
+          transportLayers: [
+            { name: '', description: 'Local' },
+            { name: 'ZDEV', description: 'Development', target: 'DEV' },
+          ],
+        });
+      }
+      if (input.action === 'create') {
+        return input.description === 'Refused'
+          ? { text: 'No authorization to create requests.', isError: true }
+          : 'Created transport request: A4HK900164\nTasks: 1\nTransport target: DEV (gCTS generated)';
+      }
+      return JSON.stringify({
+        id: input.id,
+        description: 'Promotions',
+        status: 'D',
+        target: 'DEV',
+      });
+    });
+    const session = await system.open();
+    expect(await session.createRequest({ description: 'Promotions', package: 'ZPROMO' })).toEqual({
+      ok: true,
+      request: {
+        id: 'A4HK900164',
+        description: 'Promotions',
+        owner: '',
+        modifiable: true,
+        target: 'DEV',
+        tasks: [],
+        objects: [],
+      },
+    });
+    expect(
+      await session.createRequest({ description: 'Promotions', transportLayer: 'zdev' }),
+    ).toMatchObject({ ok: true });
+    expect(await session.createRequest({ description: 'P', transportLayer: 'ZQAS' })).toEqual({
+      ok: false,
+      message: 'The system has no transport layer ZQAS.',
+    });
+    expect(await session.createRequest({ description: 'Refused', package: 'ZPROMO' })).toEqual({
+      ok: false,
+      message: 'No authorization to create requests.',
+    });
+    expect(
+      calls.filter((call) => call.input.action === 'create').map((call) => call.input),
+    ).toEqual([
+      { action: 'create', description: 'Promotions', package: 'ZPROMO' },
+      { action: 'create', description: 'Promotions', target: 'DEV' },
+      { action: 'create', description: 'Refused', package: 'ZPROMO' },
+    ]);
+    await session.close();
+  });
+});
+
 describe('a deployment session', () => {
   it('is not opened when ARC-1 does not offer the tools a deployment needs', async () => {
     const { system } = arc1(() => 'never', ['SAPSearch', 'SAPRead', 'SAPNavigate', 'SAPContext']);
     await expect(system.open()).rejects.toThrow(
-      "ARC-1 does not offer ECF the tools a deployment to the SAP system A4H needs: SAPWrite, SAPActivate, SAPDiagnose. Check the profile of ECF's deployment key at ARC-1.",
+      "ARC-1 does not offer ECF the tools a deployment to the SAP system A4H needs: SAPWrite, SAPActivate, SAPDiagnose, SAPTransport. Check the profile of ECF's deployment key at ARC-1.",
     );
   });
 });

@@ -612,7 +612,7 @@ Assumptions:
 | A1 | Customers that want system checks before the development system provide a sandbox. |
 | A2 | Customers operate the CI runners their pipelines run on. For ABAP the runners need no network access to an SAP system (D45); for other technologies they need access to the runtimes they deploy to. |
 | A3 | The scale figures in NFR-11. |
-| A4 | Customers operate ARC-1 where it reaches their SAP systems and give ECF keys for it: for the systems ECF deploys to, a key that may write to the packages of the project (D45); for those and for the systems after development whose transport state ECF shall show, a key that reads (D27, D44). |
+| A4 | Customers operate ARC-1 where it reaches their SAP systems and give ECF keys for it: for the systems ECF deploys to, a key that may write to the packages of the project, with their sub-packages, and create transport requests (D45); for those and for the systems after development whose transport state ECF shall show, a key that reads (D27, D44). |
 | A5 | The identity provider in front of ECF delivers the email address that Cloud ALM uses for the same person (D30, S11). |
 
 Constraints from the feasibility study that the design cannot remove: F4, F6, F7, F8, F9, F15 and,

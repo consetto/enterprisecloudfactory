@@ -30,6 +30,7 @@ import type {
   Finding,
   ObjectRef,
   ObjectState,
+  PackageSettings,
   SourcePart,
   TableSettings,
   ValueDefinition,
@@ -39,6 +40,8 @@ import type {
 export interface DeployOptions {
   /** The transport request for packages that record changes. */
   readonly transport?: string;
+  /** How the packages are set up that the deployment creates. Local packages without it. */
+  readonly newPackages?: PackageSettings;
   /** The checks to run after a deployment that succeeded. All but the ATC by default. */
   readonly checks?: {
     readonly syntax?: boolean;
@@ -201,6 +204,14 @@ const sameSettings = (a: TableSettings, b: TableSettings) =>
 
 const reasonOf = (error: unknown) =>
   (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').slice(0, 500);
+
+/**
+ * Whether a package that is created with these settings records changes: one in a software
+ * component other than the local one, or with a transport layer.
+ */
+const recordsWhenNew = (settings: PackageSettings | undefined): boolean =>
+  (settings?.transportLayer ?? '') !== '' ||
+  !['', 'LOCAL'].includes((settings?.softwareComponent ?? '').toUpperCase());
 
 type Action = 'create' | 'change' | 'activate' | 'none';
 
@@ -395,6 +406,75 @@ export async function deploy(
       }
       deletable.push(ref);
     }
+
+    // A package that records changes takes them in a transport request only, and an object that
+    // an open request holds in that request only (requirements DEP-07, RUN-13).
+    const newPackages = new Map(
+      looked
+        .filter((entry) => entry.object.definition.kind === 'package' && entry.action === 'create')
+        .map((entry) => [entry.object.name, entry.object.definition] as const),
+    );
+    const known = new Map<string, boolean>();
+    const records = async (name: string): Promise<boolean> => {
+      let answer = known.get(name);
+      if (answer === undefined) {
+        answer = newPackages.has(name)
+          ? recordsWhenNew(options.newPackages)
+          : await session.records(name);
+        known.set(name, answer);
+      }
+      return answer;
+    };
+    for (const [name, definition] of newPackages) {
+      const parent = definition.kind === 'package' ? definition.parent : null;
+      if (parent !== null && !recordsWhenNew(options.newPackages) && (await records(parent))) {
+        problems.push(
+          `The package ${name} would be created as a local package in ${parent}, which records changes in transport requests. The deployment has to be told the software component and the transport layer of new packages.`,
+        );
+      }
+    }
+    const recorded: (ObjectRef & { readonly package: string })[] = [];
+    for (const { object, action } of looked) {
+      const packageName = object.definition.kind === 'package' ? object.name : object.package;
+      if (!(await records(packageName))) continue;
+      let writes = action === 'create' || action === 'change';
+      if (!writes && object.type === 'TABL' && object.settings !== undefined) {
+        const current = await session.settings(object);
+        writes = current === null || !sameSettings(current, object.settings);
+      }
+      if (writes) recorded.push({ type: object.type, name: object.name, package: packageName });
+    }
+    for (const ref of deletable) {
+      if (await records(ref.package)) recorded.push(ref);
+    }
+    if (recorded.length > 0) {
+      const packages = [...new Set(recorded.map((ref) => ref.package))].sort();
+      const named =
+        packages.length === 1
+          ? `The package ${packages[0]} records`
+          : `The packages ${packages.join(', ')} record`;
+      const request = options.transport ? await session.request(options.transport) : null;
+      if (!options.transport) {
+        problems.push(
+          `${named} changes in transport requests, and the deployment was given no transport request.`,
+        );
+      } else if (request === null) {
+        problems.push(`The transport request ${options.transport} does not exist in the system.`);
+      } else if (!request.modifiable) {
+        problems.push(
+          `The transport request ${options.transport} is released and takes no more changes.`,
+        );
+      } else {
+        const own = new Set([request.id, ...request.tasks].map((id) => id.toUpperCase()));
+        for (const ref of recorded) {
+          const held = await session.heldBy(ref);
+          if (held === null || own.has(held.request.toUpperCase())) continue;
+          problems.push(
+            `${keyOf(ref)} is held by the transport request ${held.request}${held.owner ? ` of ${held.owner}` : ''}, and the system takes changes to it in that request only.`,
+          );
+        }
+      }
+    }
   } catch (error) {
     problems.push(`The system could not be read: ${reasonOf(error)}`);
   }
@@ -517,7 +597,12 @@ export async function deploy(
       const { object } = entry;
       const { definition } = object;
       if (entry.action === 'create') {
-        const outcome = await session.create(object, write);
+        const outcome = await session.create(
+          object,
+          definition.kind === 'package' && options.newPackages
+            ? { ...write, newPackage: options.newPackages }
+            : write,
+        );
         if (!outcome.ok) {
           // The system may have kept the object without what was refused. Then it is this
           // deployment's to remove.
