@@ -7,6 +7,9 @@ import { configuredClaude, publicUrl } from './agents/claude.ts';
 import { RequirementReviewExecutor } from './agents/requirement-review.ts';
 import { configuredConnection, createWorkItemPort } from './cloud-alm/connection.ts';
 import {
+  deploymentTarget,
+  deploymentTargetNames,
+  setDeploymentTarget,
   setStepExecutor,
   setSystemPort,
   setTemplateSource,
@@ -19,7 +22,7 @@ import {
 } from './ports.ts';
 import { readinessHandler } from './readiness.ts';
 import { unsafeSignIn } from './start-up-checks.ts';
-import { configuredSystems } from './systems/connection.ts';
+import { configuredDeploymentTargets, configuredSystems } from './systems/connection.ts';
 import { FolderTemplates } from './templates/source.ts';
 
 const LOG = cds.log('ecf');
@@ -72,6 +75,17 @@ cds.once('served', async () => {
   }
   if (systemNames().length > 0) {
     LOG.info('agents may read SAP systems through ARC-1', { systems: systemNames() });
+  }
+  // The SAP systems ECF may deploy to, each with the role the installation gave it.
+  const deployment = configuredDeploymentTargets();
+  for (const problem of deployment.problems) LOG.warn(problem);
+  for (const [name, target] of deployment.targets) {
+    if (!deploymentTarget(name)) setDeploymentTarget(name, target);
+  }
+  if (deploymentTargetNames().length > 0) {
+    LOG.info('ECF may deploy to SAP systems through ARC-1', {
+      systems: deploymentTargetNames().map((name) => `${name} (${deploymentTarget(name)?.role})`),
+    });
   }
   // Agent steps in the backend need a key for the model. Without one they cannot run, and a
   // template that has one is refused when it is activated.

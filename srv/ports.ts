@@ -6,6 +6,7 @@
  * separately and must still see the same ports.
  */
 import type { PersonDirectory, StepExecutor, SystemPort, WorkItemPort } from '@ecf/core';
+import type { DeploymentTarget } from './systems/connection.ts';
 import type { TemplateSource } from './templates/source.ts';
 
 interface Ports {
@@ -16,13 +17,15 @@ interface Ports {
   templates?: TemplateSource;
   /** The SAP systems agents may read, by the name the installation gives each. */
   systems: Map<string, SystemPort>;
+  /** The SAP systems ECF may deploy to, by the same names. */
+  targets: Map<string, DeploymentTarget>;
 }
 
 const KEY = Symbol.for('ecf.ports');
 const holder = globalThis as { [KEY]?: Ports };
 
 function ports(): Ports {
-  holder[KEY] ??= { executors: new Map(), systems: new Map() };
+  holder[KEY] ??= { executors: new Map(), systems: new Map(), targets: new Map() };
   return holder[KEY];
 }
 
@@ -82,4 +85,18 @@ export function systemNames(): string[] {
 export function setSystemPort(name: string, port: SystemPort | undefined): void {
   if (port === undefined) ports().systems.delete(name);
   else ports().systems.set(name, port);
+}
+
+/** The SAP system of this name as ECF may deploy to it, or nothing when it may not. */
+export function deploymentTarget(name: string): DeploymentTarget | undefined {
+  return ports().targets.get(name);
+}
+
+export function deploymentTargetNames(): string[] {
+  return [...ports().targets.keys()].sort();
+}
+
+export function setDeploymentTarget(name: string, target: DeploymentTarget | undefined): void {
+  if (target === undefined) ports().targets.delete(name);
+  else ports().targets.set(name, target);
 }

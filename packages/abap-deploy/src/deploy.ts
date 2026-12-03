@@ -1,0 +1,799 @@
+/**
+ * Brings the changes of a revision into an SAP ABAP system (architecture, section 7.5;
+ * requirements DEP-04, DEP-05, DEP-21).
+ *
+ * A deployment works towards a state: it reads what the system has, writes what differs,
+ * activates what it wrote together, and reads again to see that the active version is the one it
+ * wrote. Carried out a second time it finds nothing to do. It follows what the system was seen to
+ * do (architecture, section 12.4):
+ *
+ *   - the system keeps an object whose source it refused, as an empty template, and activates that
+ *     template without complaint. So nothing is activated after a write that failed, and what an
+ *     activation reports is not believed until the active version was read;
+ *   - objects that are activated together are activated all or none. So one activation carries
+ *     the whole revision, and the object with the error is reported as the cause;
+ *   - the system deletes an object others still use. So the users are asked for before a
+ *     deletion.
+ *
+ * When a deployment fails after it began to write, it takes back what it wrote: it removes the
+ * objects it created, and writes the objects it changed back as they were. Leaving its versions
+ * behind without activating them would do harm later: the where-used list of the system follows
+ * the version that was saved last, not the active one, so such a version can hide from a later
+ * deployment that an object is still in use.
+ */
+import { createHash } from 'node:crypto';
+import type { Plan } from './plan.ts';
+import type {
+  AbapSession,
+  CheckStatus,
+  DeployObject,
+  Finding,
+  ObjectRef,
+  ObjectState,
+  SourcePart,
+  TableSettings,
+  ValueDefinition,
+  WriteOptions,
+} from './port.ts';
+
+export interface DeployOptions {
+  /** The transport request for packages that record changes. */
+  readonly transport?: string;
+  /** The checks to run after a deployment that succeeded. All but the ATC by default. */
+  readonly checks?: {
+    readonly syntax?: boolean;
+    readonly unitTests?: boolean;
+    /** `true` for the system's default variant, or the variant to use. */
+    readonly atc?: boolean | { readonly variant: string };
+  };
+}
+
+export type ObjectResult =
+  /** Did not exist; is active as written. */
+  | 'created'
+  /** Existed; is active as written. */
+  | 'changed'
+  /** Was stored as written and not active; is active now. */
+  | 'activated'
+  /** Was active as written already. */
+  | 'unchanged'
+  | 'deleted'
+  /** Was to be deleted and was not there. */
+  | 'absent'
+  /** What the deployment failed on. */
+  | 'failed'
+  /** Created by this deployment and removed again, because the deployment failed. */
+  | 'withdrawn'
+  /** Changed by this deployment and written back as it was, because the deployment failed. */
+  | 'restored'
+  /** The system holds a version of it that is not active. */
+  | 'draft'
+  | 'not-written'
+  | 'not-deleted';
+
+export interface ObjectReport extends ObjectRef {
+  readonly package: string;
+  result: ObjectResult;
+  /** What the system said, and what the deployment found. */
+  readonly messages: string[];
+  /** Where the system pointed to in the source. */
+  readonly findings: Finding[];
+}
+
+export type CheckKind = 'syntax' | 'unit-tests' | 'atc';
+
+export interface CheckReport extends ObjectRef {
+  readonly check: CheckKind;
+  /** `no-tests`: the unit tests ran and the object has none. That is no pass. */
+  readonly status: CheckStatus | 'no-tests';
+  readonly reason?: string;
+  readonly findings: readonly Finding[];
+}
+
+export interface DeploymentReport {
+  /**
+   * `refused`: stopped before anything was written. `failed`: stopped after writing began; the
+   * objects say what the system holds now.
+   */
+  readonly outcome: 'deployed' | 'unchanged' | 'refused' | 'failed';
+  /** Why it was refused or failed. */
+  readonly problems: readonly string[];
+  readonly objects: readonly ObjectReport[];
+  /** Empty unless the deployment succeeded: nothing is checked that is not active as written. */
+  readonly checks: readonly CheckReport[];
+  readonly notes: readonly string[];
+  readonly transport: string | null;
+}
+
+const keyOf = (ref: ObjectRef) => `${ref.type} ${ref.name}`;
+
+const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
+
+/**
+ * The hashes the system may give for a source that it stored as it was written.
+ *
+ * It was seen to keep ABAP source with `\r\n` as line end and CDS source with `\n`, and to drop
+ * the line end after the last line of every source but the main source of a class
+ * (architecture, section 12.4).
+ */
+export function hashesOf(source: string): ReadonlySet<string> {
+  const lines = source.replace(/\r\n?/g, '\n');
+  const open = lines.replace(/\n+$/, '');
+  return new Set(
+    [lines, open].flatMap((text) => [sha256(text), sha256(text.replace(/\n/g, '\r\n'))]),
+  );
+}
+
+/** A source without what editors and tools write differently: line ends and blanks at the end. */
+const tidy = (source: string) =>
+  source
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => line.trimEnd())
+    .join('\n')
+    .replace(/\n+$/, '');
+
+/** A source the system writes anew in its own layout, without the layout. */
+const withoutLayout = (source: string) =>
+  source
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) =>
+      line
+        .trim()
+        .replace(/\s*:\s*/g, ' : ')
+        .replace(/\s+/g, ' '),
+    )
+    .filter((line) => line !== '')
+    .join('\n');
+
+/** The values of an object in a fixed order, for comparison. */
+function canonical(definition: ValueDefinition): string {
+  switch (definition.kind) {
+    case 'dataElement': {
+      const v = definition.value;
+      return JSON.stringify([
+        v.description,
+        v.type.kind === 'domain'
+          ? ['domain', v.type.domain]
+          : ['builtIn', v.type.dataType, v.type.length, v.type.decimals],
+        [v.labels.short, v.labels.shortLength, v.labels.medium, v.labels.mediumLength],
+        [v.labels.long, v.labels.longLength, v.labels.heading, v.labels.headingLength],
+        [v.searchHelp, v.searchHelpParameter, v.setGetParameter, v.defaultComponentName],
+        [v.changeDocument, v.deactivateInputHistory],
+      ]);
+    }
+    case 'domain': {
+      const v = definition.value;
+      return JSON.stringify([
+        v.description,
+        [v.dataType, v.length, v.decimals, v.outputLength],
+        [v.conversionExit, v.signed, v.lowercase, v.valueTable],
+        v.fixedValues.map((value) => [value.low, value.high, value.description]),
+      ]);
+    }
+    case 'messageClass': {
+      const v = definition.value;
+      return JSON.stringify([
+        v.description,
+        v.messages
+          .map((message) => [message.number, message.text])
+          .sort(([a], [b]) => (a as string).localeCompare(b as string)),
+      ]);
+    }
+    case 'serviceBinding': {
+      const v = definition.value;
+      return JSON.stringify([
+        v.description,
+        [v.odataVersion, v.category, v.serviceName, v.serviceVersion, v.serviceDefinition],
+      ]);
+    }
+  }
+}
+
+const sameSettings = (a: TableSettings, b: TableSettings) =>
+  a.dataClass === b.dataClass &&
+  a.sizeCategory === b.sizeCategory &&
+  a.logging === b.logging &&
+  a.buffering === b.buffering &&
+  a.bufferingType === b.bufferingType &&
+  a.bufferedKeyFields === b.bufferedKeyFields;
+
+const reasonOf = (error: unknown) =>
+  (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').slice(0, 500);
+
+type Action = 'create' | 'change' | 'activate' | 'none';
+
+interface Looked {
+  readonly object: DeployObject;
+  readonly state: ObjectState;
+  readonly action: Action;
+  /** For a change of source: the parts that are not stored as they are to be. */
+  readonly parts: readonly SourcePart[];
+  /** Whether the system held a version of it that is not active when it was read. */
+  readonly draft: boolean;
+}
+
+/** An object this deployment changed, with what it was before as far as it was overwritten. */
+interface Changed {
+  readonly entry: Looked;
+  readonly parts: SourcePart[];
+  values?: { readonly description: string; readonly definition: ValueDefinition };
+}
+
+/** Thrown inside a deployment to end it; the report carries the reason. */
+class Stopped extends Error {}
+
+/**
+ * Carries out a plan in a system.
+ *
+ * @returns The report. It is returned for a deployment that failed as well: failing is an
+ *   answer, and the report says what the system holds.
+ */
+export async function deploy(
+  plan: Plan,
+  session: AbapSession,
+  options: DeployOptions = {},
+): Promise<DeploymentReport> {
+  const write: WriteOptions = options.transport ? { transport: options.transport } : {};
+  const problems: string[] = [];
+  const notes: string[] = [...plan.notes];
+  const reports = new Map<string, ObjectReport>();
+  for (const object of plan.writes) {
+    reports.set(keyOf(object), {
+      type: object.type,
+      name: object.name,
+      package: object.package,
+      result: 'not-written',
+      messages: [],
+      findings: [],
+    });
+  }
+  const deletionReports = new Map<string, ObjectReport>();
+  for (const ref of plan.deletions) {
+    deletionReports.set(keyOf(ref), {
+      type: ref.type,
+      name: ref.name,
+      package: ref.package,
+      result: 'not-deleted',
+      messages: [],
+      findings: [],
+    });
+  }
+  const reportOf = (ref: ObjectRef) => reports.get(keyOf(ref)) as ObjectReport;
+  const finish = (
+    outcome: DeploymentReport['outcome'],
+    checks: readonly CheckReport[] = [],
+  ): DeploymentReport => ({
+    outcome,
+    problems,
+    objects: [...reports.values(), ...deletionReports.values()],
+    checks,
+    notes,
+    transport: options.transport ?? null,
+  });
+
+  /**
+   * Whether the part a developer sees is the part that is to be written.
+   *
+   * @param hash The hash of what a developer sees, as the state gave it.
+   */
+  const partIs = async (
+    object: DeployObject,
+    part: SourcePart,
+    hash: string | null | undefined,
+  ): Promise<boolean> => {
+    if (object.definition.kind !== 'source' || hash === null || hash === undefined) return false;
+    const kept = object.definition.layout === 'kept';
+    if (kept && hashesOf(part.source).has(hash)) return true;
+    const stored = await session.source(object, part.part);
+    if (stored === null) return false;
+    return kept
+      ? tidy(stored) === tidy(part.source)
+      : withoutLayout(stored) === withoutLayout(part.source);
+  };
+
+  // What the system has, and what is to be done about each object.
+
+  const looked: Looked[] = [];
+  const deletable: (ObjectRef & { readonly package: string })[] = [];
+  try {
+    const inactive = new Set((await session.inactive()).map(keyOf));
+    for (const object of plan.writes) {
+      const state = await session.state(object);
+      const { definition } = object;
+      if (!state.exists) {
+        looked.push({ object, state, action: 'create', parts: [], draft: false });
+        continue;
+      }
+      if (
+        definition.kind !== 'package' &&
+        state.package !== null &&
+        state.package.toUpperCase() !== object.package.toUpperCase()
+      ) {
+        problems.push(
+          `${keyOf(object)} is in the package ${state.package} in the system, and in ${object.package} in the files.`,
+        );
+        continue;
+      }
+      if (definition.kind === 'package') {
+        looked.push({ object, state, action: 'none', parts: [], draft: false });
+      } else if (definition.kind === 'source') {
+        if (state.description !== null && state.description !== object.description) {
+          notes.push(
+            `${keyOf(object)}: the description in the system differs from the files; a description is not changed yet.`,
+          );
+        }
+        const parts: SourcePart[] = [];
+        let active = true;
+        for (const part of definition.parts) {
+          const stored = state.parts[part.part];
+          if (!(await partIs(object, part, stored?.inactive))) parts.push(part);
+          else if (stored?.active !== stored?.inactive) active = false;
+        }
+        const action: Action =
+          parts.length > 0
+            ? 'change'
+            : !active || inactive.has(keyOf(object))
+              ? 'activate'
+              : 'none';
+        const draft =
+          inactive.has(keyOf(object)) ||
+          Object.values(state.parts).some((part) => part.active !== part.inactive);
+        looked.push({ object, state, action, parts, draft });
+      } else {
+        const same = state.values !== null && canonical(state.values) === canonical(definition);
+        const action: Action = !same ? 'change' : inactive.has(keyOf(object)) ? 'activate' : 'none';
+        looked.push({ object, state, action, parts: [], draft: inactive.has(keyOf(object)) });
+      }
+    }
+
+    // A new object needs its package. A package the revision does not create has to exist.
+    const created = new Set(
+      looked
+        .filter((entry) => entry.object.definition.kind === 'package' && entry.action === 'create')
+        .map((entry) => entry.object.name),
+    );
+    const needed = new Set(
+      looked
+        .filter((entry) => entry.action === 'create' && entry.object.definition.kind !== 'package')
+        .map((entry) => entry.object.package),
+    );
+    for (const name of [...needed].sort()) {
+      if (created.has(name)) continue;
+      if (!(await session.state({ type: 'DEVC', name })).exists) {
+        problems.push(
+          `The package ${name} does not exist in the system, and the revision does not create it.`,
+        );
+      }
+    }
+
+    // A deletion that would leave an object the revision does not touch without what it uses.
+    const going = new Set(plan.deletions.map(keyOf));
+    const touched = new Set(plan.writes.map(keyOf));
+    for (const ref of plan.deletions) {
+      const report = deletionReports.get(keyOf(ref)) as ObjectReport;
+      if (ref.type === 'DEVC') {
+        notes.push(`The package ${ref.name} is not deleted; deleting packages is not built yet.`);
+        continue;
+      }
+      if (!(await session.state(ref)).exists) {
+        report.result = 'absent';
+        continue;
+      }
+      const { users, complete } = await session.users(ref);
+      const left = users.filter((user) => !going.has(keyOf(user)) && !touched.has(keyOf(user)));
+      for (const user of left) {
+        problems.push(
+          `${keyOf(ref)} cannot be deleted: ${keyOf(user)}${user.package ? ` in the package ${user.package}` : ''} uses it, and the revision does not change that object.`,
+        );
+      }
+      if (left.length === 0 && !complete) {
+        problems.push(
+          `${keyOf(ref)} cannot be deleted: the system returned only a part of the list of objects that use it.`,
+        );
+      }
+      deletable.push(ref);
+    }
+  } catch (error) {
+    problems.push(`The system could not be read: ${reasonOf(error)}`);
+  }
+  if (problems.length > 0) return finish('refused');
+
+  for (const entry of looked) {
+    if (entry.action === 'none') reportOf(entry.object).result = 'unchanged';
+  }
+
+  // Writing. From here on the system changes.
+
+  const createdHere: DeployObject[] = [];
+  const changedHere: Changed[] = [];
+  const fail = (ref: ObjectRef, message: string): never => {
+    const report = reportOf(ref);
+    report.result = 'failed';
+    report.messages.push(message);
+    problems.push(`${keyOf(ref)}: ${message}`);
+    throw new Stopped(message);
+  };
+
+  /** Takes back what can be taken back, and says what stays. */
+  const withdraw = async () => {
+    for (const object of [...createdHere].reverse()) {
+      const report = reportOf(object);
+      if (object.definition.kind === 'package') {
+        report.result = report.result === 'failed' ? 'failed' : 'created';
+        report.messages.push('The package was created and is kept.');
+        continue;
+      }
+      let removed = false;
+      let said = '';
+      try {
+        const outcome = await session.delete(object, write);
+        removed = outcome.ok;
+        if (!outcome.ok) said = outcome.message;
+      } catch (error) {
+        said = reasonOf(error);
+      }
+      if (removed) {
+        if (report.result !== 'failed') report.result = 'withdrawn';
+        report.messages.push('It was created by this deployment and removed again.');
+      } else {
+        if (report.result !== 'failed') report.result = 'draft';
+        report.messages.push(
+          `It was created by this deployment and could not be removed again: ${said}`,
+        );
+      }
+    }
+    // What was changed is written back as it was. An object that had no other version than its
+    // active one is activated again, which leaves it without one; an object that had one keeps it.
+    const reactivate: DeployObject[] = [];
+    for (const changed of [...changedHere].reverse()) {
+      const { object } = changed.entry;
+      const report = reportOf(object);
+      let said = '';
+      try {
+        for (const part of changed.parts) {
+          const outcome = await session.writePart(object, part, write);
+          if (!outcome.ok) said = outcome.message;
+        }
+        if (changed.values) {
+          const outcome = await session.writeValues({ ...object, ...changed.values }, write);
+          if (!outcome.ok) said = outcome.message;
+        }
+      } catch (error) {
+        said = reasonOf(error);
+      }
+      if (said !== '') {
+        if (report.result !== 'failed') report.result = 'draft';
+        report.messages.push(
+          `The system holds the version that was written. It is not active, and could not be put back: ${said}`,
+        );
+      } else if (changed.entry.draft) {
+        if (report.result !== 'failed') report.result = 'restored';
+        report.messages.push(
+          'It was put back as it was: with a version that is not active, which it had before.',
+        );
+      } else {
+        reactivate.push(object);
+      }
+    }
+    if (reactivate.length > 0) {
+      let said = '';
+      try {
+        const activation = await session.activate(reactivate);
+        if (!activation.ok) said = activation.message.replace(/\s+/g, ' ').slice(0, 500);
+      } catch (error) {
+        said = reasonOf(error);
+      }
+      for (const object of reactivate) {
+        const report = reportOf(object);
+        if (said === '') {
+          if (report.result !== 'failed') report.result = 'restored';
+          report.messages.push('It was put back as it was.');
+        } else {
+          if (report.result !== 'failed') report.result = 'draft';
+          report.messages.push(
+            `Its source was put back as it was, but the system lists it as not active: ${said}`,
+          );
+        }
+      }
+    }
+    for (const entry of looked) {
+      if (entry.action !== 'activate') continue;
+      const report = reportOf(entry.object);
+      if (report.result !== 'failed') report.result = 'draft';
+      report.messages.push(
+        'The system held a version that is not active before this deployment, and still does.',
+      );
+    }
+  };
+
+  const toActivate = looked.filter(
+    (entry) => entry.action !== 'none' && entry.object.definition.kind !== 'package',
+  );
+
+  try {
+    for (const entry of looked) {
+      const { object } = entry;
+      const { definition } = object;
+      if (entry.action === 'create') {
+        const outcome = await session.create(object, write);
+        if (!outcome.ok) {
+          // The system may have kept the object without what was refused. Then it is this
+          // deployment's to remove.
+          const after = await session.state(object).catch(() => undefined);
+          if (after?.exists) createdHere.push(object);
+          fail(object, `The system refused to create it: ${outcome.message}`);
+        }
+        createdHere.push(object);
+        if (definition.kind === 'package') {
+          reportOf(object).result = 'created';
+          continue;
+        }
+        if (definition.kind === 'source') {
+          for (const part of definition.parts) {
+            if (part.part === 'main') continue;
+            const written = await session.writePart(object, part, write);
+            if (!written.ok) {
+              fail(object, `The system refused the part ${part.part}: ${written.message}`);
+            }
+          }
+        }
+      } else if (entry.action === 'change') {
+        const changed: Changed = { entry, parts: [] };
+        changedHere.push(changed);
+        if (definition.kind === 'source') {
+          for (const part of entry.parts) {
+            // What the part was, so that it can be written back.
+            const before = await session.source(object, part.part);
+            const expected = entry.state.parts[part.part]?.inactive;
+            const written = await session.writePart(object, part, {
+              ...write,
+              ...(expected ? { expected } : {}),
+            });
+            if ((written.ok || written.unknown) && before !== null) {
+              changed.parts.push({ part: part.part, source: before });
+            }
+            if (!written.ok) {
+              fail(object, `The system refused the part ${part.part}: ${written.message}`);
+            }
+          }
+        } else {
+          const written = await session.writeValues(object, write);
+          if ((written.ok || written.unknown) && entry.state.values) {
+            changed.values = {
+              description: entry.state.description ?? object.description,
+              definition: entry.state.values,
+            };
+          }
+          if (!written.ok) fail(object, `The system refused the change: ${written.message}`);
+        }
+      }
+    }
+
+    // What was written has to be what the system stored: it keeps an empty template of an object
+    // whose source it refused.
+    for (const entry of toActivate) {
+      if (entry.action === 'activate') continue;
+      const { object } = entry;
+      const state = await session.state(object);
+      if (object.definition.kind === 'source') {
+        for (const part of object.definition.parts) {
+          if (!(await partIs(object, part, state.parts[part.part]?.inactive))) {
+            fail(object, `The system did not store the part ${part.part} as it was written.`);
+          }
+        }
+      } else if (object.definition.kind !== 'package') {
+        if (state.values === null || canonical(state.values) !== canonical(object.definition)) {
+          fail(object, 'The system did not store the values as they were written.');
+        }
+      }
+    }
+
+    if (toActivate.length > 0) {
+      const refs = toActivate.map((entry) => entry.object);
+      const activation = await session.activate(refs);
+      if (!activation.ok) {
+        // The system names the object with the error where it can; its syntax check of what is
+        // stored says where in the source.
+        const named = activation.objects.filter((object) => object.error);
+        let checked: Awaited<ReturnType<AbapSession['syntax']>> = [];
+        try {
+          checked = await session.syntax(refs, 'inactive');
+        } catch {
+          // The activation has failed either way; the check would only have added the place.
+        }
+        const causes = new Set<string>();
+        for (const object of named) {
+          if (!reports.has(keyOf(object))) continue;
+          causes.add(keyOf(object));
+          reportOf(object).messages.push(object.message);
+        }
+        refs.forEach((ref, index) => {
+          const result = checked[index];
+          if (result?.status !== 'failed') return;
+          causes.add(keyOf(ref));
+          reportOf(ref).findings.push(...result.findings);
+        });
+        const [only] = refs;
+        if (causes.size === 0 && refs.length === 1 && only) {
+          // One object was activated: whatever the system said, it said it about this one.
+          causes.add(keyOf(only));
+          reportOf(only).messages.push(activation.message.replace(/\s+/g, ' ').slice(0, 1000));
+        }
+        for (const ref of refs) {
+          if (causes.has(keyOf(ref))) reportOf(ref).result = 'failed';
+        }
+        problems.push(
+          causes.size > 0
+            ? `The activation failed on ${[...causes].sort().join(', ')}. No object of the revision was activated.`
+            : `The activation failed, and the system named no object: ${activation.message.replace(/\s+/g, ' ').slice(0, 500)}`,
+        );
+        throw new Stopped('activation');
+      }
+    }
+  } catch (error) {
+    if (!(error instanceof Stopped)) {
+      problems.push(`The deployment was interrupted: ${reasonOf(error)}`);
+    }
+    await withdraw();
+    return finish('failed');
+  }
+
+  // After the activation nothing is taken back: the system has changed for everyone.
+
+  try {
+    let verified = true;
+    const inactive = new Set((await session.inactive()).map(keyOf));
+    for (const entry of toActivate) {
+      const { object } = entry;
+      const report = reportOf(object);
+      const state = await session.state(object);
+      let active = state.exists && !inactive.has(keyOf(object));
+      const { definition } = object;
+      if (active && definition.kind === 'source') {
+        for (const part of definition.parts) {
+          const stored = state.parts[part.part];
+          if (
+            stored?.active !== stored?.inactive ||
+            !(await partIs(object, part, stored?.inactive))
+          ) {
+            active = false;
+          }
+        }
+      }
+      if (active && definition.kind !== 'source' && definition.kind !== 'package') {
+        active = state.values !== null && canonical(state.values) === canonical(definition);
+      }
+      if (active) {
+        report.result =
+          entry.action === 'create'
+            ? 'created'
+            : entry.action === 'change'
+              ? 'changed'
+              : 'activated';
+      } else {
+        verified = false;
+        report.result = 'failed';
+        report.messages.push(
+          'The system reported the activation as done, but the active version is not the one that was written.',
+        );
+        problems.push(`${keyOf(object)}: the active version is not the one that was written.`);
+      }
+    }
+    if (!verified) return finish('failed');
+
+    for (const entry of looked) {
+      const { object } = entry;
+      if (object.type !== 'TABL' || object.settings === undefined) continue;
+      const current = await session.settings(object);
+      if (current !== null && sameSettings(current, object.settings)) continue;
+      const report = reportOf(object);
+      const outcome = await session.writeSettings(object, object.settings, write);
+      const stored = outcome.ok ? await session.settings(object) : null;
+      if (!outcome.ok || stored === null || !sameSettings(stored, object.settings)) {
+        report.result = 'failed';
+        const said = outcome.ok ? 'The system did not keep them as written.' : outcome.message;
+        report.messages.push(`The technical settings could not be written: ${said}`);
+        problems.push(`${keyOf(object)}: the technical settings could not be written.`);
+        return finish('failed');
+      }
+      if (report.result === 'unchanged') report.result = 'changed';
+    }
+
+    const going = new Set(plan.deletions.map(keyOf));
+    for (const ref of deletable) {
+      const report = deletionReports.get(keyOf(ref)) as ObjectReport;
+      // Asked again: the objects of the revision that used it are active in their new version now.
+      const { users } = await session.users(ref);
+      const left = users.filter((user) => !going.has(keyOf(user)));
+      if (left.length > 0) {
+        report.messages.push(`Still used by ${left.map(keyOf).join(', ')}.`);
+        problems.push(`${keyOf(ref)} was not deleted: ${left.map(keyOf).join(', ')} still use it.`);
+        return finish('failed');
+      }
+      const outcome = await session.delete(ref, write);
+      if (!outcome.ok) {
+        report.result = 'failed';
+        report.messages.push(`The system refused to delete it: ${outcome.message}`);
+        problems.push(`${keyOf(ref)} could not be deleted.`);
+        return finish('failed');
+      }
+      if ((await session.state(ref)).exists) {
+        report.result = 'failed';
+        report.messages.push('The system reported it as deleted, and still has it.');
+        problems.push(`${keyOf(ref)} is still in the system after its deletion.`);
+        return finish('failed');
+      }
+      report.result = 'deleted';
+    }
+  } catch (error) {
+    problems.push(`The deployment was interrupted: ${reasonOf(error)}`);
+    return finish('failed');
+  }
+
+  const changed = [...reports.values(), ...deletionReports.values()].some(
+    (report) => report.result !== 'unchanged' && report.result !== 'absent',
+  );
+  return finish(changed ? 'deployed' : 'unchanged', await check(plan, session, options));
+}
+
+/** The system checks of the objects of a plan. They are run on what is active. */
+async function check(
+  plan: Plan,
+  session: AbapSession,
+  options: DeployOptions,
+): Promise<CheckReport[]> {
+  const wanted = { syntax: true, unitTests: true, atc: false, ...options.checks };
+  const objects = plan.writes.filter((object) => object.definition.kind !== 'package');
+  const reports: CheckReport[] = [];
+  const notRun = (check: CheckKind, ref: ObjectRef, error: unknown): CheckReport => ({
+    check,
+    type: ref.type,
+    name: ref.name,
+    status: 'not-run',
+    reason: reasonOf(error),
+    findings: [],
+  });
+
+  if (wanted.syntax && objects.length > 0) {
+    try {
+      const results = await session.syntax(objects, 'active');
+      objects.forEach((object, index) => {
+        const result = results[index];
+        if (result)
+          reports.push({ check: 'syntax', type: object.type, name: object.name, ...result });
+      });
+    } catch (error) {
+      for (const object of objects) reports.push(notRun('syntax', object, error));
+    }
+  }
+  if (wanted.unitTests) {
+    for (const object of objects.filter((candidate) => candidate.type === 'CLAS')) {
+      try {
+        const { tests, ...result } = await session.unitTests(object);
+        reports.push({
+          check: 'unit-tests',
+          type: object.type,
+          name: object.name,
+          ...result,
+          status: result.status === 'passed' && tests === 0 ? 'no-tests' : result.status,
+        });
+      } catch (error) {
+        reports.push(notRun('unit-tests', object, error));
+      }
+    }
+  }
+  if (wanted.atc) {
+    const variant = typeof wanted.atc === 'object' ? wanted.atc.variant : undefined;
+    for (const object of objects.filter((candidate) => candidate.definition.kind === 'source')) {
+      try {
+        const result = await session.atc(object, variant);
+        reports.push({ check: 'atc', type: object.type, name: object.name, ...result });
+      } catch (error) {
+        reports.push(notRun('atc', object, error));
+      }
+    }
+  }
+  return reports;
+}

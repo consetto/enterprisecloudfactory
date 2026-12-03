@@ -2,13 +2,14 @@
   "name": "@ecf/adapter-arc1",
   "version": "0.0.0",
   "private": true,
-  "description": "Outbound adapter to ARC-1, through which agents of ECF read an SAP ABAP system.",
+  "description": "Outbound adapter to ARC-1, through which agents of ECF read an SAP ABAP system and deployments write to it.",
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@ecf/abap-deploy": "*",
     "@ecf/core": "*",
     "@modelcontextprotocol/sdk": "^1.32.2"
   }

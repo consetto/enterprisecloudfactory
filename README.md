@@ -80,6 +80,18 @@ system for the project (`/odata/v4/admin/Projects('<id>')/nameSapSystem`), and k
 `sapSystem: read` on the step in the template. `/odata/v4/run/AgentCalls?$expand=toolCalls` shows
 every lookup that was made.
 
+ECF deploys ABAP through the same ARC-1 server, with a second key whose profile there may write
+to the packages of the project: `ECF_ARC1_DEPLOY_KEY_<NAME>`, and `ECF_SYSTEM_ROLE_<NAME>` with
+`sandbox` or `development`. A system without a role is no target. Until revisions come from the
+git provider, a deployment is run from folders of abapGit files:
+
+    node --env-file=/path/to/arc1-env-file dev/deploy.ts --system <NAME> \
+      --root-package '<package>' --head <folder> [--base <folder>] [--plan]
+
+It writes the objects that differ between the two folders, activates them together, reads back
+that they are active as written, runs the syntax check and the unit tests, and prints the report.
+`--plan` shows what would be written and touches nothing.
+
 Contract tests check what ECF relies on in the Cloud ALM interfaces against a real tenant. They
 only read, and are skipped unless a tenant is configured:
 
@@ -87,6 +99,13 @@ only read, and are skipped unless a tenant is configured:
 
 The file sets `CALM_TENANT`, `CALM_REGION`, `CALM_CLIENT_ID` and `CALM_CLIENT_SECRET`. Use a test
 tenant, and never commit the file.
+
+The contract tests of the deployment check what ECF relies on in ARC-1 and the SAP system behind
+it. They write: they create, change and delete three classes named `ZCL_ECF_C_*` in the package
+they are given. Run them after every change of the version of ARC-1:
+
+    ECF_CONTRACT_ARC1_ENV_FILE=/path/to/arc1-env-file ECF_CONTRACT_ARC1_SYSTEM=<NAME> \
+      ECF_CONTRACT_ARC1_PACKAGE='<test package>' npm run test:contract
 
 `/health` says that the process lives, `/ready` that it can work: the database answers and is
 deployed completely. Both answer without sign-in and without detail.
@@ -97,12 +116,14 @@ deployed completely. Both answer without sign-in and without detail.
 | `packages/template-schema`   | Published schema of process templates, and the reader of their files   |
 | `packages/adapter-cloud-alm` | Connection to SAP Cloud ALM, on the client shared with calmcp          |
 | `packages/adapter-claude`    | Connection to the Claude API, for agent steps that read and write text |
-| `packages/adapter-arc1`      | Connection to ARC-1, through which agents read an SAP ABAP system      |
+| `packages/adapter-arc1`      | Connection to ARC-1: agents read an SAP ABAP system, deployments write |
+| `packages/abapgit`           | Reader of repositories in abapGit format, and what is written for them |
+| `packages/abap-deploy`       | Deployment of ABAP: plan, deployment, and the port to the system       |
 | `db`                         | Data model in CDS, database deployment, PostgreSQL-specific objects    |
 | `srv`                        | Backend: CAP services and their handlers                               |
 | `templates`                  | Process templates delivered with ECF                                   |
 | `test`                       | Unit tests of the model and integration tests of the backend           |
-| `dev`                        | Local development environment                                          |
+| `dev`                        | Local development environment, and the deployment from folders         |
 | `xs-security.json`           | Roles as XSUAA delivers them; kept equal to the core by a test         |
 | `spikes`                     | Throwaway code of the design spikes, kept as evidence                  |
 | `docs`                       | Requirements and architecture                                          |

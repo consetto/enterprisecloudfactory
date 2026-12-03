@@ -6,6 +6,7 @@
   "include": [
     "srv/**/*.ts",
     "db/**/*.ts",
+    "dev/**/*.ts",
     "test/**/*.ts",
     "vitest.config.ts",
     "node_modules/@cap-js/cds-types/dist/cds-types.d.ts"

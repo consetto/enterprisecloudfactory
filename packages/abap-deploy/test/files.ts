@@ -1,0 +1,123 @@
+/** Small repositories in abapGit format, for the tests of the deployment. */
+import { changesBetween, readRepository } from '@ecf/abapgit';
+import { type Plan, planDeployment } from '../src/index.ts';
+
+const SETTINGS = `<?xml version="1.0" encoding="utf-8"?>
+<asx:abap xmlns:asx="http://www.sap.com/abapxml" version="1.0">
+ <asx:values>
+  <DATA>
+   <MASTER_LANGUAGE>E</MASTER_LANGUAGE>
+   <STARTING_FOLDER>/src/</STARTING_FOLDER>
+   <FOLDER_LOGIC>PREFIX</FOLDER_LOGIC>
+  </DATA>
+ </asx:values>
+</asx:abap>
+`;
+
+const wrap = (body: string) => `<?xml version="1.0" encoding="utf-8"?>
+<abapGit version="v1.0.0" serializer="LCL_OBJECT" serializer_version="v1.0.0">
+ <asx:abap xmlns:asx="http://www.sap.com/abapxml" version="1.0">
+  <asx:values>
+${body}
+  </asx:values>
+ </asx:abap>
+</abapGit>
+`;
+
+const tags = (fields: Record<string, string>, indent = '    ') =>
+  Object.entries(fields)
+    .map(([key, value]) => `${indent}<${key}>${value}</${key}>`)
+    .join('\n');
+
+export type Files = [string, string][];
+
+export const packageFiles = (folder: string, text: string): Files => [
+  [`${folder}package.devc.xml`, wrap(`   <DEVC>\n    <CTEXT>${text}</CTEXT>\n   </DEVC>`)],
+];
+
+/** A class with a method that returns what `body` computes, and optionally further parts. */
+export function classFiles(
+  name: string,
+  body: string,
+  parts: { testclasses?: string; locals_imp?: string; folder?: string; text?: string } = {},
+): Files {
+  const lower = name.toLowerCase();
+  const folder = parts.folder ?? 'src/';
+  const files: Files = [
+    [
+      `${folder}${lower}.clas.abap`,
+      `CLASS ${lower} DEFINITION PUBLIC FINAL CREATE PUBLIC.\n  PUBLIC SECTION.\n    METHODS run RETURNING VALUE(result) TYPE i.\nENDCLASS.\n\nCLASS ${lower} IMPLEMENTATION.\n  METHOD run.\n    ${body}\n  ENDMETHOD.\nENDCLASS.\n`,
+    ],
+    [
+      `${folder}${lower}.clas.xml`,
+      wrap(
+        `   <VSEOCLASS>\n${tags({ CLSNAME: name, LANGU: 'E', DESCRIPT: parts.text ?? `Class ${name}`, STATE: '1', CLSCCINCL: 'X', FIXPT: 'X', UNICODE: 'X' })}\n   </VSEOCLASS>`,
+      ),
+    ],
+  ];
+  if (parts.testclasses !== undefined) {
+    files.push([`${folder}${lower}.clas.testclasses.abap`, parts.testclasses]);
+  }
+  if (parts.locals_imp !== undefined) {
+    files.push([`${folder}${lower}.clas.locals_imp.abap`, parts.locals_imp]);
+  }
+  return files;
+}
+
+export function tableFiles(
+  name: string,
+  options: { settings?: Record<string, string>; field?: string } = {},
+): Files {
+  const field = (fields: Record<string, string>) =>
+    `    <DD03P>\n${tags(fields, '     ')}\n    </DD03P>`;
+  const settings = options.settings
+    ? `\n   <DD09L>\n${tags({ TABNAME: name, AS4LOCAL: 'A', ...options.settings })}\n   </DD09L>`
+    : '';
+  return [
+    [
+      `src/${name.toLowerCase()}.tabl.xml`,
+      wrap(
+        `   <DD02V>\n${tags({ TABNAME: name, DDLANGUAGE: 'E', TABCLASS: 'TRANSP', DDTEXT: `Table ${name}`, CONTFLAG: 'A', EXCLASS: '1' })}\n   </DD02V>${settings}\n   <DD03P_TABLE>\n${field({ FIELDNAME: 'CLIENT', KEYFLAG: 'X', NOTNULL: 'X', DATATYPE: 'CLNT', LENG: '000003' })}\n${field({ FIELDNAME: options.field ?? 'ID', KEYFLAG: 'X', NOTNULL: 'X', DATATYPE: 'CHAR', LENG: '000010' })}\n   </DD03P_TABLE>`,
+      ),
+    ],
+  ];
+}
+
+export function domainFiles(name: string, text: string, values: string[] = []): Files {
+  const fixed =
+    values.length === 0
+      ? ''
+      : `\n   <DD07V_TAB>\n${values
+          .map(
+            (value, index) =>
+              `    <DD07V>\n${tags({ VALPOS: String(index + 1).padStart(4, '0'), DDLANGUAGE: 'E', DOMVALUE_L: value, DDTEXT: `Value ${value}` }, '     ')}\n    </DD07V>`,
+          )
+          .join('\n')}\n   </DD07V_TAB>`;
+  return [
+    [
+      `src/${name.toLowerCase()}.doma.xml`,
+      wrap(
+        `   <DD01V>\n${tags({ DOMNAME: name, DDLANGUAGE: 'E', DATATYPE: 'CHAR', LENG: '000001', OUTPUTLEN: '000001', ...(values.length > 0 ? { VALEXI: 'X' } : {}), DDTEXT: text })}\n   </DD01V>${fixed}`,
+      ),
+    ],
+  ];
+}
+
+export const programFiles = (name: string): Files => [
+  [`src/${name.toLowerCase()}.prog.abap`, `REPORT ${name.toLowerCase()}.\n`],
+  [
+    `src/${name.toLowerCase()}.prog.xml`,
+    wrap(`   <PROGDIR>\n${tags({ NAME: name, SUBC: '1' })}\n   </PROGDIR>`),
+  ],
+];
+
+export const repository = (files: Files, rootPackage = 'ZPROMO') =>
+  readRepository(new Map<string, string>([['.abapgit.xml', SETTINGS], ...files]), { rootPackage });
+
+/** The plan that brings a system from the files of `base` to those of `head`. */
+export function planOf(base: Files, head: Files): Plan {
+  const headRepository = repository(head);
+  const planned = planDeployment(changesBetween(repository(base), headRepository), headRepository);
+  if ('problems' in planned) throw new Error(planned.problems.join('\n'));
+  return planned.plan;
+}

@@ -1,0 +1,221 @@
+/**
+ * What a deployment is to write and delete, worked out from the files alone (requirements
+ * DEP-04, DEP-21).
+ *
+ * Everything that can be found wrong without asking the system is found here, before the system
+ * is touched: a changed object of a type that cannot be written, metadata the translation
+ * refuses, an object that moved to another package.
+ */
+import {
+  type ChangeSet,
+  dataElement,
+  dataElementsOf,
+  domain,
+  messageClass,
+  type ObjectChange,
+  type Repository,
+  SOURCE_TYPES,
+  serviceBinding,
+  sourceObject,
+  tableSource,
+} from '@ecf/abapgit';
+import type { DeployObject, ObjectRef, TableSettings } from './port.ts';
+
+export interface Plan {
+  /** Creations and changes in the order they are written. */
+  readonly writes: readonly DeployObject[];
+  /** Deletions in the order they are carried out. */
+  readonly deletions: readonly (ObjectRef & { readonly package: string })[];
+  /** What the files hold and the deployment does not carry out, without it being an error. */
+  readonly notes: readonly string[];
+}
+
+export type Planned = { readonly plan: Plan } | { readonly problems: readonly string[] };
+
+const text = (row: unknown, name: string): string => {
+  const value = (row as Readonly<Record<string, unknown>> | undefined)?.[name];
+  return typeof value === 'string' ? value.trim() : '';
+};
+
+const BUFFERING = new Set(['N', 'A', 'X']);
+
+/** The technical settings as abapGit keeps them (DD09L), in the names of the port. */
+function settingsOf(
+  table: string,
+  values: Readonly<Record<string, string>>,
+  problems: string[],
+): TableSettings | undefined {
+  if (Object.keys(values).length === 0) return undefined;
+  const buffering = values.BUFALLOW?.trim() || 'N';
+  if (!BUFFERING.has(buffering)) {
+    problems.push(`TABL ${table}: the buffering setting ${buffering} is not known.`);
+    return undefined;
+  }
+  const size = Number.parseInt(values.TABKAT?.trim() || '0', 10);
+  if (!Number.isInteger(size) || size < 0) {
+    problems.push(`TABL ${table}: the size category ${values.TABKAT} is no number.`);
+    return undefined;
+  }
+  return {
+    dataClass: values.TABART?.trim() || 'APPL0',
+    sizeCategory: size,
+    logging: values.PROTOKOLL?.trim() === 'X',
+    buffering: buffering as TableSettings['buffering'],
+    bufferingType: values.PUFFERUNG?.trim() ?? '',
+    bufferedKeyFields: Number.parseInt(values.SCHFELDANZ?.trim() || '0', 10) || 0,
+  };
+}
+
+function translate(
+  change: ObjectChange,
+  head: Repository,
+  problems: string[],
+  notes: string[],
+): DeployObject | undefined {
+  const { object } = change;
+  const base = { type: object.type, name: object.name, package: object.package };
+  const refused = (found: readonly string[]) => {
+    problems.push(...found);
+    return undefined;
+  };
+
+  if (object.type === 'DEVC') {
+    const slash = object.folder.lastIndexOf('/');
+    const parentFolder =
+      object.folder === '' ? null : slash < 0 ? '' : object.folder.slice(0, slash);
+    const parent =
+      parentFolder === null
+        ? null
+        : (head.objects.find((other) => other.type === 'DEVC' && other.folder === parentFolder)
+            ?.name ?? null);
+    return {
+      ...base,
+      description: object.description?.trim() || object.name,
+      definition: { kind: 'package', parent },
+    };
+  }
+  if (object.type === 'TABL') {
+    const table = tableSource(object, dataElementsOf(head.objects));
+    if ('problems' in table) return refused(table.problems);
+    const description = object.description?.trim() ?? '';
+    if (description === '') return refused([`TABL ${object.name} has no description.`]);
+    const structure = text(object.values.DD02V, 'TABCLASS') === 'INTTAB';
+    const found: string[] = [];
+    const settings = structure
+      ? undefined
+      : settingsOf(object.name, table.technicalSettings, found);
+    if (found.length > 0) return refused(found);
+    return {
+      ...base,
+      description,
+      definition: {
+        kind: 'source',
+        parts: [{ part: 'main', source: table.source }],
+        layout: 'rewritten',
+      },
+      ...(structure ? { structure } : {}),
+      ...(settings ? { settings } : {}),
+    };
+  }
+  if (SOURCE_TYPES.includes(object.type)) {
+    const translated = sourceObject(object);
+    if ('problems' in translated) return refused(translated.problems);
+    const { value } = translated;
+    return {
+      ...base,
+      description: value.description,
+      definition: {
+        kind: 'source',
+        parts: value.includes.map((include) => ({
+          part: include.include,
+          source: include.source,
+        })),
+        layout: 'kept',
+      },
+    };
+  }
+  if (object.type === 'DTEL') {
+    const translated = dataElement(object);
+    if ('problems' in translated) return refused(translated.problems);
+    return {
+      ...base,
+      description: translated.value.description,
+      definition: { kind: 'dataElement', value: translated.value },
+    };
+  }
+  if (object.type === 'DOMA') {
+    const translated = domain(object);
+    if ('problems' in translated) return refused(translated.problems);
+    return {
+      ...base,
+      description: translated.value.description,
+      definition: { kind: 'domain', value: translated.value },
+    };
+  }
+  if (object.type === 'MSAG') {
+    const translated = messageClass(object);
+    if ('problems' in translated) return refused(translated.problems);
+    if (translated.value.untranslated.length > 0) {
+      notes.push(
+        `MSAG ${object.name}: the texts in the languages ${translated.value.untranslated.join(', ')} are not written.`,
+      );
+    }
+    return {
+      ...base,
+      description: translated.value.description,
+      definition: { kind: 'messageClass', value: translated.value },
+    };
+  }
+  if (object.type === 'SRVB') {
+    const translated = serviceBinding(object);
+    if ('problems' in translated) return refused(translated.problems);
+    if (translated.value.published) {
+      notes.push(`SRVB ${object.name}: the binding is written, the service is not published.`);
+    }
+    return {
+      ...base,
+      description: translated.value.description,
+      definition: { kind: 'serviceBinding', value: translated.value },
+    };
+  }
+  return refused([`${object.type} ${object.name} is of a type that cannot be written.`]);
+}
+
+/**
+ * The plan for the changes of a revision.
+ *
+ * @param changes What changed between the base and the head revision.
+ * @param head The head revision, which also tells what the changed objects refer to.
+ */
+export function planDeployment(changes: ChangeSet, head: Repository): Planned {
+  const problems: string[] = head.problems.map((problem) => `${problem.path}: ${problem.message}`);
+  for (const change of changes.unsupported) {
+    problems.push(
+      `${change.type} ${change.name} was ${change.kind === 'delete' ? 'deleted' : 'changed'}, and objects of this type cannot be written.`,
+    );
+  }
+  const notes: string[] = [];
+  const writes: DeployObject[] = [];
+  for (const change of changes.writes) {
+    if (change.movedFrom !== undefined) {
+      problems.push(
+        `${change.type} ${change.name} moved from the package ${change.movedFrom} to ${change.object.package}; moving an object is not built yet.`,
+      );
+      continue;
+    }
+    const object = translate(change, head, problems, notes);
+    if (object) writes.push(object);
+  }
+  if (problems.length > 0) return { problems };
+  return {
+    plan: {
+      writes,
+      deletions: changes.deletions.map((change) => ({
+        type: change.type,
+        name: change.name,
+        package: change.object.package,
+      })),
+      notes,
+    },
+  };
+}

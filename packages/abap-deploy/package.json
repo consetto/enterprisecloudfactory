@@ -1,0 +1,14 @@
+{
+  "name": "@ecf/abap-deploy",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Brings the changed objects of a revision of an abapGit repository into an SAP ABAP system and checks them there.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@ecf/abapgit": "*"
+  }
+}

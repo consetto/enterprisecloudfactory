@@ -75,7 +75,7 @@ flowchart LR
   GH -->|webhooks| ECF
   GH -->|jobs| RUN
   RUN -->|results, authenticated by job identity| ECF
-  RUN -->|ARC-1| SAP
+  ECF -->|ARC-1 server of the customer| SAP
   RUN -->|agent calls| LLM
   ECF -->|text-only steps| LLM
   ECF -.->|sign-in| IDP
@@ -85,15 +85,17 @@ Trust zones and what crosses them:
 
 | Zone | Contains | Holds which secrets | May initiate calls to |
 | --- | --- | --- | --- |
-| Z1 ECF backend | Domain, database, UI | Cloud ALM client, GitHub App key, model key for text steps | Cloud ALM, GitHub, model endpoint, identity provider |
+| Z1 ECF backend | Domain, database, UI | Cloud ALM client, GitHub App key, model key for text steps, keys for ARC-1 (one that reads, one for deployment) | Cloud ALM, GitHub, model endpoint, identity provider, ARC-1 |
 | Z2 Git provider | Repositories, pull requests, pipelines | Environment secrets for runner jobs | Z1 (webhooks), Z3 (jobs) |
 | Z3a Runner, agent job | Checked-out code as data, agent | Model key only | Model endpoint; Z1 for reporting |
-| Z3b Runner, system job | ARC-1, checks | SAP credentials only | SAP systems; Z1 for reporting |
+| Z3b ARC-1 server, operated by the customer | The connection to the SAP systems; the limits of each key | SAP credentials only | SAP systems |
 | Z4 SAP systems | Sandbox, development | n/a | none |
 | Z5 Model endpoint | Agent provider or the customer's gateway | n/a | none |
 
-No zone outside Z1 can write to Cloud ALM or commit to git. No zone that runs an agent can reach an
-SAP system.
+No zone outside Z1 can write to Cloud ALM or commit to git. No zone that runs an agent can change
+an SAP system: the agent job of the runner reaches none, and an agent step in the backend reads
+through ARC-1 with a key that reads only (AD-18). Deployment runs in the backend with a second key
+and without an agent (section 7.5). ECF holds no credential of an SAP system in any zone.
 
 ## 5. Building blocks
 
@@ -125,7 +127,8 @@ flowchart TB
 | Database deployer | CAP's generated deployer, automatic schema evolution for non-lossy changes | Runs once per deployment |
 | Application router | Standalone SAP application router | Stateless; sign-in, sessions, CSRF protection, content security policy |
 | UI | Fiori elements for OData V4 in TypeScript, with custom pages where needed | Static content |
-| Step runner | A container image with the ECF step CLI, the pinned agent CLI, ARC-1 CLI and the check tools | Runs per job on the customer's runner; no state |
+| Step runner | A container image with the ECF step CLI, the pinned agent CLI and the offline check tools | Runs per job on the customer's runner; no state |
+| ARC-1 server | ARC-1 at a pinned version, operated by the customer where it reaches the SAP systems; used unchanged (D17) | Holds the SAP credentials and the limits of ECF's keys; one address per system |
 | Workflows | Reusable pipeline definitions in a central repository of the customer's organisation, pinned by commit | Versioned with the step runner image |
 
 ### 5.2 Modules of the backend
@@ -190,12 +193,12 @@ a separate, repeatable action (STEP-03).
 | `checkout` | Trusted | Read token for one repository | Code of the head commit as data; governing files from the protected ref |
 | `offline-checks` | Trusted | Nothing | Findings in the common format; standard formats |
 | `agent` | Untrusted | Model key | A patch, a structured result, a transcript |
-| `deploy` | Trusted | SAP credentials | Per-object deployment report, transport request |
-| `system-checks` | Trusted | SAP credentials | Syntax, activation, ATC and ABAP Unit results |
 | `report` | Trusted | Job identity token | Upload of results to ECF |
 
 "Untrusted" means: the step's output is treated as data from an unknown author. Only the `agent`
-step is untrusted, and it is the only step that sees a model key.
+step is untrusted, and it is the only step that sees a model key. Deployment and the system checks
+are no steps of the runner: they run in the backend (section 7.5), so that no job of a pipeline
+holds access to an SAP system.
 
 ### 5.4 Source layout of ECF
 
@@ -209,6 +212,8 @@ Biome, Vitest, npm lock file):
 | `app/` | Fiori UI |
 | `packages/core/` | Core domain as plain TypeScript, no CAP imports |
 | `packages/adapter-*/` | One package per outbound adapter: `adapter-cloud-alm`, `adapter-claude`, `adapter-arc1` |
+| `packages/abapgit/` | Reads repositories in abapGit format and translates their objects into what is written (section 10.3) |
+| `packages/abap-deploy/` | The deployment of ABAP: plan, the port to the system, and the deployment itself (section 7.5). No import of a tool; `adapter-arc1` implements its port |
 | `packages/template-schema/` | JSON Schema of templates and step definitions, published for customers, and the reader that checks a template file against it |
 | `packages/step-runner/` | Step CLI and container image |
 | `workflows/` | Reusable workflow definitions for the central repository |
@@ -491,17 +496,47 @@ not relied on.
 
 ### 7.5 Deployment and system checks
 
-A separate job, started only for a revision ECF committed itself:
+Deployment and the system checks run in the backend, as a step of the run engine (section 11,
+point 22). The backend calls the ARC-1 server of the customer with a key for deployment, which
+ARC-1 limits to the packages of the project (point 21, AD-13). No job of a pipeline holds access to
+an SAP system, and ECF holds no credential of one.
 
-1. `checkout` the revision; read the manifest from the protected ref.
-2. Compute the changed objects from the difference between the revision and the base of its branch (DEP-21): abapGit file names map files to objects.
-3. Pre-check: every changed object is of a type the adapter can write; the work item is still open in Cloud ALM (DEP-08); no other open run has deployed a different version of the same object to this system (RUN-13). Otherwise stop without writing.
-4. Translate each object from its abapGit files into ARC-1 write calls; create, change and delete in dependency order, with a where-used check before every deletion (DEP-04); activate together.
-5. Run syntax check, ATC and ABAP Unit on the changed objects through ARC-1's check commands, which return documented exit codes and standard report formats.
-6. Report per object and per check. An exit code that means "incomplete" is never read as passed (COD-08).
+For a revision ECF committed itself, the step:
 
-Which system this job may target follows D34: a sandbox by default; the development system only for
-an approved revision, unless the template allows otherwise.
+1. Reads the revision and the base of its branch from the git provider as files, and the manifest from the protected ref.
+2. Computes the changed objects from the difference between the two (DEP-21) and plans what to write and what to delete. It stops here, before the system is touched, when a changed object is of a type that cannot be written, when the translation refuses its metadata, or when an object moved to another package.
+3. Checks what the files do not say: the work item is still open in Cloud ALM (DEP-08); no other open run has deployed a different version of the same object to this system (RUN-13); the system has a role the template allows for this revision (D34).
+4. Reads what the system has of each object and decides per object: create, change, activate only, or nothing. It stops without writing when an object is in another package in the system than in the files, when the package of a new object does not exist, or when an object that is to be deleted is used by an object the revision does not touch (DEP-04).
+5. Writes in dependency order: only the parts that differ, and a part only if it is still as it was read. Then it reads back that the system stored what was written.
+6. Activates everything it wrote in one activation, and reads again that the active version of each object is the one that was written. What the activation reports is not relied on.
+7. Writes the technical settings of tables, then deletes, asking for the users of each object once more.
+8. Runs the syntax check, ABAP Unit and, where the template asks for it, the ATC on the objects of the revision. A check that did not run is reported as not run, never as passed (COD-08); a class without tests is reported as that.
+9. Reports per object and per check (DEP-05).
+
+A deployment works towards a state. Carried out a second time it finds nothing to do, and after an
+interruption it continues from what is there.
+
+When writing or the activation fails, the step takes back what it wrote: it deletes the objects it
+created and writes the objects it changed back as they were. It does not leave its versions behind
+without activating them, because the where-used list of the system follows the version saved last
+and not the active one (section 12.4): such a version would hide from a later deployment that an
+object is still in use. After a successful activation nothing is taken back.
+
+The code is in two packages. `packages/abap-deploy` holds the plan, the deployment and the port to
+the system, in the names of the system and without a tool. `packages/adapter-arc1` implements the
+port with ARC-1's tools and is the only package that speaks to ARC-1. Where ARC-1 answers as JSON,
+the answer is read as JSON; an activation is answered in sentences, so the adapter relies on whether
+the call failed and on the state read afterwards.
+
+The installation names each system with its role, sandbox or development, the address of ARC-1 for
+it, and the keys: one that reads, for agents (AD-18), and one for deployment. A system without a
+role is no target. Which revisions may go to a system of which role is decided by the template: a
+sandbox by default; the development system only for an approved revision, unless the template
+allows otherwise (D34).
+
+Built on 2026-12-03: steps 2 and 4 to 9, and the configuration of the systems. Until revisions come
+from the git provider, `dev/deploy.ts` deploys the difference between two folders. Steps 1 and 3
+come with the executor of the step, once the GitHub adapter exists.
 
 ### 7.6 Human decisions
 
@@ -786,10 +821,10 @@ How the audit record is built (in the code since the foundation package):
 | AD-07 | The agent returns a patch; ECF commits it as the App after policy checks | The agent needs no write credential at all; one place enforces what may change | The agent pushes to the branch with a scoped token |
 | AD-08 | Pipelines are dispatched on the default branch and call a central workflow pinned by commit; runner groups accept only it | A branch cannot change its own pipeline | Pull-request-triggered pipelines from the branch |
 | AD-09 | CI jobs authenticate to ECF with their job identity token | No stored shared secret; claims bind the callback to the dispatched run | A secret per repository |
-| AD-10 | Separate agent job and system job with disjoint secrets | An agent never holds SAP access; a deployment never runs with an agent | One job for both |
+| AD-10 | The agent job of the runner holds a model key and nothing of an SAP system; deployment runs in the backend, without an agent (changed on 2026-12-03, section 11, point 22) | An agent never holds access that writes to an SAP system; a deployment never runs with an agent | One job for both; a system job of its own in the runner, which would put SAP access into a pipeline |
 | AD-11 | Reference agent: Claude Code CLI, pinned, in its bare mode with external role files, schema-validated output, sandbox required. Text steps: the Messages interface with structured output. | Documented controls for CI; portable to other CI systems because it is a command, not a provider-specific action | The provider's GitHub Action (GitHub only) |
 | AD-12 | Cloud ALM through a client package extracted from calmcp, with a request budget added | One place for interface knowledge (NFR-15) | A second client |
-| AD-13 | ABAP deployment by ARC-1's command line at a pinned version, driven by an ECF translator from abapGit files | ARC-1 is used unchanged (D17); its commands have documented exit codes and report formats | ARC-1's library interface, which is marked experimental |
+| AD-13 | ABAP deployment through the ARC-1 server of the customer at a pinned version, called by the backend with a key for deployment and driven by an ECF translator from abapGit files (changed on 2026-12-03, section 11, points 21 and 22). The contract tests of `packages/adapter-arc1` are run against a real system after every change of that version. | ARC-1 is used unchanged (D17); the SAP credentials and the limit to the project's packages stay in ARC-1; a caller that aborts leaves no lock behind (section 12.4) | ARC-1's command line: the caller holds the SAP user, and a call that is killed leaves the object locked for about 30 minutes. ARC-1 as a module: its exported interface reads only and is experimental |
 | AD-14 | Fiori elements for OData V4 with custom pages; standalone application router | Matches Cloud ALM's look with little own UI code; no dependency on a launchpad subscription | Freestyle UI5 throughout; managed application router |
 | AD-15 | Own append-only, chained audit table; platform audit log as a second sink | The product's record must outlive platform retention and be exportable | Platform audit log as the record |
 | AD-16 | Secrets, identity and artifact storage behind ports | BTP services on BTP, ordinary equivalents elsewhere | Direct use of BTP services in the core |
@@ -830,7 +865,7 @@ flowchart LR
 | Feature | Design merged | Cloud ALM update | Backend | none | Feature created, linked to the requirement, with link and run id |
 | Implementation | Feature created | Agent, generate, with the offline checks as its inner loop | Runner, agent job | Offline checks pass | nothing yet |
 | Review | Patch committed | Agent, review, fresh context | Runner, agent job | No blocking finding | nothing yet |
-| System check | Review passed | Deploy, then syntax, activation, ATC, ABAP Unit | Runner, system job | All checks ran and passed | nothing yet |
+| System check | Review passed | Deploy, then syntax, activation, ATC, ABAP Unit | Backend, through ARC-1 | All checks ran and passed | nothing yet |
 | Approval | System check passed | Human approval in the pull request | GitHub | Developer approves the exact commit and merges | Comment on the requirement; feature keeps its links (D26) |
 
 In a template (section 7.7) only the trigger of the first row is a start. The trigger of every
@@ -840,7 +875,7 @@ The review also determines the solution approach (REQ-07, D38). When SAP standar
 covers the requirement, the run does not enter the design stage: it records the approach and its
 reasons on the requirement and ends with a hand-over. The configuration path itself (proposal, gate,
 verification by reading the system, requirements section 7.15) follows after M1; it reuses the run
-engine, the text step and the system job, and adds no new building block.
+engine, the text step and the reading of the system, and adds no new building block.
 
 In M1, A4H is sandbox and development system at once, which the template states through the setting
 of D34. Runs end with the delivery phase.
@@ -867,7 +902,7 @@ ARC-1 can write them, and the translation from abapGit's file is the part to bui
 ### 10.3 The abapGit translator
 
 D36 fixes complete abapGit format; ARC-1 neither reads nor writes abapGit's metadata files. ECF
-therefore owns the translation in the system job:
+therefore owns the translation, as a part of the deployment:
 
 | Kind of object | In abapGit | What ARC-1 takes | Translation |
 | --- | --- | --- | --- |
@@ -972,6 +1007,45 @@ releases, except four that match neither: one binding whose description in A4H e
 stop, and three service definitions with blanks for alignment or an added `provider contracts` line
 in A4H. Those are changes made in the system, not in the translation.
 
+**Deployment (2026-12-03).** `packages/abap-deploy` plans and carries out a deployment as section
+7.5 describes it, and `packages/adapter-arc1` writes through ARC-1's server. Tested on A4H with
+ARC-1 1.11.0, in the local package `$ECF_T1`, from folders of abapGit files:
+
+- A first revision of 14 objects of eleven types (domain, two data elements, table with technical
+  settings, message class, interface, CDS view entity, access control, metadata extension, three
+  classes of which one has tests, service definition, service binding) was created, activated in
+  one activation, read back and checked in 41 seconds, 21 of them for the activation. The same
+  deployment again wrote nothing and took 9 seconds.
+- A second revision changed a domain, the table and its settings, the message class (a message
+  removed, one added), the view and two classes, and deleted a class after its user no longer used
+  it: 17 seconds.
+- A revision with a compile error in a changed class and a new class: nothing was activated, the
+  class with the error was named with part, line and column, the new class was removed again, and
+  the changed class was put back as it was.
+- A class whose source the system refused when it was saved: the system kept it as an empty
+  template, and the deployment removed it.
+- A failing unit test and an ATC finding were reported with what the system said; a class without
+  tests was reported as that.
+- A deletion of a class that another class outside the revision uses was refused before anything
+  was written. Deleting all objects again, in the reverse order of writing, left nothing behind.
+
+These cases are kept as tests: against a stand-in for the system that behaves as A4H was seen to,
+and, where a system is configured, as contract tests against it (seven cases with three classes,
+26 seconds on A4H).
+
+Not built or not tested yet in the deployment:
+
+- The transport request of the work item (DEP-07) is passed on with every change, but ECF neither
+  finds nor creates it, and no transportable package was written to: A4H has only the local test
+  package.
+- Creating a package is built and was not tried on A4H, whose key for deployment is limited to
+  the test package. Deleting a package and moving an object to another package are refused.
+- Behaviour definitions and structures are written like the other source objects and were not
+  tried on A4H. A service binding is written and not published.
+- The description of an existing source object is not changed, and a part of a class that the
+  files no longer have is not emptied; the report notes the first.
+- The checks of step 3 of section 7.5 and the time limit of a step come with the step executor.
+
 Still open: search help assignments (`with value help`), currency and quantity reference fields, includes
 and appends, indexes and texts in further languages, none of which the sample contained; and the
 comparison with files written by abapGit itself. The samples were abapGit-format files from the
@@ -997,9 +1071,13 @@ Each package ends with something that runs and is tested.
 | 6 | GitHub adapter | App, webhooks, tokens, branch, pull request, dispatch, artifacts, check run, protection check | 1 |
 | 7 | Step runner and workflows | Step CLI, image, central workflow, job identity verification, agent step with patch output, patch policy and commit | 4, 6 |
 | 8 | ABAP offline | abaplint, transpiled unit tests, common finding format | 7 |
-| 9 | ABAP system | abapGit translator, deploy through ARC-1, activation, ATC, ABAP Unit, transport request | 7 |
+| 9 | ABAP system | abapGit translator, deploy through ARC-1, activation, ATC, ABAP Unit, transport request | 4; 6 for revisions from git |
 | 10 | UI | Work list, run view, diff view with findings | 4, 6 |
 | 11 | Hardening and end to end | Security tests, end-to-end run, installation guide | all |
+
+Package 9 no longer depends on the step runner: deployment runs in the backend (section 11,
+point 22). Its translator and its deployment were built before the GitHub adapter, working from
+folders of files (section 10.3).
 
 Packages 2, 4 and 6 can start in parallel after the foundation. The first demonstrable result is
 package 5: a requirement reviewed in Cloud ALM without any code.
@@ -1053,6 +1131,14 @@ Confirmed on 2026-12-01:
 | # | Point | Confirmed as |
 | --- | --- | --- |
 | 20 | **How a review gets facts from the SAP system.** Proposed: lookups by a step without an agent. | The product owner chose the agent in the backend with ARC-1 as tool server, read-only, switched on per step by configuration (requirements D44, AD-18). To be designed with its work package: the loop under the cost limit, the tools offered, how results are fenced as material, and the set-up of ARC-1 on BTP with the Cloud Connector. This needs a path from BTP to an on-premise system, which the design did not need before (NFR-08). |
+
+Confirmed on 2026-12-03, after the deployment tests of section 12.4:
+
+| # | Point | Confirmed as |
+| --- | --- | --- |
+| 21 | **How ECF calls ARC-1 for writing.** AD-13 named ARC-1's command line. | ARC-1's server, called with a key, through `packages/adapter-arc1`; a second key that may write to the packages of the project. ECF holds no credential of the SAP system for deployment either (NFR-03). ARC-1 cannot be imported as a module: its exported interface reads only and is experimental. |
+| 22 | **Where deployment and system checks run.** Section 7.5 placed them in a job of the CI runner. | In the backend, as a step of the run engine. No job of a pipeline holds access to the SAP system. Sections 7.5 and 10.4 and AD-13 are to be rewritten with the work package. |
+| 23 | **Trying a change in the system during an agent step.** Whether the agent gets a tool to deploy and check its patch while it works. | One tool of ECF, "try in the sandbox": the backend deploys the agent's patch with the deployer of point 22 and returns what activation and the system checks found. The agent also gets the reading tools and the check of proposed source without saving. It never gets ARC-1's writing tools. Built with the step runner (work package 7). The tool writes to the sandbox system the project configures. Objects are not created in the development system for trying; a template can allow that explicitly for customers who prefer it (D34), and ECF shows the setting as COD-06 requires. Where no sandbox is configured and the setting is not made, the tool is not offered, and the agent works with reading, the check without saving and the offline checks. The configuration names each system with its role (sandbox or development), the address of ARC-1 for it and the keys; one ARC-1 can serve several systems, each under an address of its own. The deployer takes the system as a parameter. What can serve as a sandbox is in section 12.5. |
 
 ## 12. Spikes before and during M1
 
@@ -1140,6 +1226,121 @@ decided from it yet; it feeds the choice between the tool interface and the comm
 
 Test objects left on A4H: package `$ECF_T1` with classes `ZCL_ECF_T1_OK` and `ZCL_ECF_T1_BAD`.
 
+### 12.4 Deployment tests (2026-12-03; decisions in section 11, points 21 to 23)
+
+Run on A4H in package `$ECF_T1` with ARC-1 1.11.0, built unchanged from its release tag. The
+question was how ECF calls ARC-1 for writing (AD-13) and what a deployment has to do itself.
+
+**The ways to call ARC-1.** All of them run the same code for writing, and gave the same answers.
+
+| Way | What it is | Observed |
+| --- | --- | --- |
+| Import as a module | The package's main entry starts the server when it is imported. The only exported interface is for plug-ins, is marked experimental, and reads only. The writing functions are internal files. | Not offered. Using the internal files would bind ECF to code that changed about 45 times between two releases two weeks apart. |
+| Command line, one call each | `arc1 call SAPWrite …`; the SAP user and password are in the caller's environment. | About 0.9 seconds of logon per call. Killed after it had taken the SAP lock, it left the class locked: every later write was refused for about 30 minutes, tried once a minute. That matches the usual time after which the system ends an idle session of this kind, which was not read from the system's settings. |
+| Child process, spoken to over its standard input and output | The same tools as the server, in one SAP session; started by the caller, with the caller's environment. | Started in 0.8 seconds, calls then took 0.1 to 0.4 seconds. The package limit held, but the caller sets it itself. It ends with its caller, so a caller that dies leaves the lock as above. |
+| Server, called with a key | The SAP credentials and the limits are in ARC-1 only; the caller holds a key. | A caller that went away 5 to 260 milliseconds after sending a write left no lock: the server finished the write and released it. The caller saw an error although the write had arrived. |
+
+**What the system and ARC-1 do.**
+
+| Case | Result |
+| --- | --- |
+| New class or table whose source the system refuses to save (a missing full stop, a missing semicolon) | The object exists afterwards with the system's empty template, as a draft. Activating it reports success and makes the empty object active; for the table that is a database table with a client field only. Unchanged from 12.3. |
+| Source that saves and fails at activation (an unknown variable, an unknown data element) | Activation reports the error with line and column. For a table ARC-1 1.11.0 adds the dictionary check that names the field. |
+| Checking proposed source without saving it | Works for an object that exists, for a class and a table, and finds both kinds of error with line and column. For an object that does not exist yet it answers "not checked". |
+| Four classes activated together, one wrong | Nothing is activated. The wrong class has status `error` with its message, the three others `unknown`. The system activates a set as a whole or not at all. |
+| Syntax check of several stored objects | One call for up to 20 objects, a result per object as data. It can check the drafts. The command `arc1 syntax` ends with 0 also for errors and for a missing object; its output has to be read. |
+| The same create again | Refused: the object exists already. |
+| Update with source that is already there | Accepted; no draft is created. |
+| Activating what is active | No error; status `requested` with the remark that the system did not execute it. |
+| A write with the hash of the source it expects to replace | Refused when the source in the system differs, written when it is the same. The hash is SHA-256 over the source with Windows line ends; ECF can compute it. For classes and CDS sources the system reports the same hash for the active and the inactive version, so ECF can prove what is active without comparing text. Tables are reformatted by the system and data elements, domains and service bindings have no such state: these are read back and compared. |
+| Deleting a class that an active class uses | Accepted. The using class then fails its syntax check. The where-used list is a separate call and has to come first (DEP-04). |
+| Deleting what does not exist | Refused with "does not exist". |
+| Deleting a draft that was never activated | Accepted, nothing is left. |
+| `batch_create`, activation at the end, one object wrong | All are written, none is active; a result per object and phase as data. A check of the *active* versions afterwards passes, because the active versions are the empty templates. |
+| `batch_create` again, or with an object that exists | Stops at the first object that exists and skips the rest. It cannot be repeated. |
+| `batch_create`, one source refused when saved | The objects before it are created and activated, the refused one is left as an empty draft, the ones after it are not created. |
+| Unit tests and ATC | The server returns the same data as the command line: `outcome` for unit tests (`passed`, `failed`, `no_tests`), `complete` and the findings with priority for ATC. The command line adds the exit codes 0, 1 and 3 and the report formats. ATC took 5 to 15 seconds for one class. |
+
+**What follows for a deployment, whichever way is chosen.**
+
+- It works towards a state and can be repeated: read what is there, write what differs, activate, verify. Every step was shown to be harmless when repeated, and an answer that got lost is settled by reading again.
+- It never activates an object whose write failed, and it does not use `batch_create`.
+- It checks proposed source before saving wherever the object exists, creates new objects first, and removes the empty drafts it created itself when the revision is not deployed.
+- It activates the objects of a revision together, so that a revision is active as a whole or not at all, and reports the object with the error as the cause.
+- It runs the checks only after it has verified that the active version is the one it wrote.
+- It asks for the where-used list before a deletion.
+
+Seen while the deployment was built (2026-12-03, ARC-1 1.11.0 on A4H):
+
+- **The where-used list follows the version saved last, not the active one.** A class that used
+  another one was no longer listed as its user once a version of it was saved that did not use it,
+  although that version was not active and the active one still did. Writing the old source back
+  brought it back into the list. A deployment therefore puts back what it changed when it fails.
+  What it cannot guard against: a version someone else saved and did not activate hides the use in
+  the same way.
+- **Of a table that was never activated, the system gives the stored source as the active one.**
+  Equal hashes of both versions do not prove that an object is active. The list of inactive
+  objects tells, and it is the list of the user ARC-1 signs in with.
+- **A source written back to what is active leaves the object in the list of inactive objects**
+  until it is activated again; the activation then changes nothing.
+- **How the system keeps source.** ABAP source with `\r\n` as line end, CDS source with `\n`; the
+  line end after the last line is dropped, except in the main source of a class. With these four
+  forms ECF predicts the hash of what it wrote, and reads the text only when none matches.
+- **ARC-1's syntax check of several objects takes classes, interfaces and CDS definitions.** Its
+  description of the tool lists more types; the server refuses them. Other objects are checked by
+  their activation.
+- **The where-used list by type and name** is offered for every type by the tool for navigation;
+  the tool for context takes it for some types only and refuses a name that two objects share, as a
+  data element and its domain do.
+- **An activation is answered in sentences**, the other operations as JSON. ECF relies on whether
+  the call failed and on the state it reads afterwards.
+
+Test objects left on A4H in `$ECF_T1`: classes `ZCL_ECF_D1A`, `D1B`, `D2A`, `D2C` (uses the deleted
+`D2B`), `D2D`, `D7`, `D9A` to `D9E` (`D9E` an empty draft), tables `ZECF_D8` (active with a client
+field only) and `ZECF_D8B` (draft).
+
+### 12.5 What can serve as a sandbox (2026-12-03, read, nothing tested)
+
+Point 23 of section 11 lets the agent try its patch only in a sandbox, unless the template allows
+the development system. Four things can be configured as that sandbox. They differ in what a passed
+try proves.
+
+| Kind | What a passed try proves | Limits |
+| --- | --- | --- |
+| A second SAP system of the same release, with its own ARC-1 | The same as in the development system: activation, syntax check, ABAP Unit, ATC. | The customer provides and maintains it (requirements A1). It must hold the objects the change builds on, so it is filled from the repository first (DEP-21) and restored after a failed try (DEP-10). |
+| A throwaway system in BTP ABAP Environment | The same, for ABAP Cloud. | Time and cost per system (requirements S7). Later milestone (COD-07). |
+| A local package in the development system | The same. | This writes into the development system. A name exists once in a system, so the object tried occupies the name of the real one. This is the explicit setting of D34, and it is how M1 uses A4H. |
+| An emulated system such as open-steamgate | That classes compile in the emulation and that their unit tests pass there. | Not an SAP system, see below. |
+
+A separate client of the development system is not a sandbox for code: repository objects are the
+same in all clients of a system. It separates data only.
+
+**open-steamgate** (https://github.com/oisee/open-steamgate, MIT, read on 2026-12-03 from its
+documentation of 2026-11-08; not started). It runs ABAP without an SAP system: the abaplint
+transpiler and the open-abap runtime library, with a database, an OData gateway and the development
+interface built on top. An abapGit repository is loaded as a folder. Over the development interface
+it serves the package tree, reading, saving, activation, ABAP Unit, and creating and deleting
+classes, interfaces, programs, CDS sources and packages. Its documentation names Eclipse and the MCP
+server vsp as clients; whether ARC-1 can talk to it is not tested.
+
+What it does not have, by its own documentation: ATC; transport requests; the standard dictionary,
+function modules and most of the standard class library; the syntax check of an SAP system (it
+accepts what abaplint's dialect accepts); the statements of RAP for reading and changing entities,
+draft, and RAP objects served over OData; a logon check. Its client field differs from a real
+system, and it does not filter by client.
+
+What follows for ECF:
+
+- A try that passes there does not prove that the change activates in the customer's system, and a
+  try that fails there can fail on a limit of the emulation. It cannot replace the system checks
+  before the development system.
+- It uses the same transpiler as the offline checks of work package 8. Its place in ECF is
+  therefore a stronger offline check: classes with unit tests that depend on no standard object get
+  an answer in seconds, without any SAP system.
+- For RAP services as in M1's reference scenario it gives no answer today.
+- If ARC-1 can talk to it, it could stand in for A4H in ECF's own tests of how the deployer writes,
+  activates and repeats, after A4H's licence ends (requirements R24). That needs a spike.
+
 ## 13. Risks of the design
 
 | Risk | Effect | Answer |
@@ -1147,6 +1348,7 @@ Test objects left on A4H: package `$ECF_T1` with classes `ZCL_ECF_T1_OK` and `ZC
 | A4H, the ABAP system of M1, cannot be renewed when its trial licence ends, in some weeks from 2026-12-01 (requirements R24). | No system to test reading, deployment and system checks against. | Work that needs A4H comes first. The successor system is chosen before the licence ends. |
 | An agent that can read the SAP system is steered by text in a requirement, a document or source code (D44). | It reads what the review does not need, and what it read can end up in a comment in Cloud ALM. | Three limits that do not depend on the agent: ECF offers it only tools that read; the key ECF uses at ARC-1 allows no table contents, no SQL and no writes; the SAP user behind ARC-1 has display rights only. Everything a tool returns is fenced as material. The entry in Cloud ALM is built from the checked result, and holds no source (VIS-17). |
 | The abapGit translator meets table features the spike did not cover: foreign keys, reference fields, includes, indexes. | Tables with these features cannot be deployed until the translator handles them. | The spike showed the basic translation to be small and without loss. The pre-check stops before writing and names the feature; the features are added by need. |
+| The where-used list of the system follows the version saved last (section 12.4). | A deletion is carried out although the active version of an object still uses what is deleted, when someone saved a version of that object and did not activate it. | ECF leaves no such versions behind itself; the syntax check of step 8 does not cover objects outside the revision, so this stays a known limit until a check of the users' active versions is added. |
 | Deletions in transportable packages leave directory entries until their transport is released (SP-2). | A sandbox cannot be restored cleanly by deleting; an abandoned run leaves traces. | Sandbox packages are local; deletions stay in the work item's transport request; ECF lists what an abandoned run left behind. |
 | CAP's event queue does not recover a message whose first attempt was cut off by the death of its instance (SP-1). | A step would wait forever. | The sweep recovers it from ECF's own tables, by the sign of life of the instance; a step runs at least once and counts once. Report to the CAP project. |
 | A step that is carried out again after its instance died repeats its call to a model. | Cost for the same work twice. | Three attempts at most before a person has to look; a living instance is never given up, because it writes its sign of life; the cost limit holds per attempt. |

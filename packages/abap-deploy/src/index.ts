@@ -1,0 +1,33 @@
+export {
+  type CheckKind,
+  type CheckReport,
+  type DeploymentReport,
+  type DeployOptions,
+  deploy,
+  hashesOf,
+  type ObjectReport,
+  type ObjectResult,
+} from './deploy.ts';
+export { type Plan, type Planned, planDeployment } from './plan.ts';
+export type {
+  AbapSession,
+  AbapSystemPort,
+  ActivationOutcome,
+  CheckResult,
+  CheckStatus,
+  Definition,
+  DeployObject,
+  Finding,
+  ObjectRef,
+  ObjectState,
+  Outcome,
+  Part,
+  PartState,
+  Severity,
+  SourcePart,
+  TableSettings,
+  UnitTestResult,
+  UsersOutcome,
+  ValueDefinition,
+  WriteOptions,
+} from './port.ts';

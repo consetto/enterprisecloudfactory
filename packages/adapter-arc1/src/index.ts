@@ -14,9 +14,11 @@
  * ARC-1 is used unchanged (D17).
  */
 import type { SystemPort, SystemSession, SystemTool, ToolOutcome } from '@ecf/core';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { type Arc1Connection, checkConnection, connect, reasonOf } from './connection.ts';
+
+export type { Arc1Connection } from './connection.ts';
+export { Arc1Deployment, DEPLOYMENT_TOOLS } from './deployment.ts';
 
 /**
  * The tools of ARC-1 that agents of ECF get: search, read source and definitions, navigate to
@@ -34,73 +36,26 @@ const CALL_TIMEOUT_MS = 60_000;
 /** Kinds of read that return the content of tables. ECF asks for none of them. */
 const TABLE_CONTENT = /^TABLE_(CONTENTS|QUERY)$/i;
 
-export interface Arc1Connection {
-  /** The address of ARC-1's MCP endpoint, for example `https://arc1.example.com/mcp`. */
-  url: string;
-  /** The key of ECF at ARC-1. Its profile there must be one that reads only. */
-  apiKey: string;
-  /** The name of the SAP system for people, for example its system id. */
-  label: string;
-  /** For tests: the transport to use instead of HTTP. */
-  transport?: () => Transport;
-}
-
-const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
-
-/** A reason for a record: one line, and never what a key or a header said. */
-function reasonOf(error: unknown): string {
-  const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-  return message.replace(/\s+/g, ' ').slice(0, 300);
-}
-
 export class Arc1System implements SystemPort {
   readonly label: string;
   private readonly connection: Arc1Connection;
 
   constructor(connection: Arc1Connection) {
-    if (!/^[\w .-]{1,40}$/.test(connection.label)) {
-      throw new Error('The name of the SAP system has a form that no name has.');
-    }
-    if (connection.apiKey.trim() === '') throw new Error('The key for ARC-1 is empty.');
-    let url: URL;
-    try {
-      url = new URL(connection.url);
-    } catch {
-      throw new Error('The address of ARC-1 is no address.');
-    }
-    // The key travels with every request. Unprotected it may only travel on this machine.
-    if (url.protocol !== 'https:' && !(url.protocol === 'http:' && LOOPBACK.has(url.hostname))) {
-      throw new Error('ARC-1 is reached over https, or over http on this machine only.');
-    }
+    checkConnection(connection);
     this.label = connection.label;
     this.connection = connection;
   }
 
   async open(signal?: AbortSignal): Promise<SystemSession> {
     const { label } = this;
-    const client = new Client({ name: 'ECF', version: '0.0.0' });
-    let tools: SystemTool[];
-    try {
-      const transport =
-        this.connection.transport?.() ??
-        new StreamableHTTPClientTransport(new URL(this.connection.url), {
-          requestInit: { headers: { Authorization: `Bearer ${this.connection.apiKey.trim()}` } },
-        });
-      await client.connect(transport, signal ? { signal } : {});
-      const listed = await client.listTools(undefined, signal ? { signal } : {});
-      tools = listed.tools
-        .filter((tool) => READ_TOOLS.includes(tool.name))
-        .map((tool) => ({
-          name: tool.name,
-          description: tool.description ?? '',
-          inputSchema: tool.inputSchema as Record<string, unknown>,
-        }));
-    } catch (error) {
-      await client.close().catch(() => {});
-      throw new Error(
-        `The SAP system ${label} could not be reached through ARC-1: ${reasonOf(error)}`,
-      );
-    }
+    const { client, tools: listed } = await connect(this.connection, signal);
+    const tools: SystemTool[] = listed
+      .filter((tool) => READ_TOOLS.includes(tool.name))
+      .map((tool) => ({
+        name: tool.name,
+        description: tool.description ?? '',
+        inputSchema: tool.inputSchema as Record<string, unknown>,
+      }));
     if (tools.length === 0) {
       await client.close().catch(() => {});
       throw new Error(

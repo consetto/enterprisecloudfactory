@@ -1,20 +1,39 @@
 /**
- * The SAP systems of this installation that agents may read, each through an ARC-1 of its own
- * (requirements D44, NFR-03).
+ * The SAP systems of this installation, each through ARC-1 (requirements D44, NFR-03;
+ * architecture, section 7.5).
  *
- * ECF holds no credential of an SAP system. It holds, per system, the address of ARC-1 and a key
- * for it; ARC-1 holds the rest. Both come from the configuration of the backend
- * (`cds.requires.sapSystems.<name>.credentials` with `url` and `apiKey`), which a platform fills
- * from its credential store, or from the environment: ECF_ARC1_URL_<NAME> and ECF_ARC1_KEY_<NAME>.
- * The name is what people call the system, for example its system id.
+ * ECF holds no credential of an SAP system. It holds, per system, the address of ARC-1 and keys
+ * for it; ARC-1 holds the rest. There are two keys, for two uses that never meet:
+ *
+ *   - the key agents read with. Its profile at ARC-1 reads only.
+ *   - the key deployments write with. Its profile at ARC-1 may write to the packages of the
+ *     project. A system has it only when ECF is to deploy there, and then the system also has a
+ *     role: `sandbox` or `development`. Which revisions may go to a system of which role is
+ *     decided by the template (requirements D34).
+ *
+ * All of it comes from the configuration of the backend
+ * (`cds.requires.sapSystems.<name>.credentials` with `url`, `apiKey`, `deployKey`, `deployUrl`
+ * and `role`), which a platform fills from its credential store, or from the environment:
+ * ECF_ARC1_URL_<NAME>, ECF_ARC1_KEY_<NAME>, ECF_ARC1_DEPLOY_KEY_<NAME>, ECF_ARC1_DEPLOY_URL_<NAME>
+ * where deployments use another address of ARC-1 than reading, and ECF_SYSTEM_ROLE_<NAME>. The
+ * name is what people call the system, for example its system id.
  */
-import { Arc1System } from '@ecf/adapter-arc1';
+import type { AbapSystemPort } from '@ecf/abap-deploy';
+import { Arc1Deployment, Arc1System } from '@ecf/adapter-arc1';
 import type { SystemPort } from '@ecf/core';
 import cds from '@sap/cds';
 
+interface Credentials {
+  url?: string;
+  apiKey?: string;
+  deployKey?: string;
+  deployUrl?: string;
+  role?: string;
+}
+
 interface Configuration {
   requires?: {
-    sapSystems?: Record<string, { credentials?: { url?: string; apiKey?: string } }>;
+    sapSystems?: Record<string, { credentials?: Credentials }>;
   };
 }
 
@@ -40,4 +59,71 @@ export function configuredSystems(
     if (url && apiKey) systems.set(name, new Arc1System({ url, apiKey, label: name }));
   }
   return systems;
+}
+
+export type SystemRole = 'sandbox' | 'development';
+
+/** A system ECF may deploy to. */
+export interface DeploymentTarget {
+  readonly role: SystemRole;
+  readonly system: AbapSystemPort;
+}
+
+/**
+ * The systems ECF may deploy to, by name, and what is wrong with the configuration of the others.
+ *
+ * A system with a key for deployment and without a role is no target: ECF does not guess whether
+ * a system is a sandbox.
+ */
+export function configuredDeploymentTargets(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): { targets: Map<string, DeploymentTarget>; problems: string[] } {
+  const found = new Map<string, Credentials>();
+  const entry = (name: string) => {
+    const existing = found.get(name) ?? {};
+    found.set(name, existing);
+    return existing;
+  };
+  for (const [name, value] of Object.entries(env)) {
+    if (!value) continue;
+    const arc1 = /^ECF_ARC1_(URL|DEPLOY_URL|DEPLOY_KEY)_([A-Z0-9_]{1,40})$/.exec(name);
+    if (arc1) {
+      const key = arc1[1] === 'URL' ? 'url' : arc1[1] === 'DEPLOY_URL' ? 'deployUrl' : 'deployKey';
+      entry(arc1[2] as string)[key] = value;
+      continue;
+    }
+    const role = /^ECF_SYSTEM_ROLE_([A-Z0-9_]{1,40})$/.exec(name);
+    if (role) entry(role[1] as string).role = value;
+  }
+  const bound = (cds.env as unknown as Configuration).requires?.sapSystems ?? {};
+  for (const [name, system] of Object.entries(bound)) {
+    found.set(name, { ...found.get(name), ...system.credentials });
+  }
+  const targets = new Map<string, DeploymentTarget>();
+  const problems: string[] = [];
+  for (const [name, { url, deployUrl, deployKey, role }] of [...found].sort(([a], [b]) =>
+    a.localeCompare(b),
+  )) {
+    if (!deployKey) continue;
+    const address = deployUrl ?? url;
+    if (!address) {
+      problems.push(`The SAP system ${name} has a key for deployment and no address of ARC-1.`);
+      continue;
+    }
+    if (role !== 'sandbox' && role !== 'development') {
+      problems.push(
+        `The SAP system ${name} has a key for deployment and ${role ? `the role "${role}"` : 'no role'}; the role is "sandbox" or "development". ECF does not deploy to it.`,
+      );
+      continue;
+    }
+    try {
+      targets.set(name, {
+        role,
+        system: new Arc1Deployment({ url: address, apiKey: deployKey, label: name }),
+      });
+    } catch (error) {
+      problems.push(`The SAP system ${name}: ${(error as Error).message}`);
+    }
+  }
+  return { targets, problems };
 }
