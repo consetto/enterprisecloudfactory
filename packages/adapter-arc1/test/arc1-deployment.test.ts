@@ -758,8 +758,13 @@ describe('transport requests through ARC-1', () => {
             ],
           },
         ],
-        // What the system notes about the release is no object.
-        requestObjects: [{ pgmid: 'CORR', type: 'RELE', name: 'A4HK900165 20261125' }],
+        // What a released task recorded is in the request. The note about the release is no
+        // object.
+        requestObjects: [
+          { pgmid: 'CORR', type: 'RELE', name: 'A4HK900165 20261125' },
+          { pgmid: 'R3TR', type: 'CLAS', name: 'ZCL_PROMO', locked: true },
+          { pgmid: 'R3TR', type: 'DOMA', name: 'ZPROMO_STATE', locked: true },
+        ],
       });
     });
     const session = await system.open();
@@ -772,6 +777,7 @@ describe('transport requests through ARC-1', () => {
       tasks: ['A4HK900165'],
       objects: [
         { type: 'CLAS', name: 'ZCL_PROMO', whole: true },
+        { type: 'DOMA', name: 'ZPROMO_STATE', whole: true },
         { type: 'TABT', name: 'ZPROMO_A', whole: false },
       ],
     });

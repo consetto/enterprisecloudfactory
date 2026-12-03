@@ -1069,7 +1069,7 @@ Not built or not tested yet in the deployment:
 - Which request belongs to a work item (DEP-07): creating a request and deploying with one are
   built, the step executor decides when. ECF does not check afterwards that the request recorded
   each object; a change to an object that came with an earlier, released request may be recorded
-  as parts of the object, which was not tried.
+  as parts of the object, which could not be tried on A4H (section 12.4).
 - Deleting a package and moving an object to another package are refused.
 - Behaviour definitions and structures are written like the other source objects and were not
   tried on A4H. A service binding is written and not published.
@@ -1344,13 +1344,21 @@ Seen with a package that records changes (2026-12-03, ARC-1 1.11.0 on A4H):
 - **A request cannot be deleted while it holds objects**; ARC-1 can strip them first. ECF does not
   delete requests.
 
-Left on A4H: the packages `ZECF_T1` and `ZECF_T1_UTIL`, empty; the open request `A4HK900164`, which
-holds the deleted test objects and both packages; the open request `A4HK900172` of the contract
-tests, to be given to later runs.
+- **A request with a target cannot be released on A4H.** The release of `A4HK900164` released its
+  task and then failed for the request itself: the system's transport program ended with return
+  code 0208 for the target DEV, which is a matter of the system's transport configuration.
+  Requests without a target were released there before. What a request records for a change to an
+  object that came with an earlier, released request could therefore not be tried.
+- **A request whose task is released still takes changes.** The system made a new task for the
+  next change. The entries of the released task moved into the request and still hold their
+  objects; they can no longer be taken out of it. ECF reads the entries of the request and of its
+  tasks.
 
-Test objects left on A4H in `$ECF_T1`: classes `ZCL_ECF_D1A`, `D1B`, `D2A`, `D2C` (uses the deleted
-`D2B`), `D2D`, `D7`, `D9A` to `D9E` (`D9E` an empty draft), tables `ZECF_D8` (active with a client
-field only) and `ZECF_D8B` (draft).
+Left on A4H: the packages `ZECF_T1` and `ZECF_T1_UTIL`, empty; the open request `A4HK900164` with
+one released and one open task, which holds the deleted test objects and both packages, so that
+these names can be written with this request only; the open request `A4HK900172` of the contract
+tests, to be given to later runs. The local package `$ECF_T1` is empty: the test objects of the
+earlier tests were deleted on 2026-12-03.
 
 ### 12.5 What can serve as a sandbox (2026-12-03, read, nothing tested)
 

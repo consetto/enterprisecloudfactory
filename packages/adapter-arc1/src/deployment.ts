@@ -627,8 +627,9 @@ class Arc1Session implements AbapSession {
     const row = jsonOf(answer.text) as Json;
     const tasks = list(row.tasks);
     const objects = new Map<string, ObjectRef & { whole: boolean }>();
+    // Entries are in the tasks while those are open, and in the request once a task is released.
     for (const holder of [row, ...tasks]) {
-      for (const entry of list(holder.objects)) {
+      for (const entry of [...list(holder.requestObjects), ...list(holder.objects)]) {
         const whole = text(entry, 'pgmid') === 'R3TR';
         if (!whole && text(entry, 'pgmid') !== 'LIMU') continue;
         const ref = { type: text(entry, 'type'), name: text(entry, 'name'), whole };
