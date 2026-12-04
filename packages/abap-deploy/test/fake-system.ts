@@ -98,6 +98,10 @@ export class FakeSystem implements AbapSession {
   >();
   /** The request that holds an object, by object. */
   readonly held = new Map<string, string>();
+  /** Objects whose changes the system records as parts of them, as for a released object. */
+  readonly inParts = new Set<string>();
+  /** Objects the system holds for a request without listing them in it. */
+  readonly unlisted = new Set<string>();
   /** The settings each package was created with. */
   readonly packageSettings = new Map<string, PackageSettings | undefined>();
 
@@ -381,10 +385,14 @@ export class FakeSystem implements AbapSession {
       target: request.target,
       tasks: [`${id}-TASK`],
       objects: [...this.held]
-        .filter(([, holder]) => holder === id)
+        .filter(([held, holder]) => holder === id && !this.unlisted.has(held))
         .map(([held]) => {
           const [type = '', name = ''] = held.split(' ');
-          return { type, name, whole: true };
+          if (!this.inParts.has(held)) return { type, name, whole: true };
+          // As the system names a method of a class, a message, and the settings of a table.
+          if (type === 'CLAS') return { type: 'METH', name: `${name.padEnd(30)}RUN`, whole: false };
+          if (type === 'MSAG') return { type: 'MESS', name: `${name}001`, whole: false };
+          return { type: 'TABT', name, whole: false };
         }),
     };
   }

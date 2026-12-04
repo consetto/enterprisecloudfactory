@@ -536,6 +536,12 @@ that request only, also after the object was deleted. So one work item keeps one
 is released, and two open runs cannot change the same object in a package that records. Besides
 the objects written, the system records what it generates for them (section 12.4).
 
+After a deployment that succeeded, ECF reads the request and compares it with what it wrote and
+deleted. An object counts as recorded when the request holds it or a part of it: the system
+records a change to an object that came with an earlier request as parts, for example a single
+method or message. What is missing is named in the report (`notRecorded`); nothing is taken back
+for it, because the system is as the files say.
+
 **New packages.** abapGit's files do not say in which software component and transport layer a
 package is, because that belongs to the system. A deployment is therefore told both for the
 packages it creates in a system; without them a new package is a local one. It refuses to create a
@@ -1060,6 +1066,12 @@ component HOME, transport layer ZDEV with the target DEV), with a transport requ
   request while the first held the objects, the deployment was refused before anything was
   written, in 2 to 3 seconds.
 
+A third package, `ZECF_T2` (software component HOME, no transport layer), takes requests without a
+target, which A4H can release (2026-12-04). The first revision was deployed there with a request
+the deployment created, and the request was released. The changes of the second revision, with a
+second request, were then recorded partly as parts of the objects (section 12.4), and the
+deployment found each of them in the request afterwards. A compile error was taken back as before.
+
 These cases are kept as tests: against a stand-in for the system that behaves as A4H was seen to,
 and, where a system is configured, as contract tests against it (eleven cases with five classes, 45
 seconds on A4H; four of them need a package that records changes).
@@ -1067,9 +1079,7 @@ seconds on A4H; four of them need a package that records changes).
 Not built or not tested yet in the deployment:
 
 - Which request belongs to a work item (DEP-07): creating a request and deploying with one are
-  built, the step executor decides when. ECF does not check afterwards that the request recorded
-  each object; a change to an object that came with an earlier, released request may be recorded
-  as parts of the object, which could not be tried on A4H (section 12.4).
+  built, the step executor decides when.
 - Deleting a package and moving an object to another package are refused.
 - Behaviour definitions and structures are written like the other source objects and were not
   tried on A4H. A service binding is written and not published.
@@ -1347,8 +1357,17 @@ Seen with a package that records changes (2026-12-03, ARC-1 1.11.0 on A4H):
 - **A request with a target cannot be released on A4H.** The release of `A4HK900164` released its
   task and then failed for the request itself: the system's transport program ended with return
   code 0208 for the target DEV, which is a matter of the system's transport configuration.
-  Requests without a target were released there before. What a request records for a change to an
-  object that came with an earlier, released request could therefore not be tried.
+  A request without a target can be released: a package in HOME without a transport layer takes
+  such requests, and the release took 4 to 19 seconds.
+- **A change to an object that came with a released request is recorded as parts where the
+  system has parts.** Seen in the second request for `ZECF_T2`: a changed method of a class as the
+  method, changed test classes as that include, a message class as its single messages (also the
+  one that was removed), the technical settings of a table as those. A domain, a table definition
+  and a CDS view were recorded as the whole object, and so were a new class and a deleted one. The
+  system names a part by the name of the object, filled up with blanks or `=`, or followed by the
+  number of the message.
+- **An object of which a request holds a part is held by that request**, as the system answers it.
+  After the release nothing holds the objects, and nothing holds the names of the deleted ones.
 - **A request whose task is released still takes changes.** The system made a new task for the
   next change. The entries of the released task moved into the request and still hold their
   objects; they can no longer be taken out of it. ECF reads the entries of the request and of its
@@ -1358,7 +1377,8 @@ Left on A4H: the packages `ZECF_T1` and `ZECF_T1_UTIL`, empty; the open request 
 one released and one open task, which holds the deleted test objects and both packages, so that
 these names can be written with this request only; the open request `A4HK900172` of the contract
 tests, to be given to later runs. The local package `$ECF_T1` is empty: the test objects of the
-earlier tests were deleted on 2026-12-03.
+earlier tests were deleted on 2026-12-03. The package `ZECF_T2` is empty as well, and its two
+requests, `A4HK900175` and `A4HK900177`, are released.
 
 ### 12.5 What can serve as a sandbox (2026-12-03, read, nothing tested)
 

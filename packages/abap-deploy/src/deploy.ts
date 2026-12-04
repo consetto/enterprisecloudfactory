@@ -33,6 +33,7 @@ import type {
   PackageSettings,
   SourcePart,
   TableSettings,
+  TransportRequest,
   ValueDefinition,
   WriteOptions,
 } from './port.ts';
@@ -106,6 +107,11 @@ export interface DeploymentReport {
   readonly checks: readonly CheckReport[];
   readonly notes: readonly string[];
   readonly transport: string | null;
+  /**
+   * Objects the deployment wrote or deleted in a package that records changes, and that the
+   * transport request does not hold afterwards. Such an object would not travel with the request.
+   */
+  readonly notRecorded: readonly ObjectRef[];
 }
 
 const keyOf = (ref: ObjectRef) => `${ref.type} ${ref.name}`;
@@ -213,6 +219,43 @@ const recordsWhenNew = (settings: PackageSettings | undefined): boolean =>
   (settings?.transportLayer ?? '') !== '' ||
   !['', 'LOCAL'].includes((settings?.softwareComponent ?? '').toUpperCase());
 
+/**
+ * The object a part belongs to, by the type the system gives the part in a transport request.
+ * Seen on A4H: `METH`, `CINC`, `MESS`, `TABT`. The others are the system's further parts of the
+ * same objects.
+ */
+const PART_OF: Readonly<Record<string, string>> = {
+  METH: 'CLAS',
+  CINC: 'CLAS',
+  CPUB: 'CLAS',
+  CPRO: 'CLAS',
+  CPRI: 'CLAS',
+  CLSD: 'CLAS',
+  INTD: 'INTF',
+  MESS: 'MSAG',
+  TABD: 'TABL',
+  TABT: 'TABL',
+  INDX: 'TABL',
+  DOMD: 'DOMA',
+  DTED: 'DTEL',
+};
+
+/**
+ * Whether an entry of a transport request stands for the object: the object itself, or a part of
+ * it. A change to an object that came with an earlier request is recorded as parts: a method, an
+ * include of a class, a single message (architecture, section 12.4). The system names a part by
+ * the name of the object, filled up with blanks or `=` where a further name follows, or followed
+ * by the number of the message.
+ */
+function standsFor(entry: TransportRequest['objects'][number], ref: ObjectRef): boolean {
+  const name = entry.name.toUpperCase();
+  if (entry.whole) return entry.type === ref.type && name === ref.name;
+  const owner = PART_OF[entry.type];
+  if ((owner !== undefined && owner !== ref.type) || !name.startsWith(ref.name)) return false;
+  const rest = name.slice(ref.name.length);
+  return rest === '' || /^[ =]/.test(rest) || (ref.type === 'MSAG' && /^\d{3}$/.test(rest));
+}
+
 type Action = 'create' | 'change' | 'activate' | 'none';
 
 interface Looked {
@@ -282,6 +325,7 @@ export async function deploy(
     checks,
     notes,
     transport: options.transport ?? null,
+    notRecorded,
   });
 
   /**
@@ -308,6 +352,9 @@ export async function deploy(
 
   const looked: Looked[] = [];
   const deletable: (ObjectRef & { readonly package: string })[] = [];
+  /** What is written or deleted in packages that record changes. */
+  const recorded: (ObjectRef & { readonly package: string })[] = [];
+  const notRecorded: ObjectRef[] = [];
   try {
     const inactive = new Set((await session.inactive()).map(keyOf));
     for (const object of plan.writes) {
@@ -433,7 +480,6 @@ export async function deploy(
         );
       }
     }
-    const recorded: (ObjectRef & { readonly package: string })[] = [];
     for (const { object, action } of looked) {
       const packageName = object.definition.kind === 'package' ? object.name : object.package;
       if (!(await records(packageName))) continue;
@@ -815,6 +861,30 @@ export async function deploy(
   } catch (error) {
     problems.push(`The deployment was interrupted: ${reasonOf(error)}`);
     return finish('failed');
+  }
+
+  // What the transport request holds now. The system is done at this point, so what is missing
+  // is reported and nothing is taken back.
+  if (options.transport && recorded.length > 0) {
+    const done = recorded.filter((ref) =>
+      ['created', 'changed', 'deleted'].includes(
+        (reports.get(keyOf(ref)) ?? deletionReports.get(keyOf(ref)))?.result ?? '',
+      ),
+    );
+    try {
+      const request = done.length > 0 ? await session.request(options.transport) : null;
+      for (const ref of done) {
+        if (request?.objects.some((entry) => standsFor(entry, ref))) continue;
+        notRecorded.push({ type: ref.type, name: ref.name });
+        notes.push(
+          `${keyOf(ref)} is not in the transport request ${options.transport} after the deployment.`,
+        );
+      }
+    } catch (error) {
+      notes.push(
+        `What the transport request ${options.transport} holds could not be read: ${reasonOf(error)}`,
+      );
+    }
   }
 
   const changed = [...reports.values(), ...deletionReports.values()].some(

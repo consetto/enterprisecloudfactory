@@ -615,6 +615,45 @@ describe('a deployment to packages that record changes', () => {
     expect(system.recording.has('ZPROMO_UTIL')).toBe(true);
   });
 
+  it('reads afterwards that the request holds what it wrote, as the object or as parts of it', async () => {
+    const base = [
+      ...PACKAGE,
+      ...classFiles('ZCL_A', 'result = 1.'),
+      ...classFiles('ZCL_AB', 'result = 2.'),
+      ...classFiles('ZCL_GONE', 'result = 3.'),
+      ...tableFiles('ZPROMO_A'),
+    ];
+    const head = [
+      ...PACKAGE,
+      ...classFiles('ZCL_A', 'result = 11.'),
+      ...classFiles('ZCL_AB', 'result = 22.'),
+      ...tableFiles('ZPROMO_A', { settings: { TABKAT: '3' } }),
+      ...classFiles('ZCL_NEW', 'result = 4.'),
+    ];
+    const system = recordingWith(base);
+    // Objects that came with an earlier request are recorded as parts.
+    system.inParts.add('CLAS ZCL_A').add('TABL ZPROMO_A');
+    const report = await deploy(planOf(base, head), system, { transport: 'REQ-A' });
+    expect(report.outcome).toBe('deployed');
+    expect(report.notRecorded).toEqual([]);
+    expect(report.notes).toEqual([]);
+
+    // A part of a class with a longer name does not stand for the class.
+    const second = recordingWith(base);
+    second.inParts.add('CLAS ZCL_AB');
+    second.unlisted.add('CLAS ZCL_A').add('CLAS ZCL_GONE');
+    const missing = await deploy(planOf(base, head), second, { transport: 'REQ-A' });
+    expect(missing.outcome).toBe('deployed');
+    expect(missing.notRecorded).toEqual([
+      { type: 'CLAS', name: 'ZCL_A' },
+      { type: 'CLAS', name: 'ZCL_GONE' },
+    ]);
+    expect(missing.notes).toEqual([
+      'CLAS ZCL_A is not in the transport request REQ-A after the deployment.',
+      'CLAS ZCL_GONE is not in the transport request REQ-A after the deployment.',
+    ]);
+  });
+
   it('takes back a failed deployment in the same request', async () => {
     const base = [...PACKAGE, ...classFiles('ZCL_A', 'result = 1.')];
     const system = recordingWith(base);
