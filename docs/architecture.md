@@ -877,6 +877,12 @@ criteria and blocked only on that difference, recommending to combine both with 
 third, of the commit that took the system's change over, passed, and the run went on to the
 approval. Each review took about 30 seconds and two to four requests; the three cost 0.44 US
 dollars together by ECF's estimate. The check per commit and the one comment arrived as built.
+The product owner then merged the pull request without approving it, which the unprotected test
+repository allows: ECF read the merge, left the gate waiting and showed why (no approval for the
+commit from a mapped account). GitHub takes an approval after the merge; once it was given, ECF
+counted it at the next reading, recorded the decision with the person and the commit, and the run
+completed. This also checks, against GitHub, the reviews of persons and the merge that the
+contract tests leave out (section 7.9).
 
 ## 8. Cross-cutting concepts
 
