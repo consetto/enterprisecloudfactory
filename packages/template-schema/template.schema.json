@@ -195,7 +195,7 @@
           "$ref": "#/$defs/approval"
         },
         "onReject": {
-          "description": "Where a rejected stage goes: stop, or back to this or an earlier stage. stop when not set.",
+          "description": "Where a rejected stage goes: stop, or back to this or an earlier stage. stop when not set. With after: commit the run returns only once the pull request of the run points to another commit.",
           "oneOf": [
             {
               "const": "stop"
@@ -207,6 +207,9 @@
               "properties": {
                 "returnTo": {
                   "$ref": "#/$defs/id"
+                },
+                "after": {
+                  "const": "commit"
                 }
               }
             }
@@ -364,6 +367,22 @@
                   "$ref": "#/$defs/path"
                 }
               },
+              "documents": {
+                "description": "Documents of Cloud ALM that are project knowledge, by their id there. The agent is given them as guidelines to check against.",
+                "type": "array",
+                "maxItems": 10,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+                }
+              },
+              "design": {
+                "description": "For a code review: the file of the repository with the approved design. Placeholders: {workItem.displayId}, {workItem.id}, {run.id}.",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              },
               "inputs": {
                 "description": "What the agent reads beside its files. Everything its kind of step can read when not set.",
                 "type": "array",
@@ -386,16 +405,47 @@
                 "description": "The name of the result definition the agent's answer must match, for example requirement-review.",
                 "$ref": "#/$defs/id"
               },
-              "publish": {
-                "description": "Where the result is shown to people.",
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["store"],
-                "properties": {
-                  "store": {
-                    "const": "task-comment"
-                  }
+              "blocking": {
+                "description": "For a review whose result carries checks: the findings that stop the stage. Errors when not set. With an empty list the review advises and never stops the stage.",
+                "type": "array",
+                "uniqueItems": true,
+                "items": {
+                  "enum": ["error", "warning", "info"]
                 }
+              },
+              "publish": {
+                "description": "Where the result is shown to people: as an activity entry on the work item, or in the pull request of the run.",
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["store"],
+                    "properties": {
+                      "store": {
+                        "const": "task-comment"
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["store", "as"],
+                    "properties": {
+                      "store": {
+                        "const": "pull-request"
+                      },
+                      "as": {
+                        "description": "check: a check on the reviewed commit with the findings at their lines. comment: one comment that ECF keeps up to date.",
+                        "type": "array",
+                        "minItems": 1,
+                        "uniqueItems": true,
+                        "items": {
+                          "enum": ["check", "comment"]
+                        }
+                      }
+                    }
+                  }
+                ]
               },
               "artifact": {
                 "description": "Where the file the agent writes is kept.",

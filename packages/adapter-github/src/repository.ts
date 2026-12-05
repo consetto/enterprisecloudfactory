@@ -375,13 +375,24 @@ export class GitHubRepository implements GitRepository {
     return pullRequestOf(body);
   }
 
-  async comment(pullNumber: number, body: string): Promise<void> {
+  async comment(pullNumber: number, body: string): Promise<string> {
     // A comment on a pull request as a whole is a comment on the issue of the same number.
-    await this.api.json(`${this.root}/issues/${pullNumber}/comments`, {
+    const created = await this.api.json<Json>(`${this.root}/issues/${pullNumber}/comments`, {
       ...(await this.call('pullRequests')),
       method: 'POST',
       body: { body },
     });
+    return String(created.body.id);
+  }
+
+  async updateComment(commentId: string, body: string): Promise<boolean> {
+    if (!/^\d+$/.test(commentId)) return false;
+    const answer = await this.api.json(
+      `${this.root}/issues/comments/${commentId}`,
+      { ...(await this.call('pullRequests')), method: 'PATCH', body: { body } },
+      [404],
+    );
+    return answer.status !== 404;
   }
 
   async reviews(pullNumber: number): Promise<readonly Review[]> {

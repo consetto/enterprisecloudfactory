@@ -1,0 +1,57 @@
+# Code review: an AI agent reviews the pull request with the change for a requirement, at one
+# commit, before people approve it. It checks the change against the acceptance criteria of the
+# requirement and the criteria next to this file, and never changes code. People approve and merge
+# in the pull request, as before; ECF reads that decision.
+#
+# How a change written by a person gets here: add the tag below to the requirement in Cloud ALM,
+# or start the run by hand, then attach the pull request to the run. The review starts when the
+# pull request is attached. A commit after the review sends the run back to the review.
+#
+# What the agent is told is in the files next to this one. Adapt them to your project.
+schema: ecf/template/v1
+id: code-review
+name: Code review
+
+start:
+  workItem: requirement
+  when: { field: tags, becomes: ecf-code-review }
+
+stages:
+  - id: review
+    name: Code review
+    # A review is made again for every commit that follows a reviewed one, this often at most.
+    maxRounds: 5
+    steps:
+      - id: code-review
+        name: AI review of the change
+        type: agent
+        mode: review
+        runs: backend
+        role: roles/code-reviewer.md
+        criteria: criteria/code.md
+        knowledge:
+          - knowledge/guidelines.md
+        # Cloud ALM documents that are project knowledge, by their id in Cloud ALM:
+        # documents: ["00000000-0000-0000-0000-000000000000"]
+        # The agent may look things up in the SAP system of the project, read-only, and ECF
+        # compares the changed objects with the system. Remove the line and the review never
+        # touches a system.
+        sapSystem: read
+        result: code-review
+        # The findings that stop the run. With an empty list the review only advises.
+        blocking: [error]
+        # How the review is shown in the pull request: a check with the findings at their lines,
+        # one comment that ECF keeps up to date, or both.
+        publish: { store: pull-request, as: [check, comment] }
+        limits: { time: 20m, cost: 3.00, turns: 15 }
+    # A review with findings that block waits for a commit that resolves them, and then reviews
+    # again.
+    gate:
+      onReject: { returnTo: review, after: commit }
+
+  - id: approval
+    name: Approval in the pull request
+    gate:
+      approval: { channel: pull-request, by: Approver, count: 1 }
+      onReject: stop
+      timeLimit: 14d

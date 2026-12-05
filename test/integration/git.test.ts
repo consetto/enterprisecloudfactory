@@ -243,6 +243,28 @@ describe('the repository of a project', () => {
       dismissesStaleApprovals: true,
     });
 
+    // Another branch than the default one, when it is named and exists.
+    routes[`GET ${ROOT}/git/ref/heads/develop`] = () => ({ json: { object: { sha: COMMIT } } });
+    const other = await POST(
+      `${ADMIN}/Projects('${projectId}')/connectRepository`,
+      { repository: REPOSITORY, branch: 'develop' },
+      as('administrator'),
+    );
+    expect(other.data).toMatchObject({ branch: 'develop' });
+    expect(await rows(`SELECT branch FROM ecf_Projects WHERE ID = '${projectId}'`)).toEqual([
+      { branch: 'develop' },
+    ]);
+    routes[`GET ${ROOT}/git/ref/heads/nowhere`] = () => ({ status: 404, json: {} });
+    expect(
+      await refused(
+        POST(
+          `${ADMIN}/Projects('${projectId}')/connectRepository`,
+          { repository: REPOSITORY, branch: 'nowhere' },
+          as('administrator'),
+        ),
+      ),
+    ).toEqual({ status: 400, message: `${REPOSITORY} has no branch "nowhere".` });
+
     // Empty: none.
     await POST(
       `${ADMIN}/Projects('${projectId}')/connectRepository`,
@@ -321,11 +343,10 @@ describe('a gate that a pull request decides', () => {
     pull(12);
     await attach(run, 12);
     expect(
-      await rows(`SELECT stage, repository, number, branch, state, headCommit, attachedBy
+      await rows(`SELECT repository, number, branch, state, headCommit, attachedBy
                     FROM ecf_RunPullRequests WHERE run_ID = '${run.ID}'`),
     ).toEqual([
       {
-        stage: 'approval',
         repository: REPOSITORY,
         number: 12,
         branch: 'feature/12',
@@ -336,7 +357,7 @@ describe('a gate that a pull request decides', () => {
     ]);
 
     // Open and not approved: the gate waits, and the row says why.
-    expect(await readPullRequests(github)).toEqual({ read: 1, decided: 0, failed: 0 });
+    expect(await readPullRequests(github)).toEqual({ read: 1, decided: 0, returned: 0, failed: 0 });
     const note = async () =>
       (await rows(`SELECT note FROM ecf_RunPullRequests WHERE run_ID = '${run.ID}'`))[0]?.note;
     expect(await note()).toBe(
@@ -351,7 +372,7 @@ describe('a gate that a pull request decides', () => {
 
     // Once the account is mapped, the same pull request decides.
     await mapAccount(101, 'anna@example.com');
-    expect(await readPullRequests(github)).toEqual({ read: 1, decided: 1, failed: 0 });
+    expect(await readPullRequests(github)).toEqual({ read: 1, decided: 1, returned: 0, failed: 0 });
     const done = await runOf(item.id, 'completed');
     expect(done.endReason).toBe('completed');
     expect(
@@ -369,7 +390,7 @@ describe('a gate that a pull request decides', () => {
     ]);
     // A run that no longer waits is not read for.
     const before = work().length;
-    expect(await readPullRequests(github)).toEqual({ read: 0, decided: 0, failed: 0 });
+    expect(await readPullRequests(github)).toEqual({ read: 0, decided: 0, returned: 0, failed: 0 });
     expect(work().length).toBe(before);
   });
 
@@ -432,11 +453,19 @@ describe('a gate that a pull request decides', () => {
     pull(18);
     expect((await refused(attach(run, 18, 'viewer'))).status).toBe(403);
 
-    const elsewhere = await runAtGate('in-cloud-alm');
-    expect(await refused(attach(elsewhere.run, 18))).toEqual({
+    // A run has one pull request: the same again is taken, another one is not.
+    await attach(run, 18);
+    await attach(run, 18);
+    pull(20);
+    expect(await refused(attach(run, 20))).toEqual({
       status: 409,
-      message: 'The run is in no stage that a pull request decides.',
+      message: 'The run already has the pull request 18. A run has one pull request.',
     });
+    // A pull request belongs to the run, whatever stage it is in; a gate that Cloud ALM decides
+    // does not wait for it.
+    const elsewhere = await runAtGate('in-cloud-alm');
+    await attach(elsewhere.run, 18);
+    expect(await readPullRequests(github)).toMatchObject({ decided: 0 });
     // The repository of a project can be taken away while a run waits.
     const without = await runAtGate();
     await POST(
@@ -456,7 +485,7 @@ describe('a gate that a pull request decides', () => {
     pull(19);
     await attach(run, 19);
     routes[`GET ${ROOT}/pulls/19/reviews`] = () => ({ status: 500, text: 'Server Error' });
-    expect(await readPullRequests(github)).toEqual({ read: 0, decided: 0, failed: 1 });
+    expect(await readPullRequests(github)).toMatchObject({ decided: 0, failed: 1 });
     pull(19, MERGED, [review(101, 'APPROVED')]);
     expect(await readPullRequests(github)).toMatchObject({ decided: 1 });
     await runOf(item.id, 'completed');

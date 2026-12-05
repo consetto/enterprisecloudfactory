@@ -29,7 +29,7 @@ export const MAX_AUTOMATIC_ATTEMPTS = 3;
 export type Phase = 'enter' | 'steps' | 'route' | 'gate' | 'leave';
 
 /** What a run waits for from outside. */
-export type Waiting = 'starter' | 'step' | 'decision';
+export type Waiting = 'starter' | 'step' | 'decision' | 'revision';
 
 /** Why a run ended. The first two are a good end. */
 export type EndReason = 'completed' | 'handed-over' | 'rejected' | 'rework-limit' | 'cancelled';
@@ -39,6 +39,7 @@ export type RunStatus =
   | 'awaiting-start'
   | 'awaiting-step'
   | 'awaiting-decision'
+  | 'awaiting-change'
   | 'failed'
   | 'paused'
   | 'completed'
@@ -58,6 +59,11 @@ export interface RunState {
   readonly paused: boolean;
   /** The step that failed and waits for a retry. */
   readonly failure: { readonly step: string; readonly reason: string } | null;
+  /**
+   * The stage the run returns to once a commit follows the one that was rejected, while it waits
+   * for that commit. Missing in the stored state of runs from before this existed.
+   */
+  readonly returning?: string | null;
   /** Whether the time limit of the open gate has passed. */
   readonly overdue: boolean;
   /** The accountable person per stage (GOV-04). */
@@ -113,6 +119,11 @@ export type RunEvent =
       readonly channel: string;
     } & AtStage)
   | ({ readonly type: 'gate-overdue' } & AtStage)
+  /**
+   * The revision a stage judged is no longer the one the run is about: a commit followed it
+   * (GOV-12, D48). A run that has left the steps of that stage returns to it.
+   */
+  | { readonly type: 'revision-changed'; readonly stage: string; readonly commit: string }
   | { readonly type: 'pause' }
   | { readonly type: 'resume' }
   | { readonly type: 'cancel' }
@@ -127,7 +138,10 @@ export type Effect =
       readonly accountable: string | null;
     } & AtStep)
   /** The execution no longer counts: whatever it returns is not used. */
-  | ({ readonly type: 'withdraw-step'; readonly why: 'cancelled' | 'lost' | 'overdue' } & AtStep);
+  | ({
+      readonly type: 'withdraw-step';
+      readonly why: 'cancelled' | 'lost' | 'overdue' | 'superseded';
+    } & AtStep);
 
 /** A line in the history of a run (RUN-03). */
 export interface HistoryEntry {
@@ -136,6 +150,7 @@ export interface HistoryEntry {
     | 'run.paused'
     | 'run.resumed'
     | 'run.retried'
+    | 'run.revision-changed'
     | 'run.ended'
     | 'stage.entered'
     | 'stage.awaiting-start'
@@ -176,6 +191,7 @@ export function statusOf(state: RunState): RunStatus {
   if (state.waiting === 'starter') return 'awaiting-start';
   if (state.waiting === 'step') return 'awaiting-step';
   if (state.waiting === 'decision') return 'awaiting-decision';
+  if (state.waiting === 'revision') return 'awaiting-change';
   return 'running';
 }
 
@@ -230,6 +246,7 @@ class Move {
       attempt: 1,
       rounds: { ...this.state.rounds, [stageId]: round },
       waiting: null,
+      returning: null,
       failure: null,
       overdue: false,
     });
@@ -239,6 +256,7 @@ class Move {
   end(reason: EndReason, detail?: string): void {
     this.set({
       waiting: null,
+      returning: null,
       failure: null,
       overdue: false,
       end: detail === undefined ? { reason } : { reason, detail },
@@ -255,13 +273,21 @@ class Move {
       return;
     }
     const target = stageOf(this.template, onReject.returnTo);
-    this.note('stage.rejected', { details: { why, next: target.id } });
+    const afterCommit = onReject.after === 'commit';
+    this.note('stage.rejected', {
+      details: { why, next: target.id, ...(afterCommit ? { after: 'commit' } : {}) },
+    });
     const entered = this.state.rounds[target.id] ?? 0;
     if (entered >= maxRoundsOf(target)) {
       this.end(
         'rework-limit',
         `Stage "${target.id}" was entered ${entered} times, which is its limit.`,
       );
+      return;
+    }
+    if (afterCommit) {
+      // Judging the same revision again would find the same. The run waits for another one.
+      this.set({ waiting: 'revision', returning: target.id, failure: null, overdue: false });
       return;
     }
     this.enter(target.id);
@@ -379,6 +405,7 @@ export function initialState(template: Template): RunState {
     attempt: 1,
     rounds: {},
     waiting: null,
+    returning: null,
     paused: false,
     failure: null,
     overdue: false,
@@ -524,6 +551,52 @@ export function decide(template: Template, state: RunState, event: RunEvent): De
       if (state.overdue) return ignored('The gate is already marked as overdue.');
       move.state = { ...move.state, overdue: true };
       move.note('gate.overdue');
+      return done();
+    }
+
+    case 'revision-changed': {
+      if (state.waiting === 'revision' && state.returning) {
+        // The commit the run waited for.
+        move.note('run.revision-changed', {
+          details: { commit: event.commit, next: state.returning },
+        });
+        move.enter(state.returning);
+        move.advance();
+        return done();
+      }
+      const order = template.stages.map((stage) => stage.id);
+      const judged = order.indexOf(event.stage);
+      const at = order.indexOf(state.stage);
+      if (judged < 0) return ignored(`The template has no stage "${event.stage}".`);
+      if (at < judged) return ignored('The run has not reached the stage that judges revisions.');
+      if (at === judged && (state.phase === 'enter' || state.phase === 'steps')) {
+        // The stage has not judged yet, or judges now: it sees the change by itself, or the
+        // event comes again once its steps are through.
+        return ignored('The stage is still at its steps.');
+      }
+      const step = currentStep(template, state);
+      if (state.waiting === 'step' && step) {
+        move.effects.push({
+          type: 'withdraw-step',
+          why: 'superseded',
+          stage: state.stage,
+          round: move.round,
+          step: step.id,
+          attempt: state.attempt,
+        });
+      }
+      const target = stageOf(template, event.stage);
+      move.note('run.revision-changed', { details: { commit: event.commit, next: target.id } });
+      const entered = state.rounds[target.id] ?? 0;
+      if (entered >= maxRoundsOf(target)) {
+        move.end(
+          'rework-limit',
+          `Stage "${target.id}" was entered ${entered} times, which is its limit.`,
+        );
+        return done();
+      }
+      move.enter(target.id);
+      move.advance();
       return done();
     }
 

@@ -1,5 +1,20 @@
 export { isRole, ROLE_NAMES, ROLES, type Role } from './access/roles.ts';
 export {
+  CODE_REVIEW_SCHEMA,
+  CODE_SEVERITIES,
+  CODE_TOPICS,
+  CODE_VERDICTS,
+  type CodeFinding,
+  type CodeReview,
+  type CodeTopic,
+  type CodeVerdict,
+  type CriterionResult,
+  countFindings,
+  outcomeOfReview,
+  type ReviewOutcome,
+  readCodeReview,
+} from './agents/code-review.ts';
+export {
   answerTokensWithin,
   costOf,
   dearestInput,
@@ -18,6 +33,11 @@ export {
   standingRules,
   type TaskSection,
 } from './agents/port.ts';
+export {
+  callRepositoryTool,
+  isRepositoryTool,
+  REPOSITORY_TOOLS,
+} from './agents/repository-tools.ts';
 export {
   APPROACHES,
   type Approach,
@@ -116,7 +136,10 @@ export {
   type OutputDefinition,
   type OutputValue,
   type PipelineStep,
+  PULL_REQUEST_FORMS,
+  type Publish,
   type PullRequestApproval,
+  type PullRequestForm,
   RESULT_DEFINITIONS,
   type ResultDefinition,
   type Route,
@@ -141,7 +164,24 @@ export {
   type TemplateValidation,
   validateTemplate,
 } from './templates/validate.ts';
+export {
+  type DiffLine,
+  diffLines,
+  diffSize,
+  linesOf,
+  numbered,
+  renderDiff,
+} from './text/diff.ts';
 export { cutText, escapeHtml, type PlainText, textOfHtml } from './text/html.ts';
+export {
+  type CodeReviewContext,
+  checkFindingsOf,
+  codeBlock,
+  plainMarkdown,
+  renderCodeReview,
+  reviewMark,
+  reviewTitle,
+} from './visibility/code-review.ts';
 export {
   entryMark,
   type ReviewEntryContext,
@@ -149,6 +189,7 @@ export {
 } from './visibility/requirement-review.ts';
 export type {
   ChangedWorkItems,
+  KnowledgeDocument,
   LinkedDocument,
   RelatedWorkItem,
   WebLink,

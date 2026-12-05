@@ -5,10 +5,11 @@ ALM, runs them through a configurable process of AI steps, automated checks and 
 keeps all code in git, and reports the result back to Cloud ALM.
 
 Status: requirements and architecture are written, three design spikes have run, and the build of the
-first milestone has started: the workspace and its quality gates, the backend on PostgreSQL, the
-audit record, the reading of work items from Cloud ALM, process templates with the engine that
-runs them, and the first step an AI agent carries out: the review of a requirement, written back
-to Cloud ALM. Git and the ABAP system follow.
+first milestone is under way. Built so far: the workspace and its quality gates, the backend on
+PostgreSQL, the audit record, the reading of work items from Cloud ALM, process templates with the
+engine that runs them, the review of a requirement by an AI agent, written back to Cloud ALM, the
+work with GitHub as an App, the AI review of a pull request, and the deployment of ABAP from files.
+Code generation and the user interface follow.
 
 - [Requirements](docs/requirements.md)
 - [Architecture and design of the first milestone](docs/architecture.md)
@@ -89,6 +90,22 @@ of a project) and maps the GitHub accounts of approvers to persons of ECF (`mapG
 reads the pull requests its runs wait for every minute. With `ECF_GITHUB_WEBHOOK_SECRET` set and
 the address `/webhooks/github` reachable for GitHub, a delivery makes ECF read at once. A project
 keeps its process templates under `.ecf/templates/` in its repository.
+
+The template `code-review` has an AI agent review the pull request with the change for a
+requirement. It needs the GitHub App, the repository of the project, and the key for the Claude
+API. Add the tag `ecf-code-review` to the requirement, or start the run by hand
+(`/odata/v4/run/start`), and attach the pull request as a contributor:
+
+    curl -u contributor: -H 'content-type: application/json' -d '{"number":<pull request>}' \
+      "http://localhost:4004/odata/v4/run/Runs(<run id>)/attachPullRequest"
+
+The review appears in the pull request as a check named "ECF code review" with the findings at
+their lines, and as one comment that ECF keeps up to date. Errors block: the run then waits for a
+commit that resolves them and reviews again. With `sapSystem: read` on the step, ECF also compares
+the changed objects with the SAP system and reports what was changed there directly. A project
+whose pull requests go to another branch than the default one names it when the repository is
+connected (`connectRepository` with `branch`). `/odata/v4/run/Artifacts` holds every review, and
+`/odata/v4/run/PullRequests` the commit the last one judged.
 
 ECF deploys ABAP through the same ARC-1 server, with a second key whose profile there may write
 to the packages of the project: `ECF_ARC1_DEPLOY_KEY_<NAME>`, and `ECF_SYSTEM_ROLE_<NAME>` with

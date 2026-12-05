@@ -624,7 +624,7 @@ stages:
 | `stages` | Passed in order. A stage is: enter, steps, route, gate, leave. |
 | `steps` | Carried out one after the other. A step that checks returns whether its checks passed, were blocked, or are incomplete; anything but passed rejects the stage (COD-08). A step that fails for a technical reason fails the run until a contributor retries it. |
 | `route` | After the steps: ends the run with a hand-over when one result of one step is one of the listed values, and, where `and` names a second result, that one is one of its listed values as well. This is the only kind of condition a template has. The delivered review template ends a run this way only for a requirement the review found ready; one that needs clarification waits for the decision in Cloud ALM (decided on 2026-12-01). |
-| `gate` | An approval, in Cloud ALM or in a pull request, and where a rejected stage goes: `stop`, or back to this or an earlier stage. A time limit marks the run as overdue; the run keeps waiting. |
+| `gate` | An approval, in Cloud ALM or in a pull request, and where a rejected stage goes: `stop`, or back to this or an earlier stage. With `after: commit` the run returns there only once its pull request points to another commit, and waits until then (status `awaiting-change`): for a change a person writes, where judging the same commit again would find the same. A time limit marks the run as overdue; the run keeps waiting. |
 | `accountable` | For a stage in which an agent generates: the person who answers for the result (GOV-04) and the role that may start it (RUN-11). |
 | `maxRounds` | How often a stage that others return to is entered at most; three when not set. At the limit the run stops (TPL-12). |
 
@@ -752,9 +752,11 @@ and the two revisions of a deployment are read. ECF keeps no clone.
 the commit the branch was expected to point to; when the branch moved, nothing is written. The
 commit names no author, so it is the App's and GitHub signs it. There is no operation that merges.
 
-**A gate that a pull request decides.** A run waits for the pull request attached to its stage: a
-contributor attaches one, also one a person wrote (COD-03); a pull request ECF opens itself is
-attached the same way once generation exists. The rule is in the core
+**A gate that a pull request decides.** A run has one pull request (changed on 2026-12-05,
+section 11, point 34): a contributor attaches one, also one a person wrote (COD-03); a pull
+request ECF opens itself is attached the same way once generation exists. It is what the code
+review of the run reviews (section 7.10) and what a gate with the channel `pull-request` waits
+for. The rule is in the core
 (`judgePullRequest`): an approval counts from a person, for the commit the pull request points to,
 from an account mapped to a person of ECF with the role the gate names, and not from the author.
 The gate is passed when the pull request is merged with the approvals it asks for. It is rejected
@@ -779,6 +781,10 @@ for a project whose repository's branch takes changes through pull requests, wit
 approvals the template asks for (GIT-13). Where GitHub does not tell, as on the free plan for a
 private repository, the activation notes that ECF could not verify it.
 
+A project's governing branch, the one its files under `.ecf/` are read from and its pull requests
+go to, is the default branch of the repository unless the administrator names another one when
+connecting it.
+
 Not built yet in part one: the reader of the manifest; what the requirement review reads from the
 repository (point 29); the protection check before a generation step, which comes with that step.
 
@@ -791,6 +797,86 @@ confirm that GitHub does not tell how a branch of a private repository on the fr
 protected (answer 403 from both interfaces), which ECF reports as not known. Not checked there:
 reviews by persons and a merge, and the protection of a branch that has one; the second needs the
 public repository of section 11, point 27.
+
+### 7.10 The AI code review
+
+Built on 2026-12-05 (requirements D47, D48, COD-04, TEC-06; AD-19; section 11, points 34 to 44).
+It is an agent step in the backend with the result `code-review`, carried out by
+`srv/agents/code-review.ts`; `srv/agents/backend.ts` sends a backend agent step to it or to the
+requirement review, by its result.
+
+**What it reviews.** The pull request of the run, at the commit it points to, against the commit
+where its branch left the target branch. ECF loads the text files of both commits through the git
+port, each as one archive. A review holds for its commit: the commit, the stage and the outcome
+are kept with the pull request of the run.
+
+**What the agent is given.**
+
+| Part | From | Trusted |
+| --- | --- | --- |
+| Role, criteria, knowledge files | The template revision of the run, which is loaded from the protected branch or the installation, never from the reviewed branch | Yes |
+| Guidelines from Cloud ALM | The documents the step names with `documents`, read now; the version read (change time and a fingerprint of the text) is kept with the review | No: fenced as material to check against |
+| The requirement, and the requirement review of this run | Cloud ALM, and ECF's own record | No |
+| The approved design | The file the step names with `design`, at the reviewed commit | No |
+| The change | Every changed text file: a new file whole with line numbers, a changed file as its difference with the line numbers of the reviewed revision, and whole as well while all changed files together are below 60,000 characters. Above 300,000 characters the remaining files are named and the agent reads them itself. For a repository in abapGit format the files are named with their object | No |
+| What the system holds differently | See below | The statement is ECF's; the difference is material |
+
+Its tools read and nothing else: `repo_list`, `repo_read` and `repo_search` work on the files of
+the reviewed commit that ECF loaded (a path is a key of that set or nothing, a search text is no
+pattern), and where the step has `sapSystem: read` the tools of AD-18 are added. Every call is
+recorded with the invocation (AI-08).
+
+**The comparison with the system (TEC-06).** Where the step may read the system, ECF compares each
+object the change touches before the agent starts: its active source in the system, part by part,
+with the commit the branch started from. A part is in order when the system holds it as that
+commit does, as the reviewed commit does, or when the reviewed commit contains what was done in
+the system (every line the system added, none it removed). Anything else is a difference: ECF
+hands the agent the difference from git to the system and asks for a finding that says which side
+to take or how to combine them, with the code. Such a finding is an error whatever severity the
+agent gave it, and a difference the agent passed over is named by ECF itself. An object that could
+not be read makes the review incomplete. Compared are objects whose files are the source the
+system holds (classes, interfaces, CDS objects, behaviour and service definitions); objects
+written from values, such as domains and tables, are named as not compared. Until the deployment
+step records what ECF itself deployed, a revision ECF brought into the system earlier in the same
+run would show as a difference unless the next commit contains it.
+
+**The result.** A verdict; findings with file, line, severity (error, warning, info), topic and a
+suggested fix; for each acceptance criterion whether it is met, not met or cannot be told; what
+was not reviewed; assumptions. ECF checks the answer against this form, and places a finding at a
+line only where the reviewed commit has that line. The review never writes code.
+
+**What it means for the stage.** The step reports `passed`, `blocked` or `incomplete`. It is
+blocked by a finding of a severity the step's `blocking` names (errors when not set), and by an
+acceptance criterion that is not met. It is incomplete when a part of the change could not be
+handed over or the agent says it did not look at one. With `blocking: []` the review advises and
+always passes. Overruling a single finding is not built.
+
+**Where people see it.** As the step's `publish` says: a check named "ECF code review" on the
+reviewed commit with the findings at their lines, one comment in the pull request that ECF changes
+in place, both, or neither. Text of the agent is written so that it stays text: no markup, no
+link, no mention that notifies a person, and suggested code in a block its own text cannot end.
+
+**Commits after a review.** ECF reads the pull request of every run that lives. When it points to
+another commit than the reviewed one, the run engine gets the event `revision-changed`: a run that
+waits for a commit (`onReject` with `after: commit`) enters the stage again; a run that has passed
+the review returns to it as a new round, a step it was waiting for is withdrawn, and at the limit
+of rounds the run ends. An approval of a commit that was not reviewed decides no gate; a pull
+request that was merged with such a commit fails the review step with that statement, for a person
+to look at. A review that failed for lack of a pull request starts when one is attached.
+
+**The delivered template** `templates/code-review` is for a change a person writes: it starts
+when the tag `ecf-code-review` is added to the requirement or by hand, reviews, waits for a commit
+when the review blocks, and then waits for the approval in the pull request.
+
+**Checked on real systems** on 2026-12-05: a pull request in `consetto/test-repo` opened by the
+App, a requirement in the Cloud ALM test tenant, Claude, and A4H through ARC-1. Three reviews in
+one run. The first found the three planted defects (a wrong discount formula, a missing range
+check, a hard-coded user name) at their lines, and the missing tests, and blocked. Before the
+second, the class was changed directly in A4H; the review of the corrected commit met all
+criteria and blocked only on that difference, recommending to combine both with the code. The
+third, of the commit that took the system's change over, passed, and the run went on to the
+approval. Each review took about 30 seconds and two to four requests; the three cost 0.44 US
+dollars together by ECF's estimate. The check per commit and the one comment arrived as built.
 
 ## 8. Cross-cutting concepts
 
@@ -1175,13 +1261,15 @@ Each package ends with something that runs and is tested.
 | 4 | Templates and run engine | Schema, validator, engine with durable execution, deadlines, parked messages | 1 |
 | 5 | Text step and visibility | Agent port, Messages adapter, requirement review, activity entry, link, tag | 3, 4 |
 | 6 | GitHub adapter, part one | App, tokens, reading files and revisions, branch, commit, pull request, approvals as gate decisions, check run, protection check, account mapping, reading at intervals, endpoint for webhooks | 1 |
+| 6a | AI code review | Review of the run's pull request in the backend, repository tools, comparison with the system, check and comment, return to the review on a new commit (section 7.10). Built on 2026-12-05 | 5, 6 |
 | 7 | Step runner and workflows | GitHub adapter, part two (dispatch, workflow runs, artifacts); step CLI, image, central workflow, job identity verification, agent step with patch output, patch policy and commit | 4, 6 |
 | 8 | ABAP offline | abaplint, transpiled unit tests, common finding format | 7 |
 | 9 | ABAP system | abapGit translator, deploy through ARC-1, activation, ATC, ABAP Unit, transport request | 4; 6 for revisions from git |
 | 10 | UI | Work list, run view, diff view with findings | 4, 6 |
 | 11 | Hardening and end to end | Security tests, end-to-end run, installation guide | all |
 
-Package 9 no longer depends on the step runner: deployment runs in the backend (section 11,
+The order after part one of the GitHub adapter is the code review (6a, built), then the deployment
+step (section 11, point 33). Package 9 no longer depends on the step runner: deployment runs in the backend (section 11,
 point 22). Its translator and its deployment were built before the GitHub adapter, working from
 folders of files (section 10.3).
 
@@ -1272,6 +1360,34 @@ Answered on 2026-12-05, after part one ran against GitHub (section 7.9):
 | --- | --- | --- |
 | 32 | **Roles of a mapped account.** The backend has no directory of users, and a reviewer in a pull request is not signed in to ECF. | The administrator who maps an account of the provider to a person of ECF also confirms the roles that person holds, as built. Linking by the person while signed in is not built. |
 | 33 | **Order after part one.** | The code review step next (requirements D47), tested on a pull request written by hand; the deployment step after it. |
+
+Answered on 2026-12-05, before the code review step is built (requirements D48):
+
+| # | Point | Answer |
+| --- | --- | --- |
+| 34 | **Which pull request the review reads.** In part one a pull request is attached to the stage a run is in and decides only that stage's gate. | A pull request belongs to the run, one per run. The review reads its head commit against the point where the branch left its target, and records that commit. Without a pull request the step fails and says so. |
+| 35 | **Where the rules of the review come from.** | From the protected branch only, never from the reviewed branch: a change cannot rewrite the rules it is judged by. Everything on the reviewed branch is material. In addition, Cloud ALM documents that the process owner names per template or project count as project knowledge (requirements AI-07): handed over as guidelines to check against, fenced, with the version read recorded. The role and the form of the answer stay in git. |
+| 36 | **What the agent is handed.** | The requirement and this run's requirement review; the design file where the template names one; every changed text file, ABAP files by object, as the difference and, while the change is small, in full; tools to list, read and search the reviewed revision; lookups in the SAP system where the template allows them. |
+| 37 | **Comparing git with the system** (proposed by the product owner; requirements TEC-06 brought forward). | In three parts. ECF detects, without an agent, where an object the change touches is active in the system in another version than the branch started from. The agent judges which side to take or how to combine them, as a finding with the suggested code. Nobody but the next generation round or a person writes it to git, and it is reviewed again. A difference is an error finding. Switched on with the lookups in the SAP system. |
+| 38 | **The form of the result.** | A verdict; findings with file, line, severity (error, warning, info), topic and a suggested fix; for each acceptance criterion: met, not met, cannot tell. |
+| 39 | **What blocks, and who can overrule.** | Errors block unless the template says otherwise, as for check steps, so the process owner chooses per template whether the review blocks or advises. A review that could not read everything is incomplete, never passed. Overruling a single finding with a recorded reason comes with the UI. |
+| 40 | **Where the result is shown.** | The template says it for the step: as a check on the reviewed commit with the findings at their lines, as one comment in the pull request that ECF updates in place, or both. Findings as suggestions a person applies with one click are left for later: GitHub takes them only on lines the change touched. |
+| 41 | **A commit after the review.** | A review holds for its commit. When ECF reads a new head after the review passed, the run returns to the review stage as a new round, counted against the limit of the stage. An approval of a commit that was not reviewed does not pass the gate. The deployment step will use the same rule. |
+| 42 | **The test on real systems.** | In `consetto/test-repo`: a small ABAP package on the branch `ecf-test/review-base` and a change with three planted defects on a second `ecf-test/…` branch; both stay. The App opens the pull request, so that the product owner can approve and merge it. A requirement in the Cloud ALM test tenant, marked as a test. Real calls to Claude, limited to 3 US dollars a review and about 10 in total. Lookups in A4H through a local ARC-1 server. |
+
+Settled while building, on 2026-12-05, and open to the product owner's review:
+
+| # | Point | Answer |
+| --- | --- | --- |
+| 43 | **A blocked review of a change a person writes.** Returning to the review at once would judge the same commit again. | A gate can say `onReject: { returnTo: <stage>, after: commit }`: the run waits (status `awaiting-change`) until its pull request points to another commit, then enters the stage again. The delivered template uses it. Where an agent generates, `returnTo` without `after` stays right: the generator makes the next commit. |
+| 44 | **When a difference to the system is settled.** After the author takes the system's change over, the system still differs from the commit the branch started from. | A part is in order when the reviewed commit contains what was done in the system: every line added there, none removed there. Found on the real system in the second round of the test. |
+| 45 | **The governing branch of a project.** The test needed pull requests to another branch than the default one. | The administrator can name the branch when connecting the repository; the default branch otherwise. |
+| 46 | **A run without a pull request.** | The review step fails and says so (point 34), and starts by itself when a contributor attaches the pull request. |
+
+Not part of the code review step: the reader of the manifest, generation, the design stage, the
+evidence summary. Not built: overruling a single finding (point 39), findings as suggestions to
+apply with one click (point 40), a comparison with the system for objects that are written from
+values.
 
 ## 12. Spikes before and during M1
 

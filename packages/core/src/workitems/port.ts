@@ -31,6 +31,14 @@ export interface LinkedDocument {
   readonly images: number;
 }
 
+/** A document that a template names as project knowledge (AI-07). */
+export interface KnowledgeDocument extends LinkedDocument {
+  /** When it was last changed, as the system writes it; nothing when the system does not say. */
+  readonly changedAt: string | null;
+  /** Characters at the end that were left out because the document is too long. */
+  readonly cut: number;
+}
+
 /** A work item related to another one. Its title is known to ECF where ECF has read it. */
 export interface RelatedWorkItem {
   readonly relation: 'child' | 'parent' | 'peer' | 'predecessor' | 'successor';
@@ -114,6 +122,12 @@ export interface WorkItemPort {
    * system has no such work item.
    */
   readDetail(ref: WorkItemRef): Promise<WorkItemDetail | undefined>;
+
+  /**
+   * One document of the system by its id, read now, with when it was last changed. Nothing when
+   * the system has no such document or does not show it.
+   */
+  readDocument(id: string): Promise<KnowledgeDocument | undefined>;
 
   /** The writing part. Missing when ECF is not allowed to write to the system. */
   readonly writer?: WorkItemWriter;

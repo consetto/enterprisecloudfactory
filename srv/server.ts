@@ -3,7 +3,9 @@
  */
 import path from 'node:path';
 import cds from '@sap/cds';
+import { BackendAgents } from './agents/backend.ts';
 import { configuredClaude, publicUrl } from './agents/claude.ts';
+import { CodeReviewExecutor } from './agents/code-review.ts';
 import { RequirementReviewExecutor } from './agents/requirement-review.ts';
 import { configuredConnection, createWorkItemPort } from './cloud-alm/connection.ts';
 import { configuredGitHub, createGitProvider } from './git/connection.ts';
@@ -100,9 +102,13 @@ cds.once('served', async () => {
     const claude = configuredClaude();
     if (claude) {
       const url = publicUrl();
+      const settings = url === undefined ? {} : { publicUrl: url };
       setStepExecutor(
         'agent:backend',
-        new RequirementReviewExecutor(claude, url === undefined ? {} : { publicUrl: url }),
+        new BackendAgents(
+          new RequirementReviewExecutor(claude, settings),
+          new CodeReviewExecutor(claude, settings),
+        ),
       );
       LOG.info('agent steps in the backend use the Claude API', {
         model: claude.model,

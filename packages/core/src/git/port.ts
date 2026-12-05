@@ -214,8 +214,18 @@ export interface GitRepository {
     number: number,
     change: { readonly title?: string; readonly body?: string; readonly close?: true },
   ): Promise<PullRequest>;
-  /** Writes a comment on the pull request as a whole. */
-  comment(number: number, body: string): Promise<void>;
+  /**
+   * Writes a comment on the pull request as a whole.
+   *
+   * @returns The id the provider gave the comment.
+   */
+  comment(number: number, body: string): Promise<string>;
+  /**
+   * Changes a comment of ECF in place.
+   *
+   * @returns Whether the comment was there to change. A comment someone deleted is gone.
+   */
+  updateComment(commentId: string, body: string): Promise<boolean>;
   /** The reviews of a pull request, in the order they were given. */
   reviews(number: number): Promise<readonly Review[]>;
 

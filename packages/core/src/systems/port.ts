@@ -25,6 +25,18 @@ export interface SystemSession {
   /** The tools that read. */
   readonly tools: readonly SystemTool[];
   call(tool: string, input: Readonly<Record<string, unknown>>): Promise<ToolOutcome>;
+  /**
+   * The active source of one part of an object as the system holds it, whole, for ECF to compare
+   * with a revision in git (TEC-06). Nothing when the system has no such object or part.
+   *
+   * @param object.type The type as the system names it, for example `CLAS`.
+   * @param part `main`, or a further part of a class as the development interface names it.
+   * @throws When the system could not be asked.
+   */
+  source(
+    object: { readonly type: string; readonly name: string },
+    part: string,
+  ): Promise<string | null>;
   close(): Promise<void>;
 }
 

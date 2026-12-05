@@ -9,6 +9,7 @@
  * describe a template that has passed that schema.
  */
 import type { Role } from '../access/roles.ts';
+import { CODE_VERDICTS } from '../agents/code-review.ts';
 import { APPROACHES, VERDICTS } from '../agents/requirement-review.ts';
 
 /** The version of the template format this code reads. */
@@ -102,6 +103,17 @@ export interface AgentStep extends StepBase {
   readonly criteria?: string;
   /** Files with what the agent should know: guidelines, the system context (AI-07). */
   readonly knowledge?: readonly string[];
+  /**
+   * Documents of Cloud ALM that are project knowledge, by their id there (AI-07). The agent is
+   * given them as guidelines to check against. They stay text anyone with the right to edit them
+   * may have written, so they cannot change the role of the agent.
+   */
+  readonly documents?: readonly string[];
+  /**
+   * For a code review: the file of the repository with the approved design, with the
+   * placeholders of an artifact path (COD-04).
+   */
+  readonly design?: string;
   /** What the agent reads beside its files. Everything its kind of step can read, when not set. */
   readonly inputs?: readonly AgentInput[];
   /**
@@ -112,13 +124,31 @@ export interface AgentStep extends StepBase {
   readonly sapSystem?: 'read';
   /** The name of the result definition the agent's answer must match (AI-02). */
   readonly result: string;
+  /**
+   * For a review whose result carries checks: the findings that stop the stage. Errors, when the
+   * template does not say. With an empty list the review advises and never stops the stage (D48).
+   */
+  readonly blocking?: readonly Severity[];
   /** Where the result is shown to people. */
-  readonly publish?: { readonly store: 'task-comment' };
+  readonly publish?: Publish;
   /** Where the artifact the agent writes is kept (TPL-09). */
   readonly artifact?: { readonly store: 'git'; readonly path: string };
 }
 
 export type Severity = 'error' | 'warning' | 'info';
+
+/** How a result is shown in the pull request of the run (D48). */
+export const PULL_REQUEST_FORMS = ['check', 'comment'] as const;
+export type PullRequestForm = (typeof PULL_REQUEST_FORMS)[number];
+
+export type Publish =
+  /** As an activity entry on the work item in Cloud ALM. */
+  | { readonly store: 'task-comment' }
+  /**
+   * In the pull request: as a check on the reviewed commit with the findings at their lines, as
+   * one comment that ECF keeps up to date, or both.
+   */
+  | { readonly store: 'pull-request'; readonly as: readonly PullRequestForm[] };
 
 /** Checks of a technology, run against a target (TPL-10). */
 export interface CheckStep extends StepBase {
@@ -178,8 +208,12 @@ export interface PullRequestApproval {
 
 export type Approval = CloudAlmApproval | PullRequestApproval;
 
-/** Where a rejected stage goes: the run stops, or it returns to this or an earlier stage. */
-export type OnReject = 'stop' | { readonly returnTo: string };
+/**
+ * Where a rejected stage goes: the run stops, or it returns to this or an earlier stage. With
+ * `after: commit` it returns there only once the pull request of the run points to another
+ * commit: for a change a person writes, where judging the same commit again would find the same.
+ */
+export type OnReject = 'stop' | { readonly returnTo: string; readonly after?: 'commit' };
 
 /**
  * What holds at the end of a stage before the run continues (TPL-04). The checks of the stage's
@@ -266,6 +300,10 @@ export const RESULT_DEFINITIONS: Readonly<Record<string, ResultDefinition>> = {
       verdict: { type: 'enum', values: VERDICTS },
       approach: { type: 'enum', values: APPROACHES },
     },
+  },
+  'code-review': {
+    outputs: { verdict: { type: 'enum', values: CODE_VERDICTS } },
+    checks: true,
   },
 };
 

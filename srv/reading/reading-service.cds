@@ -20,9 +20,10 @@ service AdminService {
       /**
        * Connects the repository of the project at the git provider, by its name there, for
        * example `consetto/test-repo` (D28). ECF checks that it reaches the repository and says
-       * how the branch pull requests go to is protected (GIT-13). Empty: none.
+       * how the branch pull requests go to is protected (GIT-13). Empty: none. That branch is
+       * the default branch of the repository unless another one is named.
        */
-      action connectRepository(repository : String(200)) returns RepositoryConnection;
+      action connectRepository(repository : String(200), branch : String(200)) returns RepositoryConnection;
     };
 
   /** The accounts of the git provider that are mapped to a person of ECF (GOV-11). */

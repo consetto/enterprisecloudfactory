@@ -117,7 +117,9 @@ export class RunTasks extends cds.ApplicationService {
       if (!provider) return;
       try {
         const result = await readPullRequests(provider);
-        if (result.decided > 0 || result.failed > 0) LOG.info('read pull requests', result);
+        if (result.decided > 0 || result.returned > 0 || result.failed > 0) {
+          LOG.info('read pull requests', result);
+        }
       } catch (error) {
         // Nothing is thrown at the queue: the next reading tries again.
         LOG.error('reading pull requests failed', error);

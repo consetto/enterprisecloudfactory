@@ -27,6 +27,8 @@ export class GitError extends Error {
 
 export interface ConnectedRepository {
   readonly info: RepositoryInfo;
+  /** The branch governing files are read from and pull requests go to. */
+  readonly branch: string;
   /** How the branch pull requests go to is protected (GIT-13). */
   readonly protection: BranchProtection;
 }
@@ -42,20 +44,27 @@ export async function connectRepository(
   projectId: string,
   name: string | null,
   person: string,
+  branch?: string,
 ): Promise<ConnectedRepository | null> {
   let connected: ConnectedRepository | null = null;
   if (name !== null) {
     // Asked before any transaction is open: the answers can take seconds.
+    let missing = false;
     try {
       const repository = provider.repository(name);
       const info = await repository.info();
-      connected = { info, protection: await repository.protection(info.defaultBranch) };
+      const governing = branch ?? info.defaultBranch;
+      missing = branch !== undefined && (await repository.branchHead(branch)) === null;
+      if (!missing) {
+        connected = { info, branch: governing, protection: await repository.protection(governing) };
+      }
     } catch (error) {
       throw new GitError(
         400,
         `${provider.label} does not let ECF work with "${name}": ${(error as Error).message}`,
       );
     }
+    if (missing) throw new GitError(400, `${name} has no branch "${branch}".`);
   }
   const done = await cds.tx(async () => {
     const { SELECT, UPDATE } = cds.ql;
@@ -66,7 +75,7 @@ export async function connectRepository(
     await UPDATE.entity(PROJECTS)
       .set({
         repository: connected?.info.name ?? null,
-        branch: connected?.info.defaultBranch ?? null,
+        branch: connected?.branch ?? null,
       })
       .where({ ID: projectId });
     await recordAuditEvent({
@@ -76,7 +85,7 @@ export async function connectRepository(
       details: {
         repository: connected?.info.name ?? null,
         before: project.repository,
-        branch: connected?.info.defaultBranch ?? null,
+        branch: connected?.branch ?? null,
         protected: connected === null ? null : connected.protection.known,
       },
     });

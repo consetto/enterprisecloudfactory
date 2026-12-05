@@ -694,8 +694,9 @@ describe('the result of a step (AI-02)', () => {
   });
 
   it('must be of a definition that exists', () => {
-    expect(resultProblem(codeReview, { outcome: 'succeeded', checks: 'passed' })).toBe(
-      'No result definition is called "code-review".',
+    const unknown = { ...codeReview, result: 'security-review' };
+    expect(resultProblem(unknown, { outcome: 'succeeded', checks: 'passed' })).toBe(
+      'No result definition is called "security-review".',
     );
   });
 

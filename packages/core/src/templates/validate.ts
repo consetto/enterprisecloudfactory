@@ -153,7 +153,14 @@ export function validateTemplate(
           }
           checkArtifactPath(step.artifact.path, [...stepAt, 'artifact', 'path'], problem);
         }
-        if (step.limits?.turns !== undefined && step.sapSystem === undefined) {
+        if (step.design !== undefined) {
+          checkArtifactPath(step.design, [...stepAt, 'design'], problem);
+        }
+        if (
+          step.limits?.turns !== undefined &&
+          step.sapSystem === undefined &&
+          step.result !== 'code-review'
+        ) {
           problem(
             [...stepAt, 'limits', 'turns'],
             `Step "${step.id}" has no tools, so it takes one request and needs no limit for turns.`,

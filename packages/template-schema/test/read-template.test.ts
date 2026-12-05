@@ -240,6 +240,64 @@ describe('reading a template file', () => {
   });
 });
 
+describe('a code review in a template (D48)', () => {
+  const delivered = readFileSync(
+    join(FIXTURES, '..', '..', '..', 'templates', 'code-review', 'template.yaml'),
+    'utf8',
+  );
+  const withStep = (from: string, to: string) => {
+    expect(delivered).toContain(from);
+    return delivered.replace(from, to);
+  };
+
+  it('is read as it is delivered', () => {
+    const read = readTemplate(delivered);
+    expect(read.problems).toEqual([]);
+    expect(read.template?.stages[0]).toMatchObject({
+      id: 'review',
+      steps: [
+        {
+          result: 'code-review',
+          blocking: ['error'],
+          publish: { store: 'pull-request', as: ['check', 'comment'] },
+        },
+      ],
+      gate: { onReject: { returnTo: 'review', after: 'commit' } },
+    });
+  });
+
+  it('can advise, name documents of Cloud ALM and a design, and show itself as it likes', () => {
+    const text = withStep('blocking: [error]', 'blocking: []')
+      .replace(
+        '        sapSystem: read',
+        '        documents: ["0a1b2c3d-0000-4000-8000-00000000000a"]\n        design: "docs/design/{workItem.displayId}.md"\n        sapSystem: read',
+      )
+      .replace('as: [check, comment]', 'as: [comment]');
+    expect(readTemplate(text).problems).toEqual([]);
+  });
+
+  it('refuses what the format does not know', () => {
+    const messages = (text: string) => readTemplate(text).problems.map(({ message }) => message);
+    expect(messages(withStep('blocking: [error]', 'blocking: [high]'))).toEqual([
+      'Must be one of "error", "warning", "info".',
+    ]);
+    expect(messages(withStep('as: [check, comment]', 'as: [review]'))).toEqual([
+      'This is none of the forms allowed here.',
+    ]);
+    expect(messages(withStep('as: [check, comment]', 'as: []'))).toEqual([
+      'This is none of the forms allowed here.',
+    ]);
+    expect(
+      messages(
+        withStep('        sapSystem: read', '        documents: [7-18]\n        sapSystem: read'),
+      ),
+    ).toEqual(['Has a form that is not allowed here.']);
+    expect(messages(withStep('after: commit', 'after: approval'))).toEqual([
+      'Must be "stop", or returnTo with the name of a stage.',
+    ]);
+  });
+});
+
 describe('the published schema', () => {
   const defs = (TEMPLATE_JSON_SCHEMA as { $defs: Record<string, Record<string, unknown>> }).$defs;
   const root = TEMPLATE_JSON_SCHEMA as { properties: Record<string, Record<string, unknown>> };

@@ -39,6 +39,7 @@ import {
 import cds from '@sap/cds';
 import { systemPort, workItemPort } from '../ports.ts';
 import { expectWrite } from '../reading/expected-writes.ts';
+import { knowledgeDocuments } from './knowledge.ts';
 
 const STATES = 'ecf.WorkItemStates';
 const INVOCATIONS = 'ecf.AgentInvocations';
@@ -117,10 +118,15 @@ export class RequirementReviewExecutor implements StepExecutor {
     const problems: string[] = [];
     if (step.result !== RESULT || step.mode !== 'review') {
       problems.push(
-        `In the backend this installation runs requirement reviews only: mode review with the result ${RESULT}. Step "${step.id}" asks for something else.`,
+        `In the backend this installation runs reviews: mode review with the result ${RESULT} or code-review. Step "${step.id}" asks for something else.`,
       );
     }
     if (step.limits?.cost !== undefined) problems.push(...this.agent.problems());
+    if (step.publish && step.publish.store !== 'task-comment') {
+      problems.push(
+        `Step "${step.id}" reviews a requirement: its result is shown on the work item (publish with store task-comment).`,
+      );
+    }
     if (step.publish && !workItemPort()?.writer) {
       problems.push(
         `Step "${step.id}" writes its result to Cloud ALM, but writing to Cloud ALM is switched off for this installation.`,
@@ -159,8 +165,16 @@ export class RequirementReviewExecutor implements StepExecutor {
       });
     }
 
+    // Project knowledge from Cloud ALM: guidelines to check against, and still material (AI-07).
+    const knowledge = await knowledgeDocuments(port, step.documents ?? []);
+    if (typeof knowledge === 'string') return knowledge;
+    sections.push(...knowledge.sections);
+
     const inputs = new Set(step.inputs ?? AGENT_INPUTS);
-    const notRead = ['the code repository: ECF is not connected to git yet'];
+    const notRead = [
+      'the code repository: a requirement review does not read it',
+      ...knowledge.notGiven,
+    ];
     // What Cloud ALM did not return of the description and the documents (NFR-18).
     if (inputs.has('work-item') || inputs.has('linked-documents')) notRead.push(...detail.notRead);
     const display = request.run.workItem.displayId;

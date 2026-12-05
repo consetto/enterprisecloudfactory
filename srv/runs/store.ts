@@ -160,6 +160,13 @@ async function noteStage(run: RunRow, entry: HistoryEntry, now: string): Promise
     case 'stage.rejected':
       await update({ state: 'rejected', leftAt: now });
       break;
+    case 'run.revision-changed':
+      // The stage the run was in worked on a revision that is no longer the one: it is left
+      // without a result. A stage that waited for the commit was rejected and left before.
+      await UPDATE.entity(STAGES)
+        .set({ state: 'superseded', leftAt: now })
+        .where({ run_ID: run.ID, leftAt: null });
+      break;
     case 'run.ended':
       // The stage the run was in when it ended, unless it had passed or was rejected just before.
       await UPDATE.entity(STAGES)
@@ -270,10 +277,11 @@ async function carryOut(run: RunRow, template: Template, effect: Effect, now: st
         cancelled: 'The run was cancelled.',
         lost: 'The execution was lost: the instance that ran it gave no sign of life.',
         overdue: 'The step ran past its time limit.',
+        superseded: 'A commit followed the revision the step worked on.',
       };
       await UPDATE.entity(STEPS)
         .set({
-          state: effect.why === 'cancelled' ? 'withdrawn' : 'failed',
+          state: effect.why === 'cancelled' || effect.why === 'superseded' ? 'withdrawn' : 'failed',
           endedAt: now,
           reason: reasons[effect.why],
         })

@@ -20,6 +20,8 @@ import { type Arc1Connection, checkConnection, connect, reasonOf } from './conne
 export type { Arc1Connection } from './connection.ts';
 export { Arc1Deployment, DEPLOYMENT_TOOLS } from './deployment.ts';
 
+import { jsonOf } from './deployment.ts';
+
 /**
  * The tools of ARC-1 that agents of ECF get: search, read source and definitions, navigate to
  * definitions and references, and dependencies with where-used. Everything else ARC-1 can do,
@@ -106,6 +108,49 @@ export class Arc1System implements SystemPort {
       return { text, failed: result.isError === true };
     };
 
-    return { tools, call, close: () => client.close() };
+    // For ECF itself, to compare with git: the whole source, never cut, and only through the
+    // tool that reads.
+    const source = async (
+      object: { readonly type: string; readonly name: string },
+      part: string,
+    ): Promise<string | null> => {
+      if (!offered.has('SAPRead')) {
+        throw new Error(`ARC-1 does not offer ECF the tool that reads source of ${label}.`);
+      }
+      let result: Awaited<ReturnType<Client['callTool']>>;
+      try {
+        result = await client.callTool(
+          {
+            name: 'SAPRead',
+            arguments: {
+              type: object.type,
+              name: object.name,
+              format: 'editable',
+              ...(object.type === 'CLAS' && part !== 'main' ? { include: part } : {}),
+            },
+          },
+          undefined,
+          { timeout: CALL_TIMEOUT_MS, ...(signal ? { signal } : {}) },
+        );
+      } catch (error) {
+        throw new Error(`Reading ${object.type} ${object.name} failed: ${reasonOf(error)}`);
+      }
+      const parts = Array.isArray(result.content) ? result.content : [];
+      const answer = parts
+        .filter((each): each is { type: 'text'; text: string } => each.type === 'text')
+        .map((each) => each.text)
+        .join('\n');
+      if (result.isError === true) {
+        // ARC-1 answers a read of what is not there as an error that says so.
+        if (/not found|does not exist|404|no such/i.test(answer)) return null;
+        throw new Error(
+          `Reading ${object.type} ${object.name} failed: ${answer.replace(/\s+/g, ' ').slice(0, 300)}`,
+        );
+      }
+      const read = (jsonOf(answer) as { source?: unknown } | null)?.source;
+      return typeof read === 'string' ? read : null;
+    };
+
+    return { tools, call, source, close: () => client.close() };
   }
 }

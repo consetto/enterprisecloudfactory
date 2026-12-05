@@ -71,19 +71,22 @@ export class AdminService extends cds.ApplicationService {
       const provider = gitProvider();
       if (!provider) return req.reject(503, 'No connection to a git provider is configured.');
       const [{ ID }] = req.params as [{ ID: string }];
-      const name = ((req.data as { repository?: string | null }).repository ?? '').trim();
+      const data = req.data as { repository?: string | null; branch?: string | null };
+      const name = (data.repository ?? '').trim();
+      const branch = (data.branch ?? '').trim();
       try {
         const connected = await connectRepository(
           provider,
           ID,
           name === '' ? null : name,
           req.user.id,
+          branch === '' ? undefined : branch,
         );
         if (!connected) return { repository: null, protectionKnown: false, requiredChecks: [] };
         const { info, protection } = connected;
         return {
           repository: info.name,
-          branch: info.defaultBranch,
+          branch: connected.branch,
           private: info.private,
           protectionKnown: protection.known,
           ...(protection.known

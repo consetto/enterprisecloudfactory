@@ -15,6 +15,7 @@ import {
   type ChangedWorkItems,
   type FieldValue,
   isTimestamp,
+  type KnowledgeDocument,
   type WorkItem,
   type WorkItemDetail,
   type WorkItemKind,
@@ -24,7 +25,7 @@ import {
   type WorkItemRef,
   type WorkItemWriter,
 } from '@ecf/core';
-import { readFeatureDetail, readTaskDetail } from './detail.ts';
+import { readFeatureDetail, readKnowledgeDocument, readTaskDetail } from './detail.ts';
 import { CloudAlmWriter } from './writer.ts';
 
 /** Rows asked for per request. */
@@ -170,6 +171,10 @@ export class CloudAlmWorkItems implements WorkItemPort {
     return ref.kind === 'task'
       ? readTaskDetail(this.clients, ref, taskFromCloudAlm)
       : readFeatureDetail(this.clients, ref, featureFromCloudAlm);
+  }
+
+  readDocument(id: string): Promise<KnowledgeDocument | undefined> {
+    return readKnowledgeDocument(this.clients, id);
   }
 
   async findProject(projectId: string): Promise<WorkItemProject | undefined> {

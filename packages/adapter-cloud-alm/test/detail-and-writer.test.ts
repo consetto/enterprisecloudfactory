@@ -150,6 +150,31 @@ describe('Cloud ALM, one work item at a time', () => {
       ]);
     });
 
+    it('reads one document as project knowledge, with when it was changed', async () => {
+      answer('GET', `${DOCUMENTS}/Documents/${DOCUMENT}`, 200, {
+        uuid: DOCUMENT,
+        displayId: '7-20',
+        title: 'Development guidelines',
+        documentTypeCode: 'GL',
+        modifiedAt: '2026-12-01T09:30:00Z',
+        content: '<h2>Naming</h2><p>Classes start with ZCL_.</p><img src="a">',
+      });
+      expect(await port(false).readDocument(DOCUMENT)).toEqual({
+        id: DOCUMENT,
+        displayId: '7-20',
+        title: 'Development guidelines',
+        type: 'GL',
+        text: 'Naming\n\nClasses start with ZCL_.',
+        images: 1,
+        changedAt: '2026-12-01T09:30:00Z',
+        cut: 0,
+      });
+      answer('GET', `${DOCUMENTS}/Documents/${OTHER}`, 404, {});
+      expect(await port(false).readDocument(OTHER)).toBeUndefined();
+      // What is no id of Cloud ALM never becomes part of an address.
+      expect(await port(false).readDocument('../Documents')).toBeUndefined();
+    });
+
     it('returns nothing for a work item Cloud ALM does not have or show', async () => {
       answer('GET', `${TASKS}/tasks/${TASK}`, 404, {});
       expect(await port(false).readDetail(ref)).toBeUndefined();

@@ -82,6 +82,53 @@ describe('an SAP system through ARC-1', () => {
     await session.close();
   });
 
+  it('reads the whole source of an object for ECF, by part, and knows what is not there', async () => {
+    const long = `CLASS zcl_promo DEFINITION.\n${'* line\n'.repeat(5000)}ENDCLASS.`;
+    const { system, calls } = arc1({
+      answer: (_name, input) => {
+        if (input.name === 'ZCL_GONE') {
+          return { isError: true, content: [{ type: 'text', text: 'Object ZCL_GONE not found' }] };
+        }
+        if (input.name === 'ZCL_LOCKED') {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: 'Connection to SAP timed out' }],
+          };
+        }
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `[cached]\n${JSON.stringify({ source: input.include ? '* tests' : long })}`,
+            },
+          ],
+        };
+      },
+    });
+    const session = await system.open();
+    // Never cut: a comparison with git needs all of it.
+    expect(await session.source({ type: 'CLAS', name: 'ZCL_PROMO' }, 'main')).toBe(long);
+    expect(long.length).toBeGreaterThan(MAX_RESULT_CHARACTERS);
+    expect(await session.source({ type: 'CLAS', name: 'ZCL_PROMO' }, 'testclasses')).toBe(
+      '* tests',
+    );
+    expect(await session.source({ type: 'DDLS', name: 'ZI_PROMO' }, 'main')).toBe(long);
+    expect(calls).toEqual([
+      { name: 'SAPRead', input: { type: 'CLAS', name: 'ZCL_PROMO', format: 'editable' } },
+      {
+        name: 'SAPRead',
+        input: { type: 'CLAS', name: 'ZCL_PROMO', format: 'editable', include: 'testclasses' },
+      },
+      { name: 'SAPRead', input: { type: 'DDLS', name: 'ZI_PROMO', format: 'editable' } },
+    ]);
+    expect(await session.source({ type: 'CLAS', name: 'ZCL_GONE' }, 'main')).toBeNull();
+    // That the system could not be asked is not the same as an object that is not there.
+    await expect(session.source({ type: 'CLAS', name: 'ZCL_LOCKED' }, 'main')).rejects.toThrow(
+      'Reading CLAS ZCL_LOCKED failed: Connection to SAP timed out',
+    );
+    await session.close();
+  });
+
   it('sends no call for a tool that changes the system, whatever the agent asks', async () => {
     const { system, calls } = arc1();
     const session = await system.open();

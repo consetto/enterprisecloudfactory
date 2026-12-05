@@ -140,7 +140,11 @@ describe.skipIf(!configured)('GitHub, as the App of ECF', () => {
     });
     expect(await repo().pullRequest(pull)).toEqual(opened);
     expect((await repo().pullRequestsOf(branch)).map((one) => one.number)).toEqual([pull]);
-    await repo().comment(pull, 'A comment of the contract tests.');
+    const comment = await repo().comment(pull, 'A comment of the contract tests.');
+    expect(comment).toMatch(/^\d+$/);
+    // The same comment is changed in place; one that is not there says so.
+    expect(await repo().updateComment(comment, 'The comment, changed in place.')).toBe(true);
+    expect(await repo().updateComment('1', 'No such comment.')).toBe(false);
     expect(await repo().reviews(pull)).toEqual([]);
   });
 

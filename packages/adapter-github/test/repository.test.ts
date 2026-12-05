@@ -366,12 +366,27 @@ describe('pull requests at GitHub', () => {
         state: 'closed',
       },
     );
-    await repository.comment(12, 'The review found nothing.');
+    expect(await repository.comment(12, 'The review found nothing.')).toBe('1');
     expect(work().map((call) => call.body)).toEqual([
       { body: 'New text', state: 'closed' },
       { body: 'The review found nothing.' },
     ]);
     expect(work()[0]?.token).toMatch(/^ghs_contents\+metadata\+pull_requests_/);
+  });
+
+  it('changes a comment of its own in place, and says when it is gone', async () => {
+    const { repository, work } = fakeGitHub({
+      [`PATCH ${ROOT}/issues/comments/77`]: () => ({ json: { id: 77 } }),
+      [`PATCH ${ROOT}/issues/comments/78`]: () => ({ status: 404, json: { message: 'Not Found' } }),
+    });
+    expect(await repository.updateComment('77', 'The review of the next commit.')).toBe(true);
+    expect(await repository.updateComment('78', 'Too late.')).toBe(false);
+    // What is no id of a comment never becomes part of an address.
+    expect(await repository.updateComment('../../pulls/1', 'x')).toBe(false);
+    expect(work().map((call) => call.body)).toEqual([
+      { body: 'The review of the next commit.' },
+      { body: 'Too late.' },
+    ]);
   });
 
   it('lists the reviews over all pages, each with the commit it was given for', async () => {

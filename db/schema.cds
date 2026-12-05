@@ -89,26 +89,35 @@ entity GitAccounts {
 }
 
 /**
- * The pull request that decides a gate of a run (requirement GOV-12), and what ECF read of it
- * last. ECF reads it at intervals while the run waits at that gate.
+ * The pull request of a run (requirements GOV-12, D48), one per run, and what ECF read of it
+ * last. It is what the code review of the run reviews and what decides a gate with the channel
+ * `pull-request`. ECF reads it at intervals while the run lives.
  */
 entity RunPullRequests {
-  key run        : Association to Runs;
-      /** The stage whose gate the pull request decides. */
-  key stage      : String(60);
-      repository : String(200) not null;
-      number     : Integer     not null;
-      branch     : String(200) not null;
-      url        : String(500) not null;
+  key run            : Association to Runs;
+      repository     : String(200) not null;
+      number         : Integer     not null;
+      branch         : String(200) not null;
+      url            : String(500) not null;
       /** `open`, `merged` or `closed`, as last read. */
-      state      : String(10)  not null;
+      state          : String(10)  not null;
       /** The commit the pull request pointed to when it was last read. */
-      headCommit : String(64)  not null;
-      attachedAt : Timestamp   not null;
-      attachedBy : String(255) not null;
-      readAt     : Timestamp;
+      headCommit     : String(64)  not null;
+      attachedAt     : Timestamp   not null;
+      attachedBy     : String(255) not null;
+      readAt         : Timestamp;
       /** Why the gate still waits, as of the last reading. */
-      note       : String(500);
+      note           : String(500);
+      /**
+       * The commit the last code review of the run judged, the stage it ran in, and how it
+       * counted: `passed`, `blocked` or `incomplete`. A commit after it sends the run back to
+       * that stage.
+       */
+      reviewedCommit : String(64);
+      reviewStage    : String(60);
+      reviewOutcome  : String(12);
+      /** The id the provider gave ECF's comment in the pull request, to change it in place. */
+      commentId      : String(40);
 }
 
 /**
@@ -283,7 +292,7 @@ entity Runs {
       displayId   : String(40)  not null;
       template    : String(60)  not null;
       revision    : Association to TemplateRevisions not null;
-      /** What people see: `awaiting-step`, `awaiting-decision`, `completed`, and so on. */
+      /** What people see: `awaiting-step`, `awaiting-decision`, `awaiting-change`, `completed`, and so on. */
       status      : String(20)  not null;
       /** Where the run is, or where it ended. */
       stage       : String(60)  not null;
@@ -316,7 +325,7 @@ entity StageInstances {
       run          : Association to Runs not null;
       stage        : String(60)  not null;
       round        : Integer     not null;
-      /** `active`, `awaiting-start`, `awaiting-decision`, `passed`, `rejected` or `ended`. */
+      /** `active`, `awaiting-start`, `awaiting-decision`, `passed`, `rejected`, `superseded` or `ended`. */
       state        : String(20)  not null;
       enteredAt    : Timestamp   not null;
       leftAt       : Timestamp;
@@ -467,7 +476,7 @@ entity Artifacts {
       stage       : String(60)  not null;
       round       : Integer     not null;
       step        : String(60)  not null;
-      /** What it is, by the name of its result definition: `requirement-review`. */
+      /** What it is, by the name of its result definition: `requirement-review`, `code-review`. */
       kind        : String(60)  not null;
       /** The result as canonical JSON. */
       content     : LargeString not null;

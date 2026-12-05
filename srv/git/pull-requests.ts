@@ -1,16 +1,21 @@
 /**
- * Pull requests as the place where people decide a gate (requirements GOV-11, GOV-12, GIT-07).
+ * The pull request of a run (requirements GOV-11, GOV-12, GIT-07, D48).
  *
- * A run that waits at a gate with the channel `pull-request` waits for the pull request attached
- * to that stage. ECF reads it and its reviews at intervals, and at once when the provider says
- * that something happened to it. What ECF read decides, never what a delivery said.
+ * A run has one pull request. The code review of the run reviews it, and where the template lets
+ * a pull request decide a gate, it decides that gate. ECF reads it and its reviews at intervals
+ * while the run lives, and at once when the provider says that something happened to it. What ECF
+ * read decides, never what a delivery said.
+ *
+ * A review of ECF holds for one commit. When ECF reads that the pull request points to another
+ * commit than the one reviewed, the run returns to the stage that reviews, and an approval of a
+ * commit that was not reviewed passes no gate.
  */
 import {
+  findStep,
   type GitProviderPort,
   judgePullRequest,
   openGate,
   type RunState,
-  stageOf,
 } from '@ecf/core';
 import cds from '@sap/cds';
 import { recordAuditEvent } from '../audit/audit-store.ts';
@@ -26,14 +31,15 @@ const LOG = cds.log('git');
 
 interface LinkRow {
   run_ID: string;
-  stage: string;
   repository: string;
   number: number;
+  reviewedCommit: string | null;
+  reviewStage: string | null;
 }
 
 /**
- * Attaches a pull request to the stage a run is in, so that it decides the gate of that stage.
- * This is how a pull request a person wrote passes the same gate as one ECF opened (COD-03).
+ * Attaches a pull request to a run: the one its code review reviews and its gates wait for. This
+ * is how a pull request a person wrote passes the same gates as one ECF opened (COD-03).
  */
 export async function attachPullRequest(
   provider: GitProviderPort,
@@ -47,9 +53,15 @@ export async function attachPullRequest(
     | undefined;
   if (!run) throw new GitError(404, 'There is no such run.');
   const state = JSON.parse(run.state) as RunState;
-  const template = await templateOfRevision(run.revision_ID);
-  if (state.end || stageOf(template, state.stage).gate?.approval?.channel !== 'pull-request') {
-    throw new GitError(409, 'The run is in no stage that a pull request decides.');
+  if (state.end) throw new GitError(409, 'The run has ended.');
+  const existing = (await cds.tx(() =>
+    SELECT.one.from(LINKS).columns('number').where({ run_ID: runId }),
+  )) as { number: number } | undefined;
+  if (existing && existing.number !== number) {
+    throw new GitError(
+      409,
+      `The run already has the pull request ${existing.number}. A run has one pull request.`,
+    );
   }
   const project = (await cds.tx(() => SELECT.one.from(PROJECTS).where({ ID: run.project_ID }))) as
     | { repository: string | null; branch: string | null }
@@ -66,10 +78,10 @@ export async function attachPullRequest(
       `The pull request ${number} goes to ${pull.base.branch}, not to ${project.branch}.`,
     );
   }
+  if (existing) return;
   await cds.tx(async () => {
     await UPSERT.into(LINKS).entries({
       run_ID: runId,
-      stage: state.stage,
       repository: project.repository,
       number,
       branch: pull.head.branch,
@@ -93,6 +105,14 @@ export async function attachPullRequest(
       },
     });
   });
+  // A review that failed because the run had no pull request runs now.
+  if (state.failure) {
+    const template = await templateOfRevision(run.revision_ID);
+    const failed = findStep(template, state.failure.step)?.step;
+    if (failed?.type === 'agent' && failed.result === 'code-review') {
+      await applyRunEvent(runId, { type: 'retry' }, { kind: 'person', id: person });
+    }
+  }
 }
 
 export interface PullRequestsRead {
@@ -100,11 +120,14 @@ export interface PullRequestsRead {
   read: number;
   /** Gates that were decided by what was read. */
   decided: number;
+  /** Runs that went back to their review because a commit followed the reviewed one. */
+  returned: number;
   failed: number;
 }
 
 /**
- * Reads the pull requests that runs wait for at a gate, and decides the gates they decide.
+ * Reads the pull requests of the runs that live, sends a run back to its review when a commit
+ * followed the reviewed one, and decides the gates that pull requests decide.
  *
  * @param only Just this pull request: after a delivery about it.
  */
@@ -113,10 +136,10 @@ export async function readPullRequests(
   only?: { readonly repository: string; readonly number: number },
 ): Promise<PullRequestsRead> {
   const { SELECT, UPDATE } = cds.ql;
-  const result: PullRequestsRead = { read: 0, decided: 0, failed: 0 };
+  const result: PullRequestsRead = { read: 0, decided: 0, returned: 0, failed: 0 };
   const links = (await cds.tx(() =>
     SELECT.from(LINKS)
-      .columns('run_ID', 'stage', 'repository', 'number')
+      .columns('run_ID', 'repository', 'number', 'reviewedCommit', 'reviewStage')
       .where(only ? { repository: only.repository, number: only.number } : {}),
   )) as LinkRow[];
   if (links.length === 0) return result;
@@ -127,34 +150,67 @@ export async function readPullRequests(
       const run = (await cds.tx(() => SELECT.one.from(RUNS).where({ ID: link.run_ID }))) as
         | RunRow
         | undefined;
-      if (run?.status !== 'awaiting-decision' || run.stage !== link.stage) continue;
+      if (!run || run.status === 'completed' || run.status === 'stopped') continue;
       const state = JSON.parse(run.state) as RunState;
       const template = await templateOfRevision(run.revision_ID);
       const approval = openGate(template, state)?.approval;
-      if (approval?.channel !== 'pull-request') continue;
+      const decides = approval?.channel === 'pull-request' ? approval : undefined;
+      // A run that neither has a review to keep valid nor waits for the pull request needs no call.
+      if (link.reviewedCommit === null && !decides) continue;
 
       const repository = provider.repository(link.repository);
       const pull = await repository.pullRequest(link.number);
       if (!pull) continue;
+      result.read += 1;
+      const note = async (text: string | null) =>
+        cds.tx(() =>
+          UPDATE.entity(LINKS)
+            .set({
+              state: pull.state,
+              headCommit: pull.head.commit,
+              readAt: new Date().toISOString(),
+              note: text,
+            })
+            .where({ run_ID: link.run_ID }),
+        );
+
+      // A review holds for its commit. A commit after it sends the run back to the review.
+      const unreviewed = link.reviewedCommit !== null && pull.head.commit !== link.reviewedCommit;
+      if (unreviewed && link.reviewStage !== null) {
+        const applied = await applyRunEvent(
+          run.ID,
+          { type: 'revision-changed', stage: link.reviewStage, commit: pull.head.commit },
+          ENGINE,
+        );
+        if (applied && applied.ignored === undefined) {
+          await note(null);
+          result.returned += 1;
+          continue;
+        }
+      }
+      if (!decides) {
+        await note(null);
+        continue;
+      }
+
       const verdict = judgePullRequest({
         pull,
         reviews: await repository.reviews(link.number),
         accounts,
-        role: approval.by,
-        count: approval.count ?? 1,
+        role: decides.by,
+        count: decides.count ?? 1,
       });
-      result.read += 1;
-      await cds.tx(() =>
-        UPDATE.entity(LINKS)
-          .set({
-            state: pull.state,
-            headCommit: pull.head.commit,
-            readAt: new Date().toISOString(),
-            note: verdict.outcome === 'waiting' ? verdict.reason : null,
-          })
-          .where({ run_ID: link.run_ID, stage: link.stage }),
-      );
-      if (verdict.outcome === 'waiting') continue;
+      if (verdict.outcome === 'waiting') {
+        await note(verdict.reason);
+        continue;
+      }
+      if (verdict.outcome === 'approved' && unreviewed) {
+        await note(
+          `The commit ${pull.head.commit.slice(0, 10)} was approved, but ECF has not reviewed it.`,
+        );
+        continue;
+      }
+      await note(null);
       const applied = await applyRunEvent(
         run.ID,
         {

@@ -91,7 +91,7 @@ const mainType = (type: string) => (type.split('/')[0] ?? type).toUpperCase();
  *
  * @throws When the answer is no JSON: ECF then does not know what the system holds.
  */
-function jsonOf(answer: string): unknown {
+export function jsonOf(answer: string): unknown {
   const body = answer.replace(/^\[cached[^\]]*\]\n?/, '').trim();
   for (const candidate of [body, body.split('\n\n')[0] ?? '']) {
     try {

@@ -1,5 +1,6 @@
 import {
   compareTimestamps,
+  type KnowledgeDocument,
   type WebLink,
   type WorkItem,
   type WorkItemDetail,
@@ -81,6 +82,13 @@ export class FakeWorkItems implements WorkItemPort {
     const failure = this.writeFailure;
     this.writeFailure = undefined;
     if (failure) throw failure;
+  }
+
+  /** The documents a template can name as project knowledge, by id. */
+  documents = new Map<string, KnowledgeDocument>();
+
+  async readDocument(id: string): Promise<KnowledgeDocument | undefined> {
+    return this.documents.get(id);
   }
 
   async readDetail(ref: WorkItemRef): Promise<WorkItemDetail | undefined> {

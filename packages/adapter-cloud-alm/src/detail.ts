@@ -9,6 +9,7 @@
 import { ApiError, type CalmClients, isGuid, UnexpectedResponseError } from '@consetto/calm-client';
 import {
   cutText,
+  type KnowledgeDocument,
   type LinkedDocument,
   type RelatedWorkItem,
   textOfHtml,
@@ -22,6 +23,8 @@ import {
 export const MAX_DOCUMENTS = 10;
 export const MAX_DOCUMENT_CHARACTERS = 20_000;
 export const MAX_DESCRIPTION_CHARACTERS = 30_000;
+/** How much text of a document that is project knowledge is read. */
+export const MAX_KNOWLEDGE_CHARACTERS = 60_000;
 
 /** The codes of Cloud ALM for what a related task is to the task asked about. */
 const RELATIONS: Record<string, RelatedWorkItem['relation']> = {
@@ -72,6 +75,37 @@ async function readDocument(
     type: text(record.documentTypeCode) || null,
     text: content,
     images: plain.images,
+  };
+}
+
+/**
+ * One document by its id, as project knowledge (requirement AI-07). Longer than a linked
+ * document may be: a guideline is read as a whole where it can.
+ */
+export async function readKnowledgeDocument(
+  clients: CalmClients,
+  id: string,
+): Promise<KnowledgeDocument | undefined> {
+  if (!isGuid(id)) return undefined;
+  let record: CloudAlmRecord;
+  try {
+    record = (await clients.getOData('documents', 'Documents', id)) as CloudAlmRecord;
+  } catch (error) {
+    if (!gone(error)) throw error;
+    return undefined;
+  }
+  const displayId = text(record.displayId) || id;
+  const plain = textOfHtml(text(record.content));
+  const { text: content, cut } = cutText(plain.text, MAX_KNOWLEDGE_CHARACTERS);
+  return {
+    id,
+    displayId,
+    title: text(record.title) || displayId,
+    type: text(record.documentTypeCode) || null,
+    text: content,
+    images: plain.images,
+    changedAt: text(record.modifiedAt) || text(record.lastChangedAt) || null,
+    cut,
   };
 }
 
