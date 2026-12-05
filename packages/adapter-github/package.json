@@ -1,0 +1,14 @@
+{
+  "name": "@ecf/adapter-github",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Outbound adapter to GitHub, through which ECF reads repositories, writes to its own branches and works with pull requests, as a GitHub App.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@ecf/core": "*"
+  }
+}

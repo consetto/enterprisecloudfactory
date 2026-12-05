@@ -17,7 +17,26 @@ service AdminService {
        * whose template allows it can look things up there (D44). Empty: none.
        */
       action nameSapSystem(system : String(40)) returns Projects;
+      /**
+       * Connects the repository of the project at the git provider, by its name there, for
+       * example `consetto/test-repo` (D28). ECF checks that it reaches the repository and says
+       * how the branch pull requests go to is protected (GIT-13). Empty: none.
+       */
+      action connectRepository(repository : String(200)) returns RepositoryConnection;
     };
+
+  /** The accounts of the git provider that are mapped to a person of ECF (GOV-11). */
+  @readonly
+  entity GitAccounts   as projection on ecf.GitAccounts;
+
+  /**
+   * Maps an account of the git provider to a person of ECF, with the roles that person holds.
+   * A review in a pull request counts as a decision only from a mapped account.
+   */
+  action mapGitAccount(accountId : String(40) not null, login : String(100) not null, person : String(255) not null, roles : many String not null) returns GitAccounts;
+
+  /** Removes the mapping of an account. */
+  action unmapGitAccount(accountId : String(40) not null) returns Boolean;
 
   /** How far the reading of each kind of work item of each project has come. */
   @readonly
@@ -41,6 +60,21 @@ service AdminService {
 
   /** Connects a Cloud ALM project by its id. Its work items are read from then on. */
   action connectProject(projectId : String(36) not null) returns Projects;
+}
+
+/** What connecting a repository found. */
+type RepositoryConnection {
+  repository              : String(200);
+  branch                  : String(200);
+  private                 : Boolean;
+  /** Whether the provider could say how the branch is protected. */
+  protectionKnown         : Boolean;
+  /** Why not, when it could not. */
+  protectionNote          : String(500);
+  pullRequestRequired     : Boolean;
+  approvals               : Integer;
+  dismissesStaleApprovals : Boolean;
+  requiredChecks          : many String;
 }
 
 /**

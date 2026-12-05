@@ -1,7 +1,12 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { setStepExecutor, setTemplateSource, setWorkItemPort } from '../../srv/ports.ts';
+import {
+  setGitProvider,
+  setStepExecutor,
+  setTemplateSource,
+  setWorkItemPort,
+} from '../../srv/ports.ts';
 import { FakeWorkItems } from './fake-work-items.ts';
-import { EXECUTOR_KEYS, installStandIn, MemoryTemplates, StandIn } from './stand-ins.ts';
+import { EXECUTOR_KEYS, FakeGit, installStandIn, MemoryTemplates, StandIn } from './stand-ins.ts';
 import { as, backend } from './support.ts';
 
 const port = new FakeWorkItems();
@@ -9,6 +14,7 @@ const templates = new MemoryTemplates();
 const standIn = new StandIn();
 setWorkItemPort(port);
 setTemplateSource(templates);
+setGitProvider(new FakeGit());
 const { test, sql } = backend();
 const { POST, GET } = test;
 
@@ -21,6 +27,12 @@ async function connectedProject(): Promise<string> {
   const id = `00000000-0000-0000-0001-${String(projectNumber).padStart(12, '0')}`;
   port.projects.set(id, { id, name: `Project ${projectNumber}` });
   await POST('/odata/v4/admin/connectProject', { projectId: id }, as('administrator'));
+  // Templates in which a pull request decides need a repository with a protected branch.
+  await POST(
+    `/odata/v4/admin/Projects('${id}')/connectRepository`,
+    { repository: FakeGit.REPOSITORY },
+    as('administrator'),
+  );
   return id;
 }
 
@@ -388,6 +400,7 @@ describe('deactivating a template', () => {
     );
     expect(audits.map((audit) => audit.action)).toEqual([
       'project.connected',
+      'project.repository-connected',
       'template.activated',
       'template.deactivated',
     ]);

@@ -64,6 +64,62 @@ entity Projects {
       connectedBy : String(255) not null;
       /** The SAP system the work items of the project are about, by the name the installation gives it (D44). */
       sapSystem   : String(40);
+      /** The repository of the project at the git provider, as the provider writes its name (D28). */
+      repository  : String(200);
+      /** The branch governing files are read from and pull requests go to: the default branch of the repository when it was connected. */
+      branch      : String(200);
+}
+
+/**
+ * An account of the git provider and the person of ECF it belongs to (requirement GOV-11). An
+ * administrator maintains the mapping. A review in a pull request counts as a decision only from
+ * an account that is here, with the roles written here.
+ */
+entity GitAccounts {
+      /** The id the provider gives the account. It stays when the account is renamed. */
+  key accountId : String(40);
+      /** The login when the account was mapped, for people. */
+      login     : String(100) not null;
+      /** The person in ECF, as the sign-in names them. Personal data. */
+      person    : String(255) not null;
+      /** The roles of ECF this person holds, separated by commas, as the administrator confirms them. */
+      roles     : String(200) not null;
+      mappedAt  : Timestamp   not null;
+      mappedBy  : String(255) not null;
+}
+
+/**
+ * The pull request that decides a gate of a run (requirement GOV-12), and what ECF read of it
+ * last. ECF reads it at intervals while the run waits at that gate.
+ */
+entity RunPullRequests {
+  key run        : Association to Runs;
+      /** The stage whose gate the pull request decides. */
+  key stage      : String(60);
+      repository : String(200) not null;
+      number     : Integer     not null;
+      branch     : String(200) not null;
+      url        : String(500) not null;
+      /** `open`, `merged` or `closed`, as last read. */
+      state      : String(10)  not null;
+      /** The commit the pull request pointed to when it was last read. */
+      headCommit : String(64)  not null;
+      attachedAt : Timestamp   not null;
+      attachedBy : String(255) not null;
+      readAt     : Timestamp;
+      /** Why the gate still waits, as of the last reading. */
+      note       : String(500);
+}
+
+/**
+ * The deliveries of the git provider that were accepted, by the id the provider gave each, so
+ * that one that is sent again is recognised (requirement NFR-05). Holds nothing of their content.
+ */
+entity GitDeliveries {
+  key ID         : String(100);
+      receivedAt : Timestamp not null;
+      /** What it was about: `pull-request` or `other`. */
+      event      : String(20) not null;
 }
 
 /**
@@ -207,6 +263,8 @@ entity TemplateActivations {
       activatedBy   : String(255) not null;
       deactivatedAt : Timestamp;
       deactivatedBy : String(255);
+      /** What ECF could not verify when the template was activated, for example how the branch is protected (GIT-13). */
+      note          : String(1000);
       /** Project and object while active, empty afterwards: the database allows one such row. */
       activeKey     : String(80);
 }

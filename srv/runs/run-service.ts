@@ -7,7 +7,9 @@ import {
   type WorkItemKind,
 } from '@ecf/core';
 import cds from '@sap/cds';
-import { workItemPort } from '../ports.ts';
+import { attachPullRequest, readPullRequests } from '../git/pull-requests.ts';
+import { GitError } from '../git/repositories.ts';
+import { gitProvider, workItemPort } from '../ports.ts';
 import { templateOfRevision } from '../templates/templates.ts';
 import { runStep } from './steps.ts';
 import { applyRunEvent, type RunRow } from './store.ts';
@@ -56,6 +58,19 @@ export class RunService extends cds.ApplicationService {
       });
     });
 
+    this.on('attachPullRequest', 'Runs', async (req) => {
+      const provider = gitProvider();
+      if (!provider) return req.reject(503, 'No connection to a git provider is configured.');
+      const [{ ID }] = req.params as [{ ID: string }];
+      try {
+        await attachPullRequest(provider, ID, (req.data as { number: number }).number, req.user.id);
+        return answer(ID);
+      } catch (error) {
+        if (error instanceof GitError) return req.reject(error.status, error.message);
+        throw error;
+      }
+    });
+
     this.on('start', async (req) => {
       const port = workItemPort();
       if (!port) return req.reject(503, 'No connection to Cloud ALM is configured.');
@@ -94,6 +109,18 @@ export class RunTasks extends cds.ApplicationService {
       } catch (error) {
         // Nothing is thrown at the queue: the next sweep tries again.
         LOG.error('the sweep failed', error);
+      }
+    });
+
+    this.on('readPullRequests', async () => {
+      const provider = gitProvider();
+      if (!provider) return;
+      try {
+        const result = await readPullRequests(provider);
+        if (result.decided > 0 || result.failed > 0) LOG.info('read pull requests', result);
+      } catch (error) {
+        // Nothing is thrown at the queue: the next reading tries again.
+        LOG.error('reading pull requests failed', error);
       }
     });
     return super.init();

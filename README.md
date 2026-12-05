@@ -80,6 +80,16 @@ system for the project (`/odata/v4/admin/Projects('<id>')/nameSapSystem`), and k
 `sapSystem: read` on the step in the template. `/odata/v4/run/AgentCalls?$expand=toolCalls` shows
 every lookup that was made.
 
+ECF works with repositories at GitHub as a GitHub App. `ECF_GITHUB_APP_ID` is the client id or
+the App id, `ECF_GITHUB_APP_KEY_FILE` the path of the private key (or `ECF_GITHUB_APP_KEY` the
+key itself). The App needs these repository permissions: contents, pull requests, checks, commit
+statuses and actions read and write; administration and metadata read; none for workflows. An
+administrator connects the repository of a project (`/odata/v4/admin`, action `connectRepository`
+of a project) and maps the GitHub accounts of approvers to persons of ECF (`mapGitAccount`). ECF
+reads the pull requests its runs wait for every minute. With `ECF_GITHUB_WEBHOOK_SECRET` set and
+the address `/webhooks/github` reachable for GitHub, a delivery makes ECF read at once. A project
+keeps its process templates under `.ecf/templates/` in its repository.
+
 ECF deploys ABAP through the same ARC-1 server, with a second key whose profile there may write
 to the packages of the project: `ECF_ARC1_DEPLOY_KEY_<NAME>`, and `ECF_SYSTEM_ROLE_<NAME>` with
 `sandbox` or `development`. A system without a role is no target. Until revisions come from the
@@ -118,6 +128,13 @@ With `ECF_CONTRACT_ARC1_TRANSPORT_PACKAGE='<package that records changes>'` the 
 transport request run as well. The first run creates a request and prints its number; give it to
 later runs as `ECF_CONTRACT_ARC1_TRANSPORT`, because the request goes on holding the test classes
 until it is released.
+
+The contract tests against GitHub check what ECF relies on there, as the App. They write: a
+branch named `ecf-test/…`, commits on it, a pull request with a comment, a check and a status,
+and they close and delete all of it again:
+
+    ECF_CONTRACT_GITHUB_ENV_FILE=/path/to/github-env-file \
+      ECF_CONTRACT_GITHUB_REPOSITORY=owner/name npm run test:contract
 
 `/health` says that the process lives, `/ready` that it can work: the database answers and is
 deployed completely. Both answer without sign-in and without detail.

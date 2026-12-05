@@ -1,7 +1,8 @@
 import cds from '@sap/cds';
 import { setAgentsStopped } from '../agents/settings.ts';
 import { recordAuditEvent } from '../audit/audit-store.ts';
-import { systemNames, workItemPort } from '../ports.ts';
+import { connectRepository, GitError, mapAccount, unmapAccount } from '../git/repositories.ts';
+import { gitProvider, systemNames, workItemPort } from '../ports.ts';
 import { handleTransitions } from '../runs/transitions.ts';
 import { connectProject, disconnectProject, ProjectError } from './projects.ts';
 import { readAllProjects } from './reader.ts';
@@ -64,6 +65,68 @@ export class AdminService extends cds.ApplicationService {
       });
       if (!done) return req.reject(404, 'This project is not connected.');
       return cds.ql.SELECT.one.from('AdminService.Projects').where({ ID });
+    });
+
+    this.on('connectRepository', 'Projects', async (req) => {
+      const provider = gitProvider();
+      if (!provider) return req.reject(503, 'No connection to a git provider is configured.');
+      const [{ ID }] = req.params as [{ ID: string }];
+      const name = ((req.data as { repository?: string | null }).repository ?? '').trim();
+      try {
+        const connected = await connectRepository(
+          provider,
+          ID,
+          name === '' ? null : name,
+          req.user.id,
+        );
+        if (!connected) return { repository: null, protectionKnown: false, requiredChecks: [] };
+        const { info, protection } = connected;
+        return {
+          repository: info.name,
+          branch: info.defaultBranch,
+          private: info.private,
+          protectionKnown: protection.known,
+          ...(protection.known
+            ? {
+                pullRequestRequired: protection.pullRequestRequired,
+                approvals: protection.approvals,
+                dismissesStaleApprovals: protection.dismissesStaleApprovals,
+                requiredChecks: protection.requiredChecks,
+              }
+            : { protectionNote: protection.reason, requiredChecks: [] }),
+        };
+      } catch (error) {
+        if (error instanceof GitError) return req.reject(error.status, error.message);
+        throw error;
+      }
+    });
+
+    this.on('mapGitAccount', async (req) => {
+      const account = req.data as {
+        accountId: string;
+        login: string;
+        person: string;
+        roles: string[];
+      };
+      try {
+        await mapAccount(account, req.user.id);
+        return cds.ql.SELECT.one
+          .from('AdminService.GitAccounts')
+          .where({ accountId: account.accountId.trim() });
+      } catch (error) {
+        if (error instanceof GitError) return req.reject(error.status, error.message);
+        throw error;
+      }
+    });
+
+    this.on('unmapGitAccount', async (req) => {
+      try {
+        await unmapAccount((req.data as { accountId: string }).accountId.trim(), req.user.id);
+        return true;
+      } catch (error) {
+        if (error instanceof GitError) return req.reject(error.status, error.message);
+        throw error;
+      }
     });
 
     // Both answer whether the setting changed.

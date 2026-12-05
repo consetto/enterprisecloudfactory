@@ -41,7 +41,17 @@ service RunService {
        * template names for it (RUN-11, GOV-04).
        */
       action startStage() returns Runs;
+      /**
+       * Attaches a pull request of the project's repository to the stage the run is in, so that
+       * it decides the gate of that stage: also one a person wrote (COD-03).
+       */
+      @requires: 'Contributor'
+      action attachPullRequest(number : Integer not null) returns Runs;
     };
+
+  /** The pull requests that decide gates of runs, as ECF read them last. */
+  @readonly
+  entity PullRequests as projection on ecf.RunPullRequests;
 
   @readonly
   entity Stages     as projection on ecf.StageInstances;
@@ -91,4 +101,7 @@ service RunTasks {
 
   /** The scheduled sweep over everything runs wait for. */
   event sweep {}
+
+  /** The scheduled reading of the pull requests runs wait for at a gate. */
+  event readPullRequests {}
 }

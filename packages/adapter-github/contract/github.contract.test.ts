@@ -1,0 +1,182 @@
+/**
+ * Contract tests: what ECF relies on in GitHub's interface, checked against GitHub itself as the
+ * GitHub App of ECF. They WRITE to the repository they are given: a branch named `ecf-test/…`
+ * with two commits, a pull request for it with a comment, a check and a status. They close the
+ * pull request and delete the branch again, and never write to another branch.
+ *
+ * They run when an App is configured and are skipped otherwise, loudly:
+ *
+ *   ECF_CONTRACT_GITHUB_ENV_FILE=/path/to/file ECF_CONTRACT_GITHUB_REPOSITORY=owner/name \
+ *     npm run test:contract
+ *
+ * The file sets ECF_GITHUB_APP_ID and ECF_GITHUB_APP_KEY_FILE, the path of the private key. Use
+ * a repository for tests. Never commit such a file or the key.
+ */
+import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { afterAll, describe, expect, it } from 'vitest';
+import { GitHub } from '../src/index.ts';
+
+const envFile = process.env.ECF_CONTRACT_GITHUB_ENV_FILE;
+if (envFile) process.loadEnvFile(envFile);
+
+const appId = process.env.ECF_GITHUB_APP_ID ?? '';
+const keyFile = process.env.ECF_GITHUB_APP_KEY_FILE ?? '';
+const name = process.env.ECF_CONTRACT_GITHUB_REPOSITORY ?? '';
+const configured = Boolean(appId && keyFile && name);
+if (!configured) {
+  console.warn('Contract tests against GitHub are SKIPPED: no GitHub App is configured.');
+}
+
+describe.skipIf(!configured)('GitHub, as the App of ECF', () => {
+  const github = () => new GitHub({ appId, privateKey: readFileSync(keyFile, 'utf8') });
+  const repository = configured ? github().repository(name) : undefined;
+  const repo = () => repository as NonNullable<typeof repository>;
+  const branch = `ecf-test/${randomBytes(4).toString('hex')}`;
+  const file = `ecf-test/${branch.slice(9)}.txt`;
+  let base = '';
+  let main = '';
+  let first = '';
+  let second = '';
+  let pull = 0;
+
+  afterAll(async () => {
+    if (!configured) return;
+    // Whatever a failed test left behind.
+    if (pull > 0)
+      await repo()
+        .updatePullRequest(pull, { close: true })
+        .catch(() => {});
+    await repo()
+      .deleteBranch(branch)
+      .catch(() => {});
+  }, 60_000);
+
+  it('describes the repository and gives the commit of its default branch', async () => {
+    const info = await repo().info();
+    expect(info.name.toLowerCase()).toBe(name.toLowerCase());
+    expect(info.id).toMatch(/^\d+$/);
+    main = info.defaultBranch;
+    base = (await repo().branchHead(main)) ?? '';
+    expect(base).toMatch(/^[0-9a-f]{40}$/);
+    expect(await repo().branchHead(`ecf-test/no-such-branch-${Date.now()}`)).toBeNull();
+  });
+
+  it('reads the files of a revision in one archive, and one of them alone, alike', async () => {
+    const revision = await repo().files(base);
+    expect(revision.files.size).toBeGreaterThan(0);
+    const [path, content] = [...revision.files][0] as [string, string];
+    expect(await repo().file(base, path)).toBe(content);
+    expect(await repo().file(base, 'ecf-test/no-such-file.txt')).toBeNull();
+    const folder = path.includes('/') ? `${path.split('/')[0]}/` : path;
+    const part = await repo().files(base, { under: [folder] });
+    expect([...part.files.keys()].every((one) => one.startsWith(folder))).toBe(true);
+  });
+
+  it('creates a branch and adds commits to it only on the expected head', async () => {
+    expect(await repo().createBranch(branch, base)).toEqual({ ok: true });
+    expect(await repo().createBranch(branch, base)).toMatchObject({ ok: false });
+    const one = await repo().commit({
+      branch,
+      expectedHead: base,
+      message: 'ECF contract test: add a file',
+      changes: [{ path: file, content: 'first\n' }],
+    });
+    expect(one).toMatchObject({ ok: true });
+    first = one.ok ? one.commit : '';
+    expect(await repo().branchHead(branch)).toBe(first);
+
+    // The branch moved: a commit on the old head is not made.
+    expect(
+      await repo().commit({
+        branch,
+        expectedHead: base,
+        message: 'ECF contract test: must not arrive',
+        changes: [{ path: file, content: 'wrong\n' }],
+      }),
+    ).toMatchObject({ ok: false, reason: 'head-moved' });
+
+    const two = await repo().commit({
+      branch,
+      expectedHead: first,
+      message: 'ECF contract test: change the file, add and remove another',
+      changes: [
+        { path: file, content: 'second\n' },
+        { path: `${file}.more`, content: 'Grüße\n' },
+      ],
+    });
+    expect(two).toMatchObject({ ok: true });
+    second = two.ok ? two.commit : '';
+    expect(await repo().file(second, file)).toBe('second\n');
+    expect(await repo().file(second, `${file}.more`)).toBe('Grüße\n');
+    expect(await repo().file(first, `${file}.more`)).toBeNull();
+  });
+
+  it('compares the branch with its base', async () => {
+    const comparison = await repo().compare(main, branch);
+    expect(comparison).toMatchObject({ mergeBase: base, ahead: 2, complete: true });
+    expect(comparison.files).toEqual([
+      { path: file, change: 'added' },
+      { path: `${file}.more`, change: 'added' },
+    ]);
+  });
+
+  it('opens a pull request as a program, finds it, comments on it and reads its reviews', async () => {
+    const opened = await repo().openPullRequest({
+      head: branch,
+      base: main,
+      title: 'ECF contract test, safe to close',
+      body: 'Opened by the contract tests of Enterprise Cloud Factory. It is closed again.',
+      draft: true,
+    });
+    pull = opened.number;
+    expect(opened).toMatchObject({
+      state: 'open',
+      draft: true,
+      head: { branch, commit: second },
+      base: { branch: main },
+      author: { kind: 'program' },
+      mergedAt: null,
+    });
+    expect(await repo().pullRequest(pull)).toEqual(opened);
+    expect((await repo().pullRequestsOf(branch)).map((one) => one.number)).toEqual([pull]);
+    await repo().comment(pull, 'A comment of the contract tests.');
+    expect(await repo().reviews(pull)).toEqual([]);
+  });
+
+  it('reports a check with a finding and a status on the commit', async () => {
+    await repo().reportCheck({
+      commit: second,
+      name: 'ECF contract test',
+      state: 'neutral',
+      title: 'One finding',
+      summary: 'Reported by the contract tests.',
+      findings: [{ path: file, line: 1, severity: 'warning', message: 'A finding at line 1.' }],
+    });
+    await repo().setStatus(second, {
+      context: 'ecf/contract-test',
+      state: 'success',
+      description: 'Set by the contract tests.',
+    });
+    expect(await repo().statuses(second)).toEqual([
+      { context: 'ecf/contract-test', state: 'success', description: 'Set by the contract tests.' },
+    ]);
+  });
+
+  it('says how the default branch is protected, or that GitHub does not tell', async () => {
+    const protection = await repo().protection(main);
+    if (protection.known) expect(protection.approvals).toBeGreaterThanOrEqual(0);
+    else expect(protection.reason).toMatch(/GitHub did not tell/);
+    console.warn(`Protection of ${main} in ${name}: ${JSON.stringify(protection)}`);
+  });
+
+  it('closes the pull request and deletes the branch', async () => {
+    expect(await repo().updatePullRequest(pull, { close: true })).toMatchObject({
+      state: 'closed',
+    });
+    expect(await repo().deleteBranch(branch)).toEqual({ ok: true });
+    expect(await repo().branchHead(branch)).toBeNull();
+    expect(await repo().deleteBranch(branch)).toMatchObject({ ok: false });
+    pull = 0;
+  });
+});

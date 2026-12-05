@@ -5,6 +5,9 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
+  BranchProtection,
+  GitProviderPort,
+  GitRepository,
   KnownPerson,
   PersonDirectory,
   ResultDefinition,
@@ -143,5 +146,54 @@ export async function until<T>(
     if (found !== undefined && found !== false) return found;
     if (Date.now() > deadline) throw new Error(`Waited ${timeoutMs} ms in vain for: ${what}`);
     await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+/**
+ * A git provider with one repository whose branch is protected, for tests that are about runs
+ * and templates and not about git. Whatever else is asked of it fails loudly.
+ */
+export class FakeGit implements GitProviderPort {
+  static readonly REPOSITORY = 'example/project';
+  readonly label = 'Git for tests';
+  readonly capabilities = { checkRuns: false, protection: true, appIdentity: false };
+  protection: BranchProtection = {
+    known: true,
+    pullRequestRequired: true,
+    approvals: 2,
+    dismissesStaleApprovals: true,
+    requiredChecks: [],
+  };
+
+  repository(name: string): GitRepository {
+    const known = name === FakeGit.REPOSITORY;
+    const answers: Partial<GitRepository> = {
+      name,
+      info: async () => {
+        if (!known) throw new Error(`There is no repository ${name}.`);
+        return {
+          id: '1',
+          name,
+          defaultBranch: 'main',
+          private: true,
+          url: `https://git.example.com/${name}`,
+        };
+      },
+      protection: async () => this.protection,
+      branchHead: async () => 'c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00',
+      files: async (commit) => ({ commit, files: new Map(), skipped: [] }),
+    };
+    return new Proxy(answers as GitRepository, {
+      get(target, property) {
+        if (property in target) return target[property as keyof GitRepository];
+        return () => {
+          throw new Error(`The test asked the git stand-in for ${String(property)}.`);
+        };
+      },
+    });
+  }
+
+  delivery(): { accepted: false; reason: string } {
+    return { accepted: false, reason: 'The git stand-in takes no deliveries.' };
   }
 }

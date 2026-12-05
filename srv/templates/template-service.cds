@@ -43,15 +43,21 @@ service TemplateService {
     notices  : many String;
   }
 
-  /** The names of the templates the source has. */
-  function available()                                             returns many String;
+  /**
+   * The names of the templates the source has. With a project: those of its repository, where
+   * that holds templates under `.ecf/templates/`, otherwise those of the installation (D20).
+   */
+  function available(project : String(36))                        returns many String;
 
   /** Loads a template from its source and checks it, without activating anything. */
-  action   check(template : String(60) not null)                   returns Check;
+  action   check(template : String(60) not null,
+                 project : String(36))                             returns Check;
 
   /**
    * Puts the template, as its source has it now, in use for the work items of its kind in a
-   * project. A newer version replaces the active one for new runs.
+   * project. A newer version replaces the active one for new runs. A template in which a pull
+   * request decides is refused when the branch of the project's repository is not protected
+   * (GIT-13); what ECF could not verify is noted on the activation.
    */
   action   activate(project : String(36) not null,
                     template : String(60) not null)                returns Activations;

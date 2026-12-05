@@ -157,6 +157,7 @@ export interface ActivationRow {
   active: boolean;
   activatedAt: string;
   activatedBy: string;
+  note: string | null;
 }
 
 interface RevisionRow {
@@ -187,6 +188,13 @@ export async function activateTemplate(
   projectId: string,
   name: string,
   person: string,
+  /** What stands against the template in this project, beyond the template itself. */
+  inProject: (
+    template: Template,
+  ) => Promise<{ problems: string[]; note: string | null }> = async () => ({
+    problems: [],
+    note: null,
+  }),
 ): Promise<{ activation: ActivationRow; notices: readonly string[] }> {
   // Read and checked before any transaction is open: a source can be slow.
   const checked = await checkTemplate(source, name);
@@ -198,6 +206,14 @@ export async function activateTemplate(
       400,
       `The template has ${count === 1 ? 'a problem' : `${count} problems`} and was not activated.`,
       checked.problems,
+    );
+  }
+  const found = await inProject(template);
+  if (found.problems.length > 0) {
+    throw new TemplateError(
+      409,
+      'The template cannot be used in this project as it is, and was not activated.',
+      found.problems.map((message) => ({ path: [], message })),
     );
   }
 
@@ -264,6 +280,7 @@ export async function activateTemplate(
       active: true,
       activatedAt: now,
       activatedBy: person,
+      note: found.note,
       activeKey: activeKey(projectId, object),
     });
     await recordAuditEvent({
@@ -276,6 +293,8 @@ export async function activateTemplate(
         object,
         replaces: current ? current.revision_ID : null,
         notices: [...checked.notices],
+        source: source.kind,
+        note: found.note,
       },
     });
     const activation = (await SELECT.one.from(ACTIVATIONS).where({ ID })) as ActivationRow;

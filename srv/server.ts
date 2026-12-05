@@ -6,10 +6,14 @@ import cds from '@sap/cds';
 import { configuredClaude, publicUrl } from './agents/claude.ts';
 import { RequirementReviewExecutor } from './agents/requirement-review.ts';
 import { configuredConnection, createWorkItemPort } from './cloud-alm/connection.ts';
+import { configuredGitHub, createGitProvider } from './git/connection.ts';
+import { deliveryHandler } from './git/deliveries.ts';
 import {
   deploymentTarget,
   deploymentTargetNames,
+  gitProvider,
   setDeploymentTarget,
+  setGitProvider,
   setStepExecutor,
   setSystemPort,
   setTemplateSource,
@@ -33,6 +37,7 @@ if (refusal !== undefined) throw new Error(refusal);
 interface Settings {
   audit?: { verifyEvery?: string | false };
   cloudAlm?: { readEvery?: string | false };
+  git?: { readEvery?: string | false };
   runs?: { sweepEvery?: string | false };
   templates?: { folder?: string };
 }
@@ -41,6 +46,8 @@ const settings = (): Settings => (cds.env as { ecf?: Settings }).ecf ?? {};
 // Liveness is CAP's own /health. Readiness says more: the database answers and is deployed.
 cds.on('bootstrap', (app) => {
   app.get('/ready', readinessHandler);
+  // Where the git provider delivers its events. No sign-in: a delivery carries a signature.
+  app.post('/webhooks/github', deliveryHandler);
   // The permanent address of a run (VIS-18), which ECF writes to work items. Until the UI
   // exists it leads to the run as the run service returns it; sign-in is asked for there.
   app.get('/runs/:id', (req, res) => {
@@ -132,6 +139,29 @@ cds.once('served', async () => {
   const tasks = await cds.connect.to('RunTasks');
   await tasks.schedule('sweep', {}).every(every).as('ecf-run-sweep');
   LOG.info('scheduled the sweep of runs', { every });
+});
+
+cds.once('served', async () => {
+  // A port that is already there was put there on purpose, by a test.
+  if (!gitProvider()) {
+    try {
+      const connection = configuredGitHub();
+      if (connection) setGitProvider(createGitProvider(connection));
+    } catch (error) {
+      LOG.error((error as Error).message);
+    }
+  }
+  const provider = gitProvider();
+  if (!provider) {
+    LOG.warn('no GitHub App is configured: ECF reads no repository and no pull request');
+    return;
+  }
+  // How often the pull requests are read that runs wait for (GIT-07). `false` switches it off.
+  const every = settings().git?.readEvery ?? '1min';
+  LOG.info('ECF works with repositories as an App', { provider: provider.label, readEvery: every });
+  if (every === false) return;
+  const tasks = await cds.connect.to('RunTasks');
+  await tasks.schedule('readPullRequests', {}).every(every).as('ecf-pull-request-reading');
 });
 
 export default cds.server;

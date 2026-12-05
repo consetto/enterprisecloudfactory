@@ -1,5 +1,6 @@
 import cds from '@sap/cds';
-import { templateSource } from '../ports.ts';
+import { projectTemplates, repositoryFindings } from '../git/templates.ts';
+import { gitProvider, templateSource } from '../ports.ts';
 import { activateTemplate, checkTemplate, deactivateTemplate, TemplateError } from './templates.ts';
 
 /** How many problems of a template an answer lists; a template with more has other worries. */
@@ -7,8 +8,24 @@ const MAX_PROBLEMS = 50;
 
 export class TemplateService extends cds.ApplicationService {
   override init() {
-    const source = (req: cds.Request) =>
-      templateSource() ?? req.reject(503, 'No source of process templates is configured.');
+    /**
+     * Where the templates of a project come from: its repository when that holds templates,
+     * otherwise the installation (D20).
+     */
+    const source = async (req: cds.Request, project?: string | null) => {
+      if (project) {
+        try {
+          const own = await projectTemplates(gitProvider(), project);
+          if (own) return own;
+        } catch (error) {
+          return req.reject(
+            502,
+            `The templates of the project's repository could not be read: ${(error as Error).message}`,
+          );
+        }
+      }
+      return templateSource() ?? req.reject(503, 'No source of process templates is configured.');
+    };
 
     const refuse = (req: cds.Request, error: unknown) => {
       if (!(error instanceof TemplateError)) throw error;
@@ -25,11 +42,13 @@ export class TemplateService extends cds.ApplicationService {
       });
     };
 
-    this.on('available', async (req) => (await source(req)).list());
+    this.on('available', async (req) =>
+      (await source(req, (req.data as { project?: string | null }).project)).list(),
+    );
 
     this.on('check', async (req) => {
-      const { template } = req.data as { template: string };
-      const checked = await checkTemplate(await source(req), template);
+      const { template, project } = req.data as { template: string; project?: string | null };
+      const checked = await checkTemplate(await source(req, project), template);
       if (!checked) return req.reject(404, `There is no template called "${template}".`);
       return {
         template,
@@ -48,10 +67,11 @@ export class TemplateService extends cds.ApplicationService {
       const { project, template } = req.data as { project: string; template: string };
       try {
         const { activation } = await activateTemplate(
-          await source(req),
+          await source(req, project),
           project,
           template,
           req.user.id,
+          (loaded) => repositoryFindings(gitProvider(), project, loaded),
         );
         return cds.ql.SELECT.one.from('TemplateService.Activations').where({ ID: activation.ID });
       } catch (error) {

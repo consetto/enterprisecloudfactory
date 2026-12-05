@@ -38,6 +38,7 @@ export function backend(options: BackendOptions = {}) {
     ecf?: {
       audit?: { verifyEvery?: string | false };
       cloudAlm?: { readEvery?: string | false };
+      git?: { readEvery?: string | false };
       runs?: { sweepEvery?: string | false };
     };
   };
@@ -48,6 +49,7 @@ export function backend(options: BackendOptions = {}) {
   env.ecf = {
     audit: { verifyEvery: options.auditVerifyEvery ?? false },
     cloudAlm: { readEvery: false },
+    git: { readEvery: false },
     runs: { sweepEvery: false },
   };
 

@@ -213,6 +213,7 @@ Biome, Vitest, npm lock file):
 | `packages/core/` | Core domain as plain TypeScript, no CAP imports |
 | `packages/adapter-*/` | One package per outbound adapter: `adapter-cloud-alm`, `adapter-claude`, `adapter-arc1` |
 | `packages/abapgit/` | Reads repositories in abapGit format and translates their objects into what is written (section 10.3) |
+| `packages/adapter-github/` | Outbound adapter to GitHub, as a GitHub App: sign-in, repositories, pull requests, checks, deliveries (section 7.9). The only package that speaks to GitHub |
 | `packages/abap-deploy/` | The deployment of ABAP: plan, the port to the system, and the deployment itself (section 7.5). No import of a tool; `adapter-arc1` implements its port |
 | `packages/template-schema/` | JSON Schema of templates and step definitions, published for customers, and the reader that checks a template file against it |
 | `packages/step-runner/` | Step CLI and container image |
@@ -728,6 +729,69 @@ documents' content, its relations and its references.
 
 Until the UI exists, the address of a run leads to the run as the run service returns it.
 
+### 7.9 Working with the git provider
+
+Built on 2026-12-04 as part one of the GitHub adapter (section 11, points 24 to 31). The core
+has the port, in the names of git and of pull requests (`packages/core/src/git`);
+`packages/adapter-github` implements it for GitHub, and `srv/git` uses it in the backend.
+
+**Sign-in.** ECF proves itself as the App with a token it signs with the App's private key, and
+asks for a token of the installation for each kind of work: reading; branches and commits; pull
+requests; checks; the settings that say how a branch is protected. Each token is narrowed to one
+repository and to the permissions of that kind of work, is kept while it lives and replaced five
+minutes before it ends. The private key stays in one module and is in no message. The token for
+pull requests also reads contents: GitHub opens a pull request only for a token that can read both
+branches.
+
+**Reading.** One file is read through the contents interface. All text files of a revision are
+read in one call, as the archive GitHub gives of a commit, optionally below named folders; files
+that are no text or larger than 2 MB are left out and named. This is how the files under `.ecf/`
+and the two revisions of a deployment are read. ECF keeps no clone.
+
+**Writing.** A commit is written as tree, commit and a move of the branch that is not forced, on
+the commit the branch was expected to point to; when the branch moved, nothing is written. The
+commit names no author, so it is the App's and GitHub signs it. There is no operation that merges.
+
+**A gate that a pull request decides.** A run waits for the pull request attached to its stage: a
+contributor attaches one, also one a person wrote (COD-03); a pull request ECF opens itself is
+attached the same way once generation exists. The rule is in the core
+(`judgePullRequest`): an approval counts from a person, for the commit the pull request points to,
+from an account mapped to a person of ECF with the role the gate names, and not from the author.
+The gate is passed when the pull request is merged with the approvals it asks for. It is rejected
+when such a person asks for changes to that commit, or the pull request is closed without a merge.
+A pull request that is merged without the approvals ECF can attribute leaves the gate waiting, and
+the reason is shown with it.
+
+**Events.** ECF reads the pull requests that runs wait for at intervals (one minute by default).
+The address for deliveries, `/webhooks/github`, takes a delivery only with GitHub's signature over
+the bytes of its body, once per delivery id, up to 1 MB and 300 a minute per instance. A delivery
+decides nothing: it makes ECF read that pull request at once. This closes spike SP-6: the body is
+read from the request before CAP's own handling sees it.
+
+**Accounts.** An administrator maps an account of the provider, by its id, to a person of ECF and
+confirms the roles that person holds. The backend has no directory of users: roles come with the
+token of whoever is signed in, and a reviewer in a pull request is not signed in to ECF.
+
+**Templates and protection.** A project with a repository takes its templates from
+`.ecf/templates/` at the head of the branch pull requests go to; where the repository holds none,
+those of the installation are used. A template in which a pull request decides is activated only
+for a project whose repository's branch takes changes through pull requests, with at least the
+approvals the template asks for (GIT-13). Where GitHub does not tell, as on the free plan for a
+private repository, the activation notes that ECF could not verify it.
+
+Not built yet in part one: the reader of the manifest; what the requirement review reads from the
+repository (point 29); the protection check before a generation step, which comes with that step.
+
+**Checked against GitHub.** The contract tests of `packages/adapter-github` ran on 2026-12-05 as
+the App registered in `consetto`, against the private repository `consetto/test-repo` (eight
+cases). They confirm: the sign-in and the narrowed tokens; reading one file and the archive of a
+revision; a commit only on the expected head; commits of the App that GitHub shows as verified; a
+pull request, a comment and a check with a finding as the App; the status of a commit. They also
+confirm that GitHub does not tell how a branch of a private repository on the free plan is
+protected (answer 403 from both interfaces), which ECF reports as not known. Not checked there:
+reviews by persons and a merge, and the protection of a branch that has one; the second needs the
+public repository of section 11, point 27.
+
 ## 8. Cross-cutting concepts
 
 ### 8.1 Security architecture
@@ -852,6 +916,7 @@ How the audit record is built (in the code since the foundation package):
 | AD-16 | Secrets, identity and artifact storage behind ports | BTP services on BTP, ordinary equivalents elsewhere | Direct use of BTP services in the core |
 | AD-17 | Schema changes by expand and contract; blue-green deployment | Two versions can run against one database | Downtime deployments |
 | AD-18 | An agent step in the backend may read the SAP system through ARC-1 as its tool server (requirements D44). ECF runs the agent's loop itself, offers only tools that read, and connects to ARC-1 with a key that ARC-1 limits to reading without table contents and without SQL. | The review can follow what it finds in the real system; ARC-1 is needed for system checks and deployment anyway; no CI job is needed for a review | Lookups by a step without an agent: cheaper and the agent reaches nothing, but one round only. The agent in the CI runner: one job would hold the model key and an SAP user (AD-10) |
+| AD-19 | The AI code review is an agent step in the backend (requirements D47). ECF hands it the changed objects of the branch against its base, as the abapGit reader computes them, and offers tools that read the repository at the reviewed commit: list, read a file, search within the revision ECF loaded. The tools of AD-18 are added where the template allows them for the step. | The review sees the generated solution in git and can hold it against the real system; it needs no CI job; a small change costs little, because the change is handed over and tools are for looking further | The agent in the CI runner with a checkout: it searches freely, but reaches no SAP system by design, and needs the step runner |
 
 ## 10. Design of the first milestone
 
@@ -870,7 +935,7 @@ flowchart LR
   G --> H[ECF creates the feature and links it]
   H --> I[AI generates code with offline checks, runner]
   I --> J[Code pull request]
-  J --> K[Independent AI review, runner]
+  J --> K[Independent AI review, in the backend]
   K --> L[Deployment to A4H and system checks, runner]
   L --> M{Developer approves and merges}
   M --> N[Activity entries and links, run ends]
@@ -886,7 +951,7 @@ flowchart LR
 | Design | Approval state Approved | Agent, generate; returns the design file as a patch | Runner, agent job | Architect approves and merges the design pull request | Comment on the requirement |
 | Feature | Design merged | Cloud ALM update | Backend | none | Feature created, linked to the requirement, with link and run id |
 | Implementation | Feature created | Agent, generate, with the offline checks as its inner loop | Runner, agent job | Offline checks pass | nothing yet |
-| Review | Patch committed | Agent, review, fresh context | Runner, agent job | No blocking finding | nothing yet |
+| Review | Patch committed | Agent, review, fresh context; reads the change and the repository at that commit, and the system where the template allows it | Backend (D47) | No blocking finding | nothing yet |
 | System check | Review passed | Deploy, then syntax, activation, ATC, ABAP Unit | Backend, through ARC-1 | All checks ran and passed | nothing yet |
 | Approval | System check passed | Human approval in the pull request | GitHub | Developer approves the exact commit and merges | Comment on the requirement; feature keeps its links (D26) |
 
@@ -1109,8 +1174,8 @@ Each package ends with something that runs and is tested.
 | 3 | Reading and state | Scheduled reading, state store, transition detection, own-write recognition | 1, 2 |
 | 4 | Templates and run engine | Schema, validator, engine with durable execution, deadlines, parked messages | 1 |
 | 5 | Text step and visibility | Agent port, Messages adapter, requirement review, activity entry, link, tag | 3, 4 |
-| 6 | GitHub adapter | App, webhooks, tokens, branch, pull request, dispatch, artifacts, check run, protection check | 1 |
-| 7 | Step runner and workflows | Step CLI, image, central workflow, job identity verification, agent step with patch output, patch policy and commit | 4, 6 |
+| 6 | GitHub adapter, part one | App, tokens, reading files and revisions, branch, commit, pull request, approvals as gate decisions, check run, protection check, account mapping, reading at intervals, endpoint for webhooks | 1 |
+| 7 | Step runner and workflows | GitHub adapter, part two (dispatch, workflow runs, artifacts); step CLI, image, central workflow, job identity verification, agent step with patch output, patch policy and commit | 4, 6 |
 | 8 | ABAP offline | abaplint, transpiled unit tests, common finding format | 7 |
 | 9 | ABAP system | abapGit translator, deploy through ARC-1, activation, ATC, ABAP Unit, transport request | 4; 6 for revisions from git |
 | 10 | UI | Work list, run view, diff view with findings | 4, 6 |
@@ -1119,6 +1184,9 @@ Each package ends with something that runs and is tested.
 Package 9 no longer depends on the step runner: deployment runs in the backend (section 11,
 point 22). Its translator and its deployment were built before the GitHub adapter, working from
 folders of files (section 10.3).
+
+The AI code review runs in the backend (section 11, point 30) and needs part one of the GitHub
+adapter only, not the step runner.
 
 Packages 2, 4 and 6 can start in parallel after the foundation. The first demonstrable result is
 package 5: a requirement reviewed in Cloud ALM without any code.
@@ -1181,6 +1249,30 @@ Confirmed on 2026-12-03, after the deployment tests of section 12.4:
 | 22 | **Where deployment and system checks run.** Section 7.5 placed them in a job of the CI runner. | In the backend, as a step of the run engine. No job of a pipeline holds access to the SAP system. Sections 7.5 and 10.4 and AD-13 are to be rewritten with the work package. |
 | 23 | **Trying a change in the system during an agent step.** Whether the agent gets a tool to deploy and check its patch while it works. | One tool of ECF, "try in the sandbox": the backend deploys the agent's patch with the deployer of point 22 and returns what activation and the system checks found. The agent also gets the reading tools and the check of proposed source without saving. It never gets ARC-1's writing tools. Built with the step runner (work package 7). The tool writes to the sandbox system the project configures. Objects are not created in the development system for trying; a template can allow that explicitly for customers who prefer it (D34), and ECF shows the setting as COD-06 requires. Where no sandbox is configured and the setting is not made, the tool is not offered, and the agent works with reading, the check without saving and the offline checks. The configuration names each system with its role (sandbox or development), the address of ARC-1 for it and the keys; one ARC-1 can serve several systems, each under an address of its own. The deployer takes the system as a parameter. What can serve as a sandbox is in section 12.5. |
 
+Confirmed on 2026-12-04, before work package 6:
+
+| # | Point | Confirmed as |
+| --- | --- | --- |
+| 24 | **Scope of the GitHub adapter.** The build order had one package. | Two parts. Part one now: the App's sign-in and tokens, reading files and revisions, branches, commits, pull requests, approvals as gate decisions, check results on a commit, the protection check, account mapping. Part two with the step runner: starting workflow runs, reading them, fetching their results. The deployment step can then follow part one, while A4H still runs. |
+| 25 | **The GitHub App.** | Registered by the product owner in the `consetto` organisation, installable on that account only, installed on the test repositories. Repository permissions: contents, pull requests, checks, commit statuses and actions read and write; administration and metadata read; no permission for workflow files (AD-06). The private key stays in a file outside every repository. |
+| 26 | **Events without a public address.** The backend runs on a developer machine, which GitHub cannot reach. | ECF reads at intervals what its runs wait for, as it does with Cloud ALM (GIT-07). The endpoint for webhooks is built and tested with signed sample deliveries and goes live when ECF has a public address. No tunnel service. |
+| 27 | **Branch protection on the free plan.** It offers none for private repositories (section 12.1). | A small public repository, `consetto/ecf-protection-test`, for the case that the branch is protected; `consetto/test-repo` shows the refusal. |
+| 28 | **Where templates and the manifest live.** | Under `.ecf/` in the repository of the project, read from the protected branch (requirements D20). The manifest names the root package of each folder and, per role of a system, the software component and transport layer of the packages ECF creates there (GIT-09). |
+| 29 | **What the requirement review reads from the repository.** | The files under `.ecf/`, the manifest and the list of the objects by name. No tools to read or search code in git (requirements D42). |
+| 30 | **Where the AI code review runs.** Section 10.1 placed it in a job of the CI runner. | In the backend, with tools that read the repository at the reviewed commit and, where the template allows it, the SAP system (requirements D47, AD-19). It reviews the solution as it is stored in git, before it is deployed. Known exposure: generated code is untrusted and is read by an agent that can read the system; the limits are those of AD-18. |
+| 31 | **Tests against GitHub.** | The contract tests write to `consetto/test-repo`: branches named `ecf-test/…`, commits on them and pull requests, all closed and deleted again. They never write to `main`. |
+
+Also confirmed: an approval of a pull request counts only from a GitHub account that an
+administrator has mapped to a user of ECF (GOV-11); ECF never merges (GOV-12); ECF reads files and
+revisions through GitHub's interface and keeps no clone in the backend.
+
+Answered on 2026-12-05, after part one ran against GitHub (section 7.9):
+
+| # | Point | Answer |
+| --- | --- | --- |
+| 32 | **Roles of a mapped account.** The backend has no directory of users, and a reviewer in a pull request is not signed in to ECF. | The administrator who maps an account of the provider to a person of ECF also confirms the roles that person holds, as built. Linking by the person while signed in is not built. |
+| 33 | **Order after part one.** | The code review step next (requirements D47), tested on a pull request written by hand; the deployment step after it. |
+
 ## 12. Spikes before and during M1
 
 | ID | Question | Blocks |
@@ -1190,7 +1282,7 @@ Confirmed on 2026-12-03, after the deployment tests of section 12.4:
 | SP-3 | GitHub trust chain. **Run on 2026-11-28 on GitHub-hosted runners, result in section 12.1:** dispatch, pinned step workflow, job identity token and the refusal of workflow-file pushes behave as designed. Remaining: runner groups restricted to the pinned workflow, the token on a self-hosted runner, rulesets, and whether an App's review counts towards required approvals; these need a paid GitHub plan and a registered App. | Package 7, no longer blocking its start |
 | SP-4 | Agent in the runner: the sandbox inside a container on a single-use runner; role files from outside the working copy; patch as output; behaviour at the turn and cost limits; names of the error states in the result. | Package 7 |
 | SP-5 | Diff view: the editor inside a Fiori elements custom page behind the application router's content security policy, with its workers served from the same origin; CDS highlighting. | Package 10 |
-| SP-6 | Raw request body for webhook signatures inside CAP, body size limits, and rate limiting at application level. | Package 6 |
+| SP-6 | Raw request body for webhook signatures inside CAP, body size limits, and rate limiting at application level. **Answered while building on 2026-12-04, section 7.9:** a route registered before CAP's own handling reads the bytes from the request itself; size and rate are limited there. | Package 6, no longer blocking |
 | SP-7 | Transport state through ARC-1 (requirements S9) and how a custom field shows in the Cloud ALM UI (requirements S10). | After M1 |
 
 ### 12.1 Result of spike SP-3

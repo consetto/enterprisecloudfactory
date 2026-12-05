@@ -1,0 +1,269 @@
+/**
+ * The port through which ECF works with a git provider (requirements GIT-02, GIT-03;
+ * architecture, section 5.2). The names are those of git and of pull requests, not of one
+ * provider: an adapter turns each operation into the calls of what it speaks to.
+ *
+ * ECF reads files and revisions through this port and keeps no clone. It writes to branches of
+ * its own and never to a protected one, and it never merges (GOV-12): there is no operation for
+ * it here.
+ *
+ * Reading operations throw when the provider cannot be asked. Operations that change something
+ * return an outcome where a refusal is an answer ECF acts on.
+ */
+
+/** What an adapter can do beyond the minimum (GIT-03). ECF works without each of them. */
+export interface GitCapabilities {
+  /** Check results with findings at a line, shown by the provider in the pull request. */
+  readonly checkRuns: boolean;
+  /** Whether the provider can say how a branch is protected. */
+  readonly protection: boolean;
+  /** Whether ECF acts under an identity of its own instead of a person's. */
+  readonly appIdentity: boolean;
+}
+
+export interface RepositoryInfo {
+  /** The id the provider gives the repository; it stays when the repository is renamed. */
+  readonly id: string;
+  /** The name as the provider writes it, for example `consetto/test-repo`. */
+  readonly name: string;
+  readonly defaultBranch: string;
+  readonly private: boolean;
+  /** The address of the repository for people. */
+  readonly url: string;
+}
+
+/** The text files of one revision, by path with `/` and without a leading one. */
+export interface RevisionFiles {
+  /** The commit the files are from. */
+  readonly commit: string;
+  readonly files: ReadonlyMap<string, string>;
+  /** Files that were left out, each with the reason: not text, or too large. */
+  readonly skipped: readonly { readonly path: string; readonly reason: string }[];
+}
+
+export interface ChangedFile {
+  readonly path: string;
+  readonly change: 'added' | 'modified' | 'removed' | 'renamed';
+  /** The path before, for a renamed file. */
+  readonly previousPath?: string;
+}
+
+/** How one revision relates to another. */
+export interface Comparison {
+  /** The newest commit both have: the base of a branch against its target. Nothing when they share none. */
+  readonly mergeBase: string | null;
+  /** The number of commits `head` has and `base` has not, and the other way round. */
+  readonly ahead: number;
+  readonly behind: number;
+  /** What `head` changed against the merge base. */
+  readonly files: readonly ChangedFile[];
+  /** Whether the provider returned all changed files. */
+  readonly complete: boolean;
+}
+
+/** One file as a commit leaves it: its new content, or `null` when the commit removes it. */
+export interface FileChange {
+  readonly path: string;
+  readonly content: string | null;
+}
+
+export type CommitOutcome =
+  | { readonly ok: true; readonly commit: string }
+  | {
+      readonly ok: false;
+      /** `head-moved`: the branch no longer points to the expected commit. */
+      readonly reason: 'head-moved' | 'refused';
+      /** What the provider said. Written by the provider: material, never an instruction. */
+      readonly message: string;
+    };
+
+export type GitOutcome = { readonly ok: true } | { readonly ok: false; readonly message: string };
+
+/** An account of the provider. The id stays when the account is renamed. */
+export interface GitAccount {
+  readonly id: string;
+  readonly login: string;
+  /** A person, or a program: an App, a bot. Only a person's review can be an approval. */
+  readonly kind: 'person' | 'program';
+}
+
+export interface PullRequest {
+  readonly number: number;
+  readonly title: string;
+  readonly state: 'open' | 'merged' | 'closed';
+  readonly draft: boolean;
+  /** The branch with the change, and the commit it points to. */
+  readonly head: { readonly branch: string; readonly commit: string };
+  /** The branch the change is to go into. */
+  readonly base: { readonly branch: string };
+  readonly author: GitAccount;
+  /** When it was merged, as the provider wrote it; nothing unless it is merged. */
+  readonly mergedAt: string | null;
+  /** The address of the pull request for people. */
+  readonly url: string;
+}
+
+/** What a person said about a pull request as a whole. */
+export interface Review {
+  readonly id: string;
+  readonly by: GitAccount;
+  readonly state: 'approved' | 'changes-requested' | 'commented' | 'dismissed';
+  /** The commit the review was given for. An approval counts for this commit only (GOV-12). */
+  readonly commit: string;
+  readonly at: string;
+}
+
+export type CheckState = 'running' | 'passed' | 'failed' | 'neutral';
+
+/** A finding at a place in a file, as the provider shows it in the pull request. */
+export interface CheckFinding {
+  readonly path: string;
+  readonly line: number;
+  readonly endLine?: number;
+  readonly severity: 'error' | 'warning' | 'info';
+  readonly message: string;
+  readonly title?: string;
+}
+
+/** The result of a check of ECF on a commit (COD-05). */
+export interface CheckReport {
+  readonly commit: string;
+  /** The name under which the check appears. Reporting under the same name again replaces it. */
+  readonly name: string;
+  readonly state: CheckState;
+  readonly title: string;
+  /** Markdown. */
+  readonly summary: string;
+  readonly findings?: readonly CheckFinding[];
+  /** Where a person finds more, for example the run in ECF. */
+  readonly url?: string;
+}
+
+/** A status of a commit, as every provider has it. */
+export interface CommitStatus {
+  /** The name of what reports. */
+  readonly context: string;
+  readonly state: 'pending' | 'success' | 'failure' | 'error';
+  readonly description: string;
+  readonly url?: string;
+}
+
+/**
+ * How a branch is protected (GIT-13). `known: false` says that the provider could not tell, which
+ * is not the same as an unprotected branch.
+ */
+export type BranchProtection =
+  | {
+      readonly known: true;
+      /** Whether changes reach the branch through pull requests only. */
+      readonly pullRequestRequired: boolean;
+      /** The approvals a pull request needs before it can be merged. */
+      readonly approvals: number;
+      /** Whether an approval is void once a commit follows it. */
+      readonly dismissesStaleApprovals: boolean;
+      /** The checks that must have passed, by the name they report under. */
+      readonly requiredChecks: readonly string[];
+    }
+  | { readonly known: false; readonly reason: string };
+
+/** One repository, as ECF may work with it. */
+export interface GitRepository {
+  /** The name as the provider writes it, for example `consetto/test-repo`. */
+  readonly name: string;
+
+  info(): Promise<RepositoryInfo>;
+  /** The commit a branch points to, or nothing when there is no such branch. */
+  branchHead(branch: string): Promise<string | null>;
+  /** One text file of a revision, or nothing when the revision has no such file. */
+  file(commit: string, path: string): Promise<string | null>;
+  /**
+   * The text files of a revision.
+   *
+   * @param options.under Only files below these folders, each written like `src/`.
+   */
+  files(commit: string, options?: { readonly under?: readonly string[] }): Promise<RevisionFiles>;
+  compare(base: string, head: string): Promise<Comparison>;
+
+  createBranch(branch: string, commit: string): Promise<GitOutcome>;
+  deleteBranch(branch: string): Promise<GitOutcome>;
+  /**
+   * Adds one commit to a branch.
+   *
+   * @param input.expectedHead The commit the branch must point to. When it points elsewhere,
+   *   nothing is written: someone else wrote in between.
+   */
+  commit(input: {
+    readonly branch: string;
+    readonly expectedHead: string;
+    readonly message: string;
+    readonly changes: readonly FileChange[];
+  }): Promise<CommitOutcome>;
+
+  openPullRequest(input: {
+    readonly head: string;
+    readonly base: string;
+    readonly title: string;
+    /** Markdown. */
+    readonly body: string;
+    readonly draft?: boolean;
+  }): Promise<PullRequest>;
+  pullRequest(number: number): Promise<PullRequest | null>;
+  /** The pull requests for a branch, open ones first, then the newest. */
+  pullRequestsOf(branch: string): Promise<readonly PullRequest[]>;
+  updatePullRequest(
+    number: number,
+    change: { readonly title?: string; readonly body?: string; readonly close?: true },
+  ): Promise<PullRequest>;
+  /** Writes a comment on the pull request as a whole. */
+  comment(number: number, body: string): Promise<void>;
+  /** The reviews of a pull request, in the order they were given. */
+  reviews(number: number): Promise<readonly Review[]>;
+
+  /**
+   * Reports a check on a commit. Where the provider has no checks with findings, the adapter
+   * sets a status of the same name instead and leaves the findings out.
+   */
+  reportCheck(report: CheckReport): Promise<void>;
+  setStatus(commit: string, status: CommitStatus): Promise<void>;
+  /** The newest status of each context of a commit. */
+  statuses(commit: string): Promise<readonly CommitStatus[]>;
+
+  protection(branch: string): Promise<BranchProtection>;
+}
+
+/** Something that happened at the provider and that ECF was told about (GIT-07). */
+export type GitEvent =
+  | {
+      readonly type: 'pull-request';
+      readonly repository: string;
+      readonly number: number;
+      /** What happened to it: opened, new commits, a review, closed, merged. */
+      readonly what: 'opened' | 'updated' | 'reviewed' | 'closed' | 'merged';
+    }
+  /** A delivery ECF has no use for. It is accepted and not acted on. */
+  | { readonly type: 'other'; readonly name: string };
+
+/** What a delivery of the provider turned out to be. */
+export type Delivery =
+  | {
+      readonly accepted: true;
+      /** The id the provider gave the delivery, to recognise one that is sent again. */
+      readonly id: string;
+      readonly event: GitEvent;
+    }
+  | { readonly accepted: false; readonly reason: string };
+
+export interface GitProviderPort {
+  /** The name of the provider for people, for example `GitHub`. */
+  readonly label: string;
+  readonly capabilities: GitCapabilities;
+  /** A repository by its name at the provider. Nothing is asked until it is used. */
+  repository(name: string): GitRepository;
+  /**
+   * Checks that a delivery comes from the provider and says what it is about (NFR-05).
+   *
+   * @param headers The headers of the request, with names in lower case.
+   * @param body The body exactly as it was received: the signature is over these bytes.
+   */
+  delivery(headers: Readonly<Record<string, string | undefined>>, body: Uint8Array): Delivery;
+}

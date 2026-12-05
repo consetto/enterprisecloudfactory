@@ -45,6 +45,34 @@ export {
 } from './audit/chain.ts';
 export type { AuditEntry, AuditRecorder } from './audit/recorder.ts';
 export {
+  CLOSED_WITHOUT_MERGE,
+  judgePullRequest,
+  type MappedAccount,
+  type PullRequestVerdict,
+} from './git/approval.ts';
+export type {
+  BranchProtection,
+  ChangedFile,
+  CheckFinding,
+  CheckReport,
+  CheckState,
+  CommitOutcome,
+  CommitStatus,
+  Comparison,
+  Delivery,
+  FileChange,
+  GitAccount,
+  GitCapabilities,
+  GitEvent,
+  GitOutcome,
+  GitProviderPort,
+  GitRepository,
+  PullRequest,
+  RepositoryInfo,
+  Review,
+  RevisionFiles,
+} from './git/port.ts';
+export {
   currentStep,
   type Decided,
   decide,

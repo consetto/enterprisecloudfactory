@@ -1,6 +1,7 @@
 import type { StepResult, WorkItem } from '@ecf/core';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
+  setGitProvider,
   setPersonDirectory,
   setStepExecutor,
   setTemplateSource,
@@ -13,7 +14,7 @@ import { applyRunEvent } from '../../srv/runs/store.ts';
 import { sweepRuns } from '../../srv/runs/sweep.ts';
 import { handleTransitions } from '../../srv/runs/transitions.ts';
 import { FakeWorkItems } from './fake-work-items.ts';
-import { installStandIn, MemoryTemplates, Persons, StandIn, until } from './stand-ins.ts';
+import { FakeGit, installStandIn, MemoryTemplates, Persons, StandIn, until } from './stand-ins.ts';
 import { as, backend } from './support.ts';
 
 const port = new FakeWorkItems();
@@ -22,6 +23,7 @@ const standIn = new StandIn();
 const persons = new Persons();
 setWorkItemPort(port);
 setTemplateSource(templates);
+setGitProvider(new FakeGit());
 const { test, sql } = backend();
 const { POST, GET } = test;
 
@@ -51,6 +53,12 @@ async function project(
   const id = `00000000-0000-0000-0002-${String(projectNumber).padStart(12, '0')}`;
   port.projects.set(id, { id, name: `Project ${projectNumber}` });
   await POST('/odata/v4/admin/connectProject', { projectId: id }, as('administrator'));
+  // Templates in which a pull request decides need a repository with a protected branch.
+  await POST(
+    `/odata/v4/admin/Projects('${id}')/connectRepository`,
+    { repository: FakeGit.REPOSITORY },
+    as('administrator'),
+  );
   // What is in Cloud ALM before the first read is the baseline.
   seed(id);
   await readAllProjects(port);

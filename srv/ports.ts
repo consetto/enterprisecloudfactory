@@ -5,7 +5,13 @@
  * object and not on this module, because a test and the backend it starts load this file
  * separately and must still see the same ports.
  */
-import type { PersonDirectory, StepExecutor, SystemPort, WorkItemPort } from '@ecf/core';
+import type {
+  GitProviderPort,
+  PersonDirectory,
+  StepExecutor,
+  SystemPort,
+  WorkItemPort,
+} from '@ecf/core';
 import type { DeploymentTarget } from './systems/connection.ts';
 import type { TemplateSource } from './templates/source.ts';
 
@@ -19,6 +25,7 @@ interface Ports {
   systems: Map<string, SystemPort>;
   /** The SAP systems ECF may deploy to, by the same names. */
   targets: Map<string, DeploymentTarget>;
+  git?: GitProviderPort;
 }
 
 const KEY = Symbol.for('ecf.ports');
@@ -99,4 +106,14 @@ export function deploymentTargetNames(): string[] {
 export function setDeploymentTarget(name: string, target: DeploymentTarget | undefined): void {
   if (target === undefined) ports().targets.delete(name);
   else ports().targets.set(name, target);
+}
+
+/** The port to the git provider, or nothing when no connection is configured. */
+export function gitProvider(): GitProviderPort | undefined {
+  return ports().git;
+}
+
+export function setGitProvider(port: GitProviderPort | undefined): void {
+  if (port === undefined) delete ports().git;
+  else ports().git = port;
 }
