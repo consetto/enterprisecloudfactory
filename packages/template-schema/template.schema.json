@@ -515,6 +515,44 @@
               "unapproved": {
                 "description": "allow lets a revision no person has approved into the development system.",
                 "const": "allow"
+              },
+              "workItemStatus": {
+                "description": "For a check in a system: the statuses of the driving work item that allow the deployment, as the work item system returns them. Needed for the development system.",
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 20,
+                "uniqueItems": true,
+                "items": {
+                  "$ref": "#/$defs/value"
+                }
+              },
+              "transport": {
+                "description": "Where the transport request comes from. ecf: ECF creates one for the work item. cloud-alm: it is created in Cloud ALM for the feature and named for the run. ecf when not set.",
+                "enum": ["ecf", "cloud-alm"]
+              },
+              "atcVariant": {
+                "description": "The check variant of the ATC. The default of the system when not set.",
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_/]{1,30}$"
+              },
+              "publish": {
+                "description": "Where the result is shown to people: as a check in the pull request of the run.",
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["store", "as"],
+                "properties": {
+                  "store": {
+                    "const": "pull-request"
+                  },
+                  "as": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 1,
+                    "items": {
+                      "const": "check"
+                    }
+                  }
+                }
               }
             }
           }

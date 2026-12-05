@@ -365,6 +365,12 @@ function checkDevelopmentTarget(
   problem: Report,
   notices: string[],
 ): void {
+  if (step.workItemStatus === undefined) {
+    problem(
+      [...at, 'workItemStatus'],
+      `Step "${step.id}" deploys to the development system, so it names the statuses of the work item that allow it (workItemStatus).`,
+    );
+  }
   if (step.unapproved === 'allow') {
     if (!approvedByPerson) {
       notices.push(

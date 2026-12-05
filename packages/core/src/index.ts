@@ -149,6 +149,8 @@ export {
   type Step,
   type StepLimits,
   type StepType,
+  SYSTEM_CHECKS,
+  type SystemCheck,
   stageOf,
   stepTimeLimitMs,
   TEMPLATE_SCHEMA,

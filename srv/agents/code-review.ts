@@ -54,9 +54,10 @@ import {
   type TaskSection,
 } from '@ecf/core';
 import cds from '@sap/cds';
-import { assembleChange } from '../git/change.ts';
+import { assembleChange, objectsOf } from '../git/change.ts';
 import { gitProvider, systemPort, workItemPort } from '../ports.ts';
 import { compareWithSystem, type SystemComparison } from '../systems/comparison.ts';
+import { NO_PULL_REQUEST } from '../systems/system-check.ts';
 import { type DocumentRead, knowledgeDocuments } from './knowledge.ts';
 import { type ReviewSettings, runUrl } from './requirement-review.ts';
 
@@ -210,6 +211,7 @@ export class CodeReviewExecutor implements StepExecutor {
     commit: string,
     session: SystemSession | undefined,
     systemLabel: string | undefined,
+    systemName: string | undefined,
   ): Promise<Gathered | string> {
     const { SELECT } = cds.ql;
     const file = async (path: string) => {
@@ -312,7 +314,28 @@ export class CodeReviewExecutor implements StepExecutor {
         untrusted: false,
       });
       if (change.objects.length > 0) {
-        compared = await compareWithSystem(session, change.objects);
+        // What this run deployed to the system before is what the system should hold of its
+        // objects: the comparison is with that commit, not with where the branch started.
+        const deployed = (await cds.tx(() =>
+          SELECT.one
+            .from('ecf.Deployments')
+            .columns('commit')
+            .where({
+              run_ID: request.run.id,
+              system: systemName ?? '',
+              outcome: { in: ['deployed', 'unchanged'] },
+            })
+            .orderBy('endedAt desc'),
+        )) as { commit: string } | undefined;
+        let objects = change.objects;
+        if (deployed && deployed.commit !== comparison.mergeBase) {
+          const there = objectsOf((await repository.files(deployed.commit)).files);
+          objects = objects.map((object) => ({
+            ...object,
+            base: there.get(`${object.type}:${object.name}`) ?? object.base,
+          }));
+        }
+        compared = await compareWithSystem(session, objects);
         notRead.push(
           ...compared.failed.map((entry) => `the comparison with the system of ${entry}`),
         );
@@ -489,8 +512,7 @@ export class CodeReviewExecutor implements StepExecutor {
     if (!link) {
       return {
         outcome: 'failed',
-        reason:
-          'No pull request is attached to the run. A contributor attaches the pull request with the change, and then lets the step run again.',
+        reason: NO_PULL_REQUEST,
       };
     }
     const repository = provider.repository(link.repository);
@@ -540,15 +562,22 @@ export class CodeReviewExecutor implements StepExecutor {
       const notGivenFirst: string[] = [];
       let session: SystemSession | undefined;
       let systemLabel: string | undefined;
+      let systemName: string | undefined;
       if (step.sapSystem === 'read') {
         const project = (await cds.tx(() =>
-          SELECT.one.from(PROJECTS).columns('sapSystem').where({ ID: request.run.project }),
-        )) as { sapSystem: string | null } | undefined;
-        const system = project?.sapSystem ? systemPort(project.sapSystem) : undefined;
+          SELECT.one
+            .from(PROJECTS)
+            .columns('sapSystem', 'sandboxSystem')
+            .where({ ID: request.run.project }),
+        )) as { sapSystem: string | null; sandboxSystem: string | null } | undefined;
+        // The development system where the project names one, its sandbox otherwise.
+        const named = project?.sapSystem ?? project?.sandboxSystem ?? null;
+        systemName = named ?? undefined;
+        const system = named ? systemPort(named) : undefined;
         if (!system) {
           notGivenFirst.push(
-            project?.sapSystem
-              ? `the SAP system ${project.sapSystem}: it is not connected to this installation`
+            named
+              ? `the SAP system ${named}: it is not connected to this installation`
               : 'the SAP system: none is named for this project',
           );
         } else {
@@ -572,6 +601,7 @@ export class CodeReviewExecutor implements StepExecutor {
           commit,
           session,
           systemLabel,
+          systemName,
         );
         if (typeof gathered === 'string') return { outcome: 'failed', reason: gathered };
         gathered.notGiven.unshift(...notGivenFirst);

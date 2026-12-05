@@ -2,7 +2,7 @@ import cds from '@sap/cds';
 import { setAgentsStopped } from '../agents/settings.ts';
 import { recordAuditEvent } from '../audit/audit-store.ts';
 import { connectRepository, GitError, mapAccount, unmapAccount } from '../git/repositories.ts';
-import { gitProvider, systemNames, workItemPort } from '../ports.ts';
+import { deploymentTargetNames, gitProvider, systemNames, workItemPort } from '../ports.ts';
 import { handleTransitions } from '../runs/transitions.ts';
 import { connectProject, disconnectProject, ProjectError } from './projects.ts';
 import { readAllProjects } from './reader.ts';
@@ -39,27 +39,38 @@ export class AdminService extends cds.ApplicationService {
 
     this.on('nameSapSystem', 'Projects', async (req) => {
       const [{ ID }] = req.params as [{ ID: string }];
-      const name = ((req.data as { system?: string | null }).system ?? '').trim();
-      if (name !== '' && !systemNames().includes(name)) {
+      const asked = req.data as { system?: string | null; role?: string | null };
+      const name = (asked.system ?? '').trim();
+      const role = (asked.role ?? '').trim() || 'development';
+      if (role !== 'development' && role !== 'sandbox') {
+        return req.reject(400, 'The role of a system is "development" or "sandbox".');
+      }
+      const field = role === 'sandbox' ? 'sandboxSystem' : 'sapSystem';
+      const known = [...new Set([...systemNames(), ...deploymentTargetNames()])].sort();
+      if (name !== '' && !known.includes(name)) {
         return req.reject(
           400,
-          `This installation is connected to no SAP system called "${name}". Connected: ${systemNames().join(', ') || 'none'}.`,
+          `This installation is connected to no SAP system called "${name}". Connected: ${known.join(', ') || 'none'}.`,
         );
       }
       const done = await cds.tx(async () => {
         const { SELECT, UPDATE } = cds.ql;
         const project = (await SELECT.one.from('ecf.Projects').where({ ID }).forUpdate()) as
-          | { sapSystem: string | null }
+          | { sapSystem: string | null; sandboxSystem: string | null }
           | undefined;
         if (!project) return false;
         await UPDATE.entity('ecf.Projects')
-          .set({ sapSystem: name === '' ? null : name })
+          .set({ [field]: name === '' ? null : name })
           .where({ ID });
         await recordAuditEvent({
           actor: { kind: 'person', id: req.user.id },
           action: 'project.sap-system-named',
           subject: { type: 'project', id: ID },
-          details: { system: name === '' ? null : name, before: project.sapSystem },
+          details: {
+            system: name === '' ? null : name,
+            before: project[field],
+            ...(role === 'sandbox' ? { role } : {}),
+          },
         });
         return true;
       });

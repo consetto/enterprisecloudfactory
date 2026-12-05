@@ -29,6 +29,7 @@ import {
 import { readinessHandler } from './readiness.ts';
 import { unsafeSignIn } from './start-up-checks.ts';
 import { configuredDeploymentTargets, configuredSystems } from './systems/connection.ts';
+import { SystemCheckExecutor } from './systems/system-check.ts';
 import { FolderTemplates } from './templates/source.ts';
 
 const LOG = cds.log('ecf');
@@ -95,6 +96,11 @@ cds.once('served', async () => {
     LOG.info('ECF may deploy to SAP systems through ARC-1', {
       systems: deploymentTargetNames().map((name) => `${name} (${deploymentTarget(name)?.role})`),
     });
+  }
+  // Deployment and system checks run in the backend, without an agent (D45).
+  if (!stepExecutor('check')) {
+    const url = publicUrl();
+    setStepExecutor('check', new SystemCheckExecutor(url === undefined ? {} : { publicUrl: url }));
   }
   // Agent steps in the backend need a key for the model. Without one they cannot run, and a
   // template that has one is refused when it is activated.

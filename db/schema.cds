@@ -64,6 +64,12 @@ entity Projects {
       connectedBy : String(255) not null;
       /** The SAP system the work items of the project are about, by the name the installation gives it (D44). */
       sapSystem   : String(40);
+      /**
+       * The sandbox of the project: the system a step with the target `sandbox` deploys to. The
+       * system above is its development system. Agent steps read the development system where
+       * one is named, the sandbox otherwise.
+       */
+      sandboxSystem : String(40);
       /** The repository of the project at the git provider, as the provider writes its name (D28). */
       repository  : String(200);
       /** The branch governing files are read from and pull requests go to: the default branch of the repository when it was connected. */
@@ -508,6 +514,71 @@ entity Publications {
       externalId   : String(100);
       writtenAt    : Timestamp   not null;
       changedAt    : Timestamp;
+}
+
+/**
+ * One deployment of a commit of a run to an SAP system (requirements DEP-05, DEP-06), with what
+ * the system checks found. The newest that succeeded says what the system holds of the run: the
+ * next deployment of the run works against it, and so does the review's comparison with the
+ * system.
+ */
+entity Deployments {
+  key ID         : UUID;
+      run        : Association to Runs not null;
+      stage      : String(60)  not null;
+      round      : Integer     not null;
+      step       : String(60)  not null;
+      /** The name the installation gives the system, and its role: `sandbox` or `development`. */
+      system     : String(40)  not null;
+      role       : String(12)  not null;
+      /** The commit that was deployed, and the one the deployment worked against. */
+      commit     : String(64)  not null;
+      base       : String(64)  not null;
+      rootPackage : String(40) not null;
+      /** `deployed`, `unchanged`, `refused` or `failed`. */
+      outcome    : String(12)  not null;
+      /** How the step counted: `passed`, `blocked` or `incomplete`. */
+      checks     : String(12)  not null;
+      transport  : String(20);
+      /** The report as canonical JSON: per object and per check. */
+      report     : LargeString not null;
+      startedAt  : Timestamp   not null;
+      endedAt    : Timestamp   not null;
+}
+
+/**
+ * The objects a run has deployed to a system and that the system still holds from it (RUN-13).
+ * While the run lives, no other run deploys another version of such an object there. After the
+ * run it says what the run left in the system.
+ */
+entity DeployedObjects {
+  key system      : String(40);
+  key type        : String(4);
+  key name        : String(120);
+  key run         : Association to Runs;
+      /** The commit the object was deployed from, and a fingerprint of its files there. */
+      commit      : String(64) not null;
+      fingerprint : String(64) not null;
+      /** `created`, `changed` or `deleted`: what the run did to it against where its branch started. */
+      change      : String(10) not null;
+      deployedAt  : Timestamp  not null;
+}
+
+/**
+ * The transport request of a work item in a system (requirement DEP-07): created by ECF, or
+ * named by a contributor, for example the one Cloud ALM created for the feature. A work item
+ * keeps it over its runs while it is open.
+ */
+entity WorkItemTransports {
+      /** `task` or `feature`. */
+  key kind     : String(10);
+  key workItem : String(36);
+  key system   : String(40);
+      request  : String(20)  not null;
+      /** `ecf`: ECF created it. `named`: a person named it. */
+      source   : String(10)  not null;
+      setAt    : Timestamp   not null;
+      setBy    : String(255) not null;
 }
 
 /** Settings of the installation that an administrator changes while it runs. */

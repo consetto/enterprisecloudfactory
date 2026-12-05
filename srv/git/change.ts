@@ -61,6 +61,17 @@ const filesOf = (object: RepositoryObject | undefined): string[] =>
     ? [...(object.xml ? [object.xml.path] : []), ...object.sources.map((part) => part.path)]
     : [];
 
+/** The ABAP objects of a revision, by `TYPE:NAME`; none for files that are not in abapGit format. */
+export function objectsOf(files: ReadonlyMap<string, string>): Map<string, RepositoryObject> {
+  if (!files.has(SETTINGS_FILE)) return new Map();
+  return new Map(
+    readRepository(files, { rootPackage: ANY_PACKAGE }).objects.map((object) => [
+      `${object.type}:${object.name}`,
+      object,
+    ]),
+  );
+}
+
 function abapObjects(base: RevisionFiles, head: RevisionFiles): ChangedObject[] {
   if (!head.files.has(SETTINGS_FILE) && !base.files.has(SETTINGS_FILE)) return [];
   const read = (files: ReadonlyMap<string, string>): Repository =>

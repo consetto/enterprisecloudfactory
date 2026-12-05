@@ -1,0 +1,67 @@
+# ABAP change: an AI agent reviews the pull request with the change for a requirement, ECF brings
+# the reviewed commit into the sandbox of the project and runs the system's checks on it, and
+# people approve and merge in the pull request.
+#
+# How a change written by a person gets here: add the tag below to the requirement in Cloud ALM,
+# or start the run by hand, then attach the pull request to the run. A commit after the review
+# sends the run back to the review.
+#
+# The repository needs the manifest .ecf/manifest.yaml on its governing branch: it names the
+# package of the repository. The project needs a sandbox, named by an administrator.
+schema: ecf/template/v1
+id: abap-change
+name: ABAP change
+
+start:
+  workItem: requirement
+  when: { field: tags, becomes: ecf-abap-change }
+
+stages:
+  - id: review
+    name: Code review
+    maxRounds: 5
+    steps:
+      - id: code-review
+        name: AI review of the change
+        type: agent
+        mode: review
+        runs: backend
+        role: roles/code-reviewer.md
+        criteria: criteria/code.md
+        knowledge:
+          - knowledge/guidelines.md
+        sapSystem: read
+        result: code-review
+        blocking: [error]
+        publish: { store: pull-request, as: [check, comment] }
+        limits: { time: 20m, cost: 3.00, turns: 15 }
+    gate:
+      onReject: { returnTo: review, after: commit }
+
+  - id: system-check
+    name: Deployment to the sandbox and system checks
+    steps:
+      - id: system
+        name: Deploy and check
+        type: check
+        # The checks of the system after the deployment. Add atc for the ABAP Test Cockpit, and
+        # atcVariant for another check variant than the default of the system.
+        checks: [syntax, abap-unit]
+        # sandbox, or development. Code that no person has approved goes to the development
+        # system only with "unapproved: allow", and then the step also names the statuses of the
+        # work item that allow it (workItemStatus) and, where packages record changes, where the
+        # transport request comes from (transport: ecf or cloud-alm).
+        target: sandbox
+        blocking: [error]
+        publish: { store: pull-request, as: [check] }
+        limits: { time: 30m }
+    # What the system does not take is repaired with a commit, which is reviewed first.
+    gate:
+      onReject: { returnTo: review, after: commit }
+
+  - id: approval
+    name: Approval in the pull request
+    gate:
+      approval: { channel: pull-request, by: Approver, count: 1 }
+      onReject: stop
+      timeLimit: 14d

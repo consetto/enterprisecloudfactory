@@ -364,13 +364,18 @@ export class RequirementReviewExecutor implements StepExecutor {
     let systemToRead: SystemPort | undefined;
     if (step.sapSystem === 'read') {
       const project = (await cds.tx(() =>
-        SELECT.one.from(PROJECTS).columns('sapSystem').where({ ID: request.run.project }),
-      )) as { sapSystem: string | null } | undefined;
-      systemToRead = project?.sapSystem ? systemPort(project.sapSystem) : undefined;
+        SELECT.one
+          .from(PROJECTS)
+          .columns('sapSystem', 'sandboxSystem')
+          .where({ ID: request.run.project }),
+      )) as { sapSystem: string | null; sandboxSystem: string | null } | undefined;
+      // The development system where the project names one, its sandbox otherwise.
+      const named = project?.sapSystem ?? project?.sandboxSystem ?? null;
+      systemToRead = named ? systemPort(named) : undefined;
       if (!systemToRead) {
         gathered.notRead.push(
-          project?.sapSystem
-            ? `the SAP system ${project.sapSystem}: it is not connected to this installation`
+          named
+            ? `the SAP system ${named}: it is not connected to this installation`
             : 'the SAP system: none is named for this project',
         );
       }

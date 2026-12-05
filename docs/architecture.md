@@ -556,10 +556,10 @@ sandbox by default; the development system only for an approved revision, unless
 allows otherwise (D34).
 
 Built on 2026-12-03: steps 2 and 4 to 9, transport requests and new packages as above, and the
-configuration of the systems. Until revisions come from the git provider, `dev/deploy.ts` deploys
-the difference between two folders. Steps 1 and 3 come with the executor of the step, once the
-GitHub adapter exists; it also decides when a request is created for a work item and where the
-settings for new packages are kept (GIT-09).
+configuration of the systems. `dev/deploy.ts` deploys the difference between two folders, for
+filling a system and for development. Steps 1 and 3, the manifest and the transport request of a
+work item were built on 2026-12-05 with the step that carries a deployment out in a run
+(section 7.11).
 
 ### 7.6 Human decisions
 
@@ -883,6 +883,88 @@ commit from a mapped account). GitHub takes an approval after the merge; once it
 counted it at the next reading, recorded the decision with the person and the commit, and the run
 completed. This also checks, against GitHub, the reviews of persons and the merge that the
 contract tests leave out (section 7.9).
+
+### 7.11 The deployment step
+
+Built on 2026-12-05 (requirements D49, DEP-01 to DEP-08, DEP-21, GIT-09, RUN-13; section 11,
+points 47 to 58). It is the executor of check steps whose target is `sandbox` or `development`
+(`srv/systems/system-check.ts`), around the deployer of section 7.5. No agent takes part.
+
+**Systems of a project.** An administrator names a system per role for a project: its development
+system and its sandbox. A step deploys to the system of its target, and only when the
+installation gives that system the same role (D34). Agent steps read the development system where
+one is named, the sandbox otherwise.
+
+**The manifest.** `.ecf/manifest.yaml`, read from the head of the governing branch, never from the
+branch of the change (`srv/git/manifest.ts`):
+
+```yaml
+schema: ecf/manifest/v1
+abap:
+  package: ZPROJECT                 # the package of the starting folder
+  packageIn: { sandbox: $PROJECT }  # another root package in systems of that role
+  folders: { util: ZPROJECT_UTIL }  # packages of folders the folder logic would name otherwise
+  newPackages:                      # how packages are set up that ECF creates, per role
+    development: { softwareComponent: HOME, transportLayer: ZDEV }
+```
+
+Without the manifest the step fails and says so.
+
+**What is deployed, against what.** The commit the run's pull request points to. Where a review
+precedes the step, it must be the reviewed commit. The deployment works against the commit this
+run deployed to this system before, and for the first deployment against the commit the branch
+started from: only the change of the run is written, and what an earlier round created and the
+change no longer has is deleted again. ECF keeps every deployment with its report
+(`Deployments`), and per system the objects it holds from a run (`DeployedObjects`). The review's
+comparison with the system (section 7.10) uses the same record.
+
+**Before anything is written.**
+
+- The work item is read from Cloud ALM, and the step fails unless its status is one the step
+  lists (`workItemStatus`, DEP-08). A template must list them for the development system.
+- ECF refuses when another open run has deployed another version of an object of the change to
+  the same system, and names that run (RUN-13).
+- Where the root package records changes, the transport request is settled (DEP-07). With
+  `transport: ecf`, the default, ECF creates one for the work item, named after it, and a person
+  assigns it to the feature in Cloud ALM. With `transport: cloud-alm` the request is created in
+  Cloud ALM for the feature, and a contributor names it for the run (`nameTransport`); reading it
+  from the feature is not built, because A4H is not connected to Cloud ALM (requirements R25). A
+  work item keeps its request over its runs while it is open. ECF never releases a request.
+
+**Checks and the result.** The step names its checks: `syntax`, `abap-unit`, `atc` (with
+`atcVariant` for another variant than the system's default). The findings are in the common form,
+with file and line where the system gives a place. The step reports `blocked` when the system did
+not take the change, a check has a finding of a severity the step's `blocking` names (errors when
+not set), or an object is missing in the transport request afterwards; `incomplete` when a check
+did not run; `passed` otherwise. A reason that is not in the change fails the step instead, for a
+retry: the system cannot be reached, the role does not fit, the manifest is missing, the work
+item's status, a collision, the transport request, a refusal of the deployer before it wrote. With
+`publish`, the result is shown in the pull request as a check named "ECF system check".
+
+In a run without a review before it, this step is what judges a commit first: a commit after it
+sends the run back to it.
+
+**What stays in a system.** Nothing is restored when a run ends without a merge.
+`/odata/v4/run/DeployedObjects` says what each run left in which system.
+
+**The delivered template** `templates/abap-change`: review, deployment to the sandbox with the
+system checks, approval in the pull request.
+
+**Checked on A4H** on 2026-12-05, with A4H configured under two names, as the sandbox (package
+`$ECF_T1`) and as the development system (package `ZECF_T1`), and the templates read from
+`.ecf/templates/` of the test repository:
+
+- The change that three AI reviews had passed did not activate: a method name in its test class
+  was longer than 30 characters. The step blocked with the system's message at the file and line,
+  and the class was put back as it was.
+- The next commit activated and failed a unit test: blocked, with the test's message.
+- The repaired commit passed; that deployment worked against the commit deployed before it. Each
+  deployment with its checks took about two seconds.
+- The whole chain of `abap-change`: review passed, the sandbox held the commit already, the checks
+  passed, and the run waits for the approval.
+- As the development system: ECF created the transport request `A4HK900179` for the work item,
+  created a new class in `ZECF_T1`, and syntax check, unit tests and ATC passed. The request holds
+  the class. It cannot be released on A4H (section 12.4).
 
 ## 8. Cross-cutting concepts
 
@@ -1270,7 +1352,7 @@ Each package ends with something that runs and is tested.
 | 6a | AI code review | Review of the run's pull request in the backend, repository tools, comparison with the system, check and comment, return to the review on a new commit (section 7.10). Built on 2026-12-05 | 5, 6 |
 | 7 | Step runner and workflows | GitHub adapter, part two (dispatch, workflow runs, artifacts); step CLI, image, central workflow, job identity verification, agent step with patch output, patch policy and commit | 4, 6 |
 | 8 | ABAP offline | abaplint, transpiled unit tests, common finding format | 7 |
-| 9 | ABAP system | abapGit translator, deploy through ARC-1, activation, ATC, ABAP Unit, transport request | 4; 6 for revisions from git |
+| 9 | ABAP system | abapGit translator, deploy through ARC-1, activation, ATC, ABAP Unit, transport request. The step that deploys in a run, with the manifest, was built on 2026-12-05 (section 7.11) | 4; 6 for revisions from git |
 | 10 | UI | Work list, run view, diff view with findings | 4, 6 |
 | 11 | Hardening and end to end | Security tests, end-to-end run, installation guide | all |
 
@@ -1389,6 +1471,34 @@ Settled while building, on 2026-12-05, and open to the product owner's review:
 | 44 | **When a difference to the system is settled.** After the author takes the system's change over, the system still differs from the commit the branch started from. | A part is in order when the reviewed commit contains what was done in the system: every line added there, none removed there. Found on the real system in the second round of the test. |
 | 45 | **The governing branch of a project.** The test needed pull requests to another branch than the default one. | The administrator can name the branch when connecting the repository; the default branch otherwise. |
 | 46 | **A run without a pull request.** | The review step fails and says so (point 34), and starts by itself when a contributor attaches the pull request. |
+
+Answered on 2026-12-05, before the deployment step was built (requirements D49). The product
+owner answered points 47 to 52 and asked to proceed; points 53 to 55 are the recommendations as
+proposed, taken as the working assumption until the product owner has looked at them:
+
+| # | Point | Answer |
+| --- | --- | --- |
+| 47 | **Which system a step deploys to.** | An administrator names one system per role for a project: sandbox, development, or both. The step's target picks the system. Reviews read the development system where one is named, the sandbox otherwise. |
+| 48 | **The manifest.** | One root package for the starting folder, optionally another per role, packages of single folders, and per role the software component and transport layer of new packages (section 7.11). |
+| 49 | **The transport request.** | Two ways, by configuration (product owner): the request is created in Cloud ALM for the feature, or ECF creates it and a person assigns it in Cloud ALM. The step says which with `transport`. In the first case a contributor names the request for the run until ECF can read it from the feature. |
+| 50 | **Which commit, and what ECF remembers.** | The reviewed commit. ECF records per run and system what it deployed; the next deployment and the review's comparison work against that. |
+| 51 | **Two runs on the same object.** | ECF refuses to deploy over another version that another open run has deployed to the same system. The product owner wants to check this later in practice. |
+| 52 | **Unapproved code and the status of the work item.** | Unapproved code goes to a sandbox unless the template allows otherwise (D34). The step lists the statuses of the work item that allow the deployment; required for the development system. |
+| 53 | **Checks and what blocks** (assumed). | Syntax, ABAP Unit, ATC by name; errors block by default; a reason in the change blocks, another reason fails the step for a retry; the result is a check in the pull request. |
+| 54 | **A run that ends without a merge** (assumed). | Nothing is restored. ECF says what each run left in which system. |
+| 55 | **The test on real systems** (assumed). | A4H under two names for the two roles, the test packages `$ECF_T1` and `ZECF_T1`, one transport request created by ECF. |
+
+Settled while building the deployment step:
+
+| # | Point | Answer |
+| --- | --- | --- |
+| 56 | **A system has one role.** A4H had to be both. | The installation can configure the same system under two names with different roles. The collision check of point 51 goes by the name, so it does not see across the two names; a real landscape has two systems. |
+| 57 | **A run without a review.** | The system check is then what judges a commit first, and a commit after it sends the run back to it. |
+| 58 | **What a blocked system check returns to.** | In the delivered template, to the review, after a commit: the repair is reviewed before it is deployed. |
+
+Not built with the deployment step: reading the transport request of a feature from Cloud ALM;
+writing the number of the request to the work item in Cloud ALM (DEP-07); restoring a system
+(DEP-10); the tool for an agent to try its change (D46); offline checks.
 
 Not part of the code review step: the reader of the manifest, generation, the design stage, the
 evidence summary. Not built: overruling a single finding (point 39), findings as suggestions to

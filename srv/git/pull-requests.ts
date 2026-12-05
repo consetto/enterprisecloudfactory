@@ -10,16 +10,11 @@
  * commit than the one reviewed, the run returns to the stage that reviews, and an approval of a
  * commit that was not reviewed passes no gate.
  */
-import {
-  findStep,
-  type GitProviderPort,
-  judgePullRequest,
-  openGate,
-  type RunState,
-} from '@ecf/core';
+import { type GitProviderPort, judgePullRequest, openGate, type RunState } from '@ecf/core';
 import cds from '@sap/cds';
 import { recordAuditEvent } from '../audit/audit-store.ts';
 import { applyRunEvent, ENGINE, type RunRow } from '../runs/store.ts';
+import { NO_PULL_REQUEST } from '../systems/system-check.ts';
 import { templateOfRevision } from '../templates/templates.ts';
 import { GitError, mappedAccounts } from './repositories.ts';
 
@@ -105,11 +100,9 @@ export async function attachPullRequest(
       },
     });
   });
-  // A review that failed because the run had no pull request runs now.
+  // A step that failed because the run had no pull request runs now.
   if (state.failure) {
-    const template = await templateOfRevision(run.revision_ID);
-    const failed = findStep(template, state.failure.step)?.step;
-    if (failed?.type === 'agent' && failed.result === 'code-review') {
+    if (state.failure.reason === NO_PULL_REQUEST) {
       await applyRunEvent(runId, { type: 'retry' }, { kind: 'person', id: person });
     }
   }

@@ -13,10 +13,12 @@ service AdminService {
       /** Stops reading the work items of this project. What was read stays. */
       action disconnect() returns Projects;
       /**
-       * Names the SAP system the work items of this project are about, so that agent steps
-       * whose template allows it can look things up there (D44). Empty: none.
+       * Names an SAP system of this project: its development system, or with the role
+       * `sandbox` its sandbox. Steps deploy to the system of their target, and agent steps
+       * whose template allows it look things up in the development system, or in the sandbox
+       * where no development system is named (D44). Empty: none.
        */
-      action nameSapSystem(system : String(40)) returns Projects;
+      action nameSapSystem(system : String(40), role : String(12)) returns Projects;
       /**
        * Connects the repository of the project at the git provider, by its name there, for
        * example `consetto/test-repo` (D28). ECF checks that it reaches the repository and says

@@ -97,6 +97,7 @@ export const abapFeature: Template = {
           checks: ['syntax', 'atc', 'abap-unit'],
           target: 'development',
           unapproved: 'allow',
+          workItemStatus: ['CIPREQUINP'],
         },
       ],
       gate: { onReject: { returnTo: 'implementation' } },

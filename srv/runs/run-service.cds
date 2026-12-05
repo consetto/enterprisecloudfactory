@@ -47,11 +47,30 @@ service RunService {
        */
       @requires: 'Contributor'
       action attachPullRequest(number : Integer not null) returns Runs;
+      /**
+       * Names the transport request for the work item of the run in a system of its project:
+       * the one Cloud ALM created for the feature, or one a person chose (DEP-07). `role` says
+       * in which system: `development` when not given, or `sandbox`.
+       */
+      @requires: 'Contributor'
+      action nameTransport(request : String(20) not null, role : String(12)) returns Runs;
     };
 
   /** The pull request of each run, as ECF read it last, and the commit its review judged. */
   @readonly
   entity PullRequests as projection on ecf.RunPullRequests;
+
+  /** Every deployment of a run to an SAP system, with what the system checks found. */
+  @readonly
+  entity Deployments as projection on ecf.Deployments;
+
+  /** What runs have deployed to which system and the system still holds from them (RUN-13). */
+  @readonly
+  entity DeployedObjects as projection on ecf.DeployedObjects;
+
+  /** The transport request of a work item in a system (DEP-07). */
+  @readonly
+  entity Transports as projection on ecf.WorkItemTransports;
 
   @readonly
   entity Stages     as projection on ecf.StageInstances;

@@ -4,14 +4,8 @@ import {
   type AgentAnswer,
   type AgentPort,
   type AgentTask,
-  type BranchProtection,
-  type ChangedFile,
-  type CheckReport,
   CODE_REVIEW_SCHEMA,
   type CodeReview,
-  type GitProviderPort,
-  type GitRepository,
-  type PullRequest,
   type Review,
   type SystemPort,
   type SystemSession,
@@ -34,13 +28,11 @@ import { readAllProjects } from '../../srv/reading/reader.ts';
 import { handleTransitions } from '../../srv/runs/transitions.ts';
 import { FolderTemplates } from '../../srv/templates/source.ts';
 import { FakeWorkItems } from './fake-work-items.ts';
+import { BASE, commitOf, MemoryGit, REPOSITORY } from './memory-git.ts';
 import { MemoryTemplates, until } from './stand-ins.ts';
 import { as, backend } from './support.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..');
-const REPOSITORY = 'example/orders';
-const BASE = 'b'.repeat(40);
-const commitOf = (n: number) => String(n).repeat(40);
 
 const CLASS = 'src/zcl_order.clas.abap';
 const source = (body: string) =>
@@ -67,127 +59,6 @@ const changed = (body: string, more: Record<string, string> = {}) => ({
   [CLASS]: source(body),
   ...more,
 });
-
-/** A git provider in memory with one repository: revisions, one pull request, what ECF wrote. */
-class MemoryGit implements GitProviderPort {
-  readonly label = 'Git for tests';
-  readonly capabilities = { checkRuns: true, protection: true, appIdentity: true };
-  revisions = new Map<string, Record<string, string>>([[BASE, baseFiles]]);
-  skipped = new Map<string, { path: string; reason: string }[]>();
-  pulls = new Map<number, PullRequest>();
-  reviews = new Map<number, Review[]>();
-  checks: CheckReport[] = [];
-  comments = new Map<string, { number: number; body: string }>();
-  commentFailure: Error | undefined;
-  protection: BranchProtection = {
-    known: true,
-    pullRequestRequired: true,
-    approvals: 1,
-    dismissesStaleApprovals: true,
-    requiredChecks: [],
-  };
-
-  /** Puts a revision in, and points the pull request to it. */
-  push(
-    number: number,
-    commit: string,
-    files: Record<string, string>,
-    more: Partial<PullRequest> = {},
-  ) {
-    this.revisions.set(commit, files);
-    const before = this.pulls.get(number);
-    this.pulls.set(number, {
-      number,
-      title: 'Total of an order',
-      state: 'open',
-      draft: false,
-      head: { branch: `feature/${number}`, commit },
-      base: { branch: 'main' },
-      author: { id: '500', login: 'developer', kind: 'person' },
-      mergedAt: null,
-      url: `https://git.example.com/${REPOSITORY}/pull/${number}`,
-      ...before,
-      ...more,
-      ...(more.head ? {} : { head: { branch: `feature/${number}`, commit } }),
-    });
-  }
-
-  repository(name: string): GitRepository {
-    const answers: Partial<GitRepository> = {
-      name,
-      info: async () => ({
-        id: '1',
-        name,
-        defaultBranch: 'main',
-        private: true,
-        url: `https://git.example.com/${name}`,
-      }),
-      protection: async () => this.protection,
-      branchHead: async () => BASE,
-      files: async (commit, options) => {
-        const files = this.revisions.get(commit);
-        if (!files) throw new Error(`There is no commit ${commit}.`);
-        const under = options?.under;
-        return {
-          commit,
-          files: new Map(
-            Object.entries(files).filter(
-              ([path]) => !under || under.some((folder) => path.startsWith(folder)),
-            ),
-          ),
-          skipped: this.skipped.get(commit) ?? [],
-        };
-      },
-      compare: async (_base, head) => {
-        const before = this.revisions.get(BASE) ?? {};
-        const after = this.revisions.get(head) ?? {};
-        const files: ChangedFile[] = [];
-        for (const path of new Set([...Object.keys(before), ...Object.keys(after)])) {
-          if (!(path in before)) files.push({ path, change: 'added' });
-          else if (!(path in after)) files.push({ path, change: 'removed' });
-          else if (before[path] !== after[path]) files.push({ path, change: 'modified' });
-        }
-        for (const file of this.skipped.get(head) ?? []) {
-          files.push({ path: file.path, change: 'added' });
-        }
-        return { mergeBase: BASE, ahead: 1, behind: 0, files, complete: true };
-      },
-      pullRequest: async (number) => this.pulls.get(number) ?? null,
-      reviews: async (number) => this.reviews.get(number) ?? [],
-      reportCheck: async (report) => {
-        this.checks.push(report);
-      },
-      comment: async (number, body) => {
-        if (this.commentFailure) {
-          const failure = this.commentFailure;
-          this.commentFailure = undefined;
-          throw failure;
-        }
-        const id = String(900 + this.comments.size);
-        this.comments.set(id, { number, body });
-        return id;
-      },
-      updateComment: async (id, body) => {
-        const comment = this.comments.get(id);
-        if (!comment) return false;
-        comment.body = body;
-        return true;
-      },
-    };
-    return new Proxy(answers as GitRepository, {
-      get(target, property) {
-        if (property in target) return target[property as keyof GitRepository];
-        return () => {
-          throw new Error(`The test asked the git stand-in for ${String(property)}.`);
-        };
-      },
-    });
-  }
-
-  delivery(): { accepted: false; reason: string } {
-    return { accepted: false, reason: 'The git stand-in takes no deliveries.' };
-  }
-}
 
 const pass: CodeReview = {
   verdict: 'pass',
@@ -276,7 +147,7 @@ class FakeSystem implements SystemPort {
 
 const port = new FakeWorkItems();
 const agent = new FakeAgent();
-const git = new MemoryGit();
+const git = new MemoryGit(baseFiles);
 const a4h = new FakeSystem();
 const delivered = new FolderTemplates(join(ROOT, 'templates'));
 const memory = new MemoryTemplates();

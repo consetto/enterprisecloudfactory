@@ -45,7 +45,8 @@
     "@ecf/adapter-github": "*",
     "@ecf/core": "*",
     "@ecf/template-schema": "*",
-    "@sap/xssec": "^4.16.0"
+    "@sap/xssec": "^4.16.0",
+    "yaml": "^2.9.1"
   },
   "cds": {
     "requires": {

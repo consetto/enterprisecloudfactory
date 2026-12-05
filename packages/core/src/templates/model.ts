@@ -163,7 +163,28 @@ export interface CheckStep extends StepBase {
    * it the template is refused unless a pull request approval precedes the step.
    */
   readonly unapproved?: 'allow';
+  /**
+   * For a check in a system: the statuses of the driving work item that allow the deployment,
+   * as the work item system returns them (DEP-08). ECF reads the work item before it deploys.
+   * Needed for the development system.
+   */
+  readonly workItemStatus?: readonly string[];
+  /**
+   * For a check in a system whose packages record changes: where the transport request comes
+   * from (DEP-07). `ecf`: ECF creates one for the work item, to be assigned to the feature in
+   * Cloud ALM by a person. `cloud-alm`: it is created in Cloud ALM for the feature, and a
+   * contributor names it for the run. `ecf` when not set.
+   */
+  readonly transport?: 'ecf' | 'cloud-alm';
+  /** The check variant of the ATC. The default of the system when not set. */
+  readonly atcVariant?: string;
+  /** Where the result is shown to people: in the pull request of the run, as a check. */
+  readonly publish?: Publish;
 }
+
+/** The checks ECF runs in a system after a deployment, as a template names them. */
+export const SYSTEM_CHECKS = ['syntax', 'abap-unit', 'atc'] as const;
+export type SystemCheck = (typeof SYSTEM_CHECKS)[number];
 
 /** Starts a named pipeline of the git provider (TPL-13). */
 export interface PipelineStep extends StepBase {

@@ -7,6 +7,7 @@ import {
   type WorkItemKind,
 } from '@ecf/core';
 import cds from '@sap/cds';
+import { recordAuditEvent } from '../audit/audit-store.ts';
 import { attachPullRequest, readPullRequests } from '../git/pull-requests.ts';
 import { GitError } from '../git/repositories.ts';
 import { gitProvider, workItemPort } from '../ports.ts';
@@ -69,6 +70,47 @@ export class RunService extends cds.ApplicationService {
         if (error instanceof GitError) return req.reject(error.status, error.message);
         throw error;
       }
+    });
+
+    this.on('nameTransport', 'Runs', async (req) => {
+      const [{ ID }] = req.params as [{ ID: string }];
+      const data = req.data as { request: string; role?: string | null };
+      const request = data.request.trim().toUpperCase();
+      const role = (data.role ?? '').trim() || 'development';
+      if (!/^[A-Z0-9]{3}K\d{6}$/.test(request)) {
+        return req.reject(400, 'A transport request is named like A4HK900123.');
+      }
+      if (role !== 'development' && role !== 'sandbox') {
+        return req.reject(400, 'The role of a system is "development" or "sandbox".');
+      }
+      const done = await cds.tx(async () => {
+        const { SELECT, UPSERT } = cds.ql;
+        const run = (await SELECT.one.from('ecf.Runs').where({ ID })) as RunRow | undefined;
+        if (!run) return 'There is no such run.';
+        const project = (await SELECT.one.from('ecf.Projects').where({ ID: run.project_ID })) as
+          | { sapSystem: string | null; sandboxSystem: string | null }
+          | undefined;
+        const system = role === 'sandbox' ? project?.sandboxSystem : project?.sapSystem;
+        if (!system) return `The project names no system with the role ${role}.`;
+        await UPSERT.into('ecf.WorkItemTransports').entries({
+          kind: run.kind,
+          workItem: run.workItem,
+          system,
+          request,
+          source: 'named',
+          setAt: new Date().toISOString(),
+          setBy: req.user.id,
+        });
+        await recordAuditEvent({
+          actor: { kind: 'person', id: req.user.id },
+          action: 'work-item.transport-named',
+          subject: { type: 'run', id: ID },
+          details: { system, request, workItem: run.workItem },
+        });
+        return undefined;
+      });
+      if (done !== undefined) return req.reject(done === 'There is no such run.' ? 404 : 409, done);
+      return answer(ID);
     });
 
     this.on('start', async (req) => {

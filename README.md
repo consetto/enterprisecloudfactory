@@ -107,6 +107,22 @@ whose pull requests go to another branch than the default one names it when the 
 connected (`connectRepository` with `branch`). `/odata/v4/run/Artifacts` holds every review, and
 `/odata/v4/run/PullRequests` the commit the last one judged.
 
+The template `abap-change` adds the SAP system to that: after the review, ECF brings the reviewed
+commit into the sandbox of the project through ARC-1 and runs syntax check and unit tests there.
+The result is a second check in the pull request, "ECF system check". It needs:
+
+- a key for deployment at ARC-1 and the role of each system (next paragraph);
+- the systems of the project, named by an administrator: `nameSapSystem` with `role` `sandbox` or
+  `development`;
+- the manifest `.ecf/manifest.yaml` on the governing branch of the repository, which names the
+  package of the repository (architecture, section 7.11).
+
+A step that deploys to the development system lists the statuses of the work item that allow it,
+and says where the transport request comes from: ECF creates one for the work item
+(`transport: ecf`), or a contributor names the one Cloud ALM created for the feature
+(`/odata/v4/run/Runs(<run id>)/nameTransport`). `/odata/v4/run/Deployments` holds every
+deployment with its report, `/odata/v4/run/DeployedObjects` what each run left in which system.
+
 ECF deploys ABAP through the same ARC-1 server, with a second key whose profile there may write
 to the packages of the project: `ECF_ARC1_DEPLOY_KEY_<NAME>`, and `ECF_SYSTEM_ROLE_<NAME>` with
 `sandbox` or `development`. A system without a role is no target. Until revisions come from the
