@@ -965,6 +965,8 @@ system checks, approval in the pull request.
 - As the development system: ECF created the transport request `A4HK900179` for the work item,
   created a new class in `ZECF_T1`, and syntax check, unit tests and ATC passed. The request holds
   the class. It cannot be released on A4H (section 12.4).
+- The product owner approved and merged both pull requests; ECF read that and completed both
+  runs, each with the decision, the person and the approved commit on record.
 
 ## 8. Cross-cutting concepts
 
@@ -1473,8 +1475,8 @@ Settled while building, on 2026-12-05, and open to the product owner's review:
 | 46 | **A run without a pull request.** | The review step fails and says so (point 34), and starts by itself when a contributor attaches the pull request. |
 
 Answered on 2026-12-05, before the deployment step was built (requirements D49). The product
-owner answered points 47 to 52 and asked to proceed; points 53 to 55 are the recommendations as
-proposed, taken as the working assumption until the product owner has looked at them:
+owner answered points 47 to 52 and asked to proceed; points 53 to 55 were built as proposed and
+confirmed by the product owner on 2026-12-06:
 
 | # | Point | Answer |
 | --- | --- | --- |
@@ -1484,9 +1486,9 @@ proposed, taken as the working assumption until the product owner has looked at 
 | 50 | **Which commit, and what ECF remembers.** | The reviewed commit. ECF records per run and system what it deployed; the next deployment and the review's comparison work against that. |
 | 51 | **Two runs on the same object.** | ECF refuses to deploy over another version that another open run has deployed to the same system. The product owner wants to check this later in practice. |
 | 52 | **Unapproved code and the status of the work item.** | Unapproved code goes to a sandbox unless the template allows otherwise (D34). The step lists the statuses of the work item that allow the deployment; required for the development system. |
-| 53 | **Checks and what blocks** (assumed). | Syntax, ABAP Unit, ATC by name; errors block by default; a reason in the change blocks, another reason fails the step for a retry; the result is a check in the pull request. |
-| 54 | **A run that ends without a merge** (assumed). | Nothing is restored. ECF says what each run left in which system. |
-| 55 | **The test on real systems** (assumed). | A4H under two names for the two roles, the test packages `$ECF_T1` and `ZECF_T1`, one transport request created by ECF. |
+| 53 | **Checks and what blocks.** | Syntax, ABAP Unit, ATC by name; errors block by default; a reason in the change blocks, another reason fails the step for a retry; the result is a check in the pull request. |
+| 54 | **A run that ends without a merge.** | Nothing is restored. ECF says what each run left in which system. |
+| 55 | **The test on real systems.** | A4H under two names for the two roles, the test packages `$ECF_T1` and `ZECF_T1`, one transport request created by ECF. |
 
 Settled while building the deployment step:
 
