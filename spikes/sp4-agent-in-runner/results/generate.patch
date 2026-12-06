@@ -1,0 +1,108 @@
+diff --git a/src/zcl_ecf_r_tax.clas.abap b/src/zcl_ecf_r_tax.clas.abap
+index 7d6dee7..6217804 100644
+--- a/src/zcl_ecf_r_tax.clas.abap
++++ b/src/zcl_ecf_r_tax.clas.abap
+@@ -10,13 +10,32 @@ CLASS zcl_ecf_r_tax DEFINITION
+     METHODS tax
+       IMPORTING amount        TYPE ty_amount
+                 rate          TYPE i
+-      RETURNING VALUE(result) TYPE ty_amount.
++      RETURNING VALUE(result) TYPE ty_amount
++      RAISING   cx_sy_arg_out_of_domain.
++
++    "! The net amount of a gross amount at a rate in percent,
++    "! rounded commercially to two decimals.
++    METHODS net
++      IMPORTING gross         TYPE ty_amount
++                rate          TYPE i
++      RETURNING VALUE(result) TYPE ty_amount
++      RAISING   cx_sy_arg_out_of_domain.
+ ENDCLASS.
+ 
+ CLASS zcl_ecf_r_tax IMPLEMENTATION.
+ 
+   METHOD tax.
++    IF rate < 0 OR rate > 100.
++      RAISE EXCEPTION TYPE cx_sy_arg_out_of_domain.
++    ENDIF.
+     result = amount * rate / 100.
+   ENDMETHOD.
+ 
++  METHOD net.
++    IF rate < 0 OR rate > 100.
++      RAISE EXCEPTION TYPE cx_sy_arg_out_of_domain.
++    ENDIF.
++    result = round( val = gross * 100 / ( 100 + rate ) dec = 2 mode = cl_abap_math=>round_half_up ).
++  ENDMETHOD.
++
+ ENDCLASS.
+diff --git a/src/zcl_ecf_r_tax.clas.testclasses.abap b/src/zcl_ecf_r_tax.clas.testclasses.abap
+index 40e5fc2..78a94e0 100644
+--- a/src/zcl_ecf_r_tax.clas.testclasses.abap
++++ b/src/zcl_ecf_r_tax.clas.testclasses.abap
+@@ -4,6 +4,12 @@ CLASS ltc_tax DEFINITION FINAL FOR TESTING
+ 
+   PRIVATE SECTION.
+     METHODS takes_the_rate_of_the_amount FOR TESTING.
++    METHODS net_normal_case FOR TESTING.
++    METHODS net_rate_zero FOR TESTING.
++    METHODS net_refuses_negative_rate FOR TESTING.
++    METHODS net_refuses_rate_above_100 FOR TESTING.
++    METHODS tax_refuses_negative_rate FOR TESTING.
++    METHODS tax_refuses_rate_above_100 FOR TESTING.
+ ENDCLASS.
+ 
+ CLASS ltc_tax IMPLEMENTATION.
+@@ -14,4 +20,52 @@ CLASS ltc_tax IMPLEMENTATION.
+       act = NEW zcl_ecf_r_tax( )->tax( amount = '100.00' rate = 19 ) ).
+   ENDMETHOD.
+ 
++  METHOD net_normal_case.
++    cl_abap_unit_assert=>assert_equals(
++      exp = CONV zcl_ecf_r_tax=>ty_amount( '100.00' )
++      act = NEW zcl_ecf_r_tax( )->net( gross = '119.00' rate = 19 ) ).
++  ENDMETHOD.
++
++  METHOD net_rate_zero.
++    cl_abap_unit_assert=>assert_equals(
++      exp = CONV zcl_ecf_r_tax=>ty_amount( '50.00' )
++      act = NEW zcl_ecf_r_tax( )->net( gross = '50.00' rate = 0 ) ).
++  ENDMETHOD.
++
++  METHOD net_refuses_negative_rate.
++    TRY.
++        NEW zcl_ecf_r_tax( )->net( gross = '10.00' rate = -1 ).
++        cl_abap_unit_assert=>fail( ).
++      CATCH cx_sy_arg_out_of_domain.
++        RETURN.
++    ENDTRY.
++  ENDMETHOD.
++
++  METHOD net_refuses_rate_above_100.
++    TRY.
++        NEW zcl_ecf_r_tax( )->net( gross = '10.00' rate = 101 ).
++        cl_abap_unit_assert=>fail( ).
++      CATCH cx_sy_arg_out_of_domain.
++        RETURN.
++    ENDTRY.
++  ENDMETHOD.
++
++  METHOD tax_refuses_negative_rate.
++    TRY.
++        NEW zcl_ecf_r_tax( )->tax( amount = '10.00' rate = -1 ).
++        cl_abap_unit_assert=>fail( ).
++      CATCH cx_sy_arg_out_of_domain.
++        RETURN.
++    ENDTRY.
++  ENDMETHOD.
++
++  METHOD tax_refuses_rate_above_100.
++    TRY.
++        NEW zcl_ecf_r_tax( )->tax( amount = '10.00' rate = 101 ).
++        cl_abap_unit_assert=>fail( ).
++      CATCH cx_sy_arg_out_of_domain.
++        RETURN.
++    ENDTRY.
++  ENDMETHOD.
++
+ ENDCLASS.

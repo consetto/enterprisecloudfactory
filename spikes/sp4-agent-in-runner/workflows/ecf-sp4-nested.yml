@@ -1,0 +1,30 @@
+# Spike SP-4: which settings of the runner let a sandbox create a user namespace inside the
+# sandbox tool's own. No model, no cost.
+name: ecf-sp4-nested
+on: workflow_dispatch
+permissions: {}
+jobs:
+  nested:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        order: [setting-then-profile, profile-then-setting]
+    steps:
+      - name: Try
+        env:
+          ORDER: ${{ matrix.order }}
+        run: |
+          nested() { out=$(bwrap --unshare-user --ro-bind / / --dev /dev --proc /proc unshare --user --map-root-user true 2>&1) && echo "RESULT $1: works" || echo "RESULT $1: refused ($out)"; }
+          setting() { sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null; }
+          profile() { sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict && echo "profile removed" || echo "profile not removed"; }
+          ls /etc/apparmor.d | grep -i -E 'bwrap|unpriv|userns' || echo "no such profile files"
+          sudo aa-status 2>/dev/null | grep -i -E 'bwrap|unpriv' || echo "no such profiles loaded"
+          cat /proc/sys/kernel/apparmor_restrict_unprivileged_unconfined 2>/dev/null || true
+          nested "as delivered"
+          if [ "$ORDER" = setting-then-profile ]; then
+            setting; nested "setting only"; profile; nested "setting and profile"
+          else
+            profile; nested "profile only"; setting; nested "profile and setting"
+          fi
+          sudo dmesg 2>/dev/null | grep -i -E 'apparmor.*(DENIED|userns)' | tail -5 || true

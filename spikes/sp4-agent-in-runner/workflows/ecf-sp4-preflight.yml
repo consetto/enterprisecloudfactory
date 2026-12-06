@@ -1,0 +1,89 @@
+# Spike SP-4, part one: what the runner offers before any model is called. No secret, no cost.
+name: ecf-sp4-preflight
+on:
+  workflow_dispatch:
+    inputs:
+      agent_version:
+        required: true
+        type: string
+        default: "2.1.337"
+permissions: {}
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: What the job knows about itself
+        env:
+          JOB: ${{ toJSON(job) }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+        run: |
+          echo "job context: $JOB"
+          echo "github.workflow_sha=$WORKFLOW_SHA"
+          echo "github.workflow_ref=$WORKFLOW_REF"
+      - name: Machine
+        run: |
+          grep -E '^(PRETTY_NAME|VERSION_ID)=' /etc/os-release; uname -r; id
+          sysctl kernel.apparmor_restrict_unprivileged_userns kernel.unprivileged_userns_clone user.max_user_namespaces 2>&1 || true
+          node --version; npm --version
+          for tool in bwrap socat rg git; do printf '%s: ' "$tool"; command -v "$tool" || echo missing; done
+      - name: Sandbox tools
+        run: |
+          set -x
+          command -v bwrap >/dev/null && command -v socat >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap socat; }
+          bwrap --version
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net --unshare-pid true && echo "BWRAP=works" || echo "BWRAP=refused"
+      - name: Sandbox tools after allowing user namespaces
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net --unshare-pid true && echo "BWRAP_AFTER=works" || echo "BWRAP_AFTER=refused"
+      - name: Agent product, pinned
+        env:
+          AGENT_VERSION: ${{ inputs.agent_version }}
+          DISABLE_AUTOUPDATER: "1"
+        run: |
+          set -x
+          npm install -g --no-fund --no-audit "@anthropic-ai/claude-code@$AGENT_VERSION" 2>&1 | tail -5
+          command -v claude; claude --version
+          claude --help | grep -E -- '--(max-turns|max-budget-usd|bare|restricted|permission-prompts|setting-sources|system-prompt|append-system-prompt|json-schema|settings)' | cut -c1-110 || true
+          claude -p --max-turns 1 --help >/dev/null 2>&1 && echo "MAX_TURNS=accepted" || echo "MAX_TURNS=refused"
+  docker-matrix:
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: The sandbox tool in containers started in different ways
+        run: |
+          cat > probe.sh <<'PROBE'
+          apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq bubblewrap >/dev/null 2>&1
+          useradd -m agent 2>/dev/null
+          for who in root agent; do
+            for mode in proc noproc; do
+              if [ "$mode" = proc ]; then args="--proc /proc"; else args="--ro-bind /proc /proc"; fi
+              if [ "$who" = root ]; then
+                out=$(bwrap --ro-bind / / --dev /dev $args --unshare-net --unshare-pid true 2>&1) && r=works || r="refused ($out)"
+              else
+                out=$(su agent -c "bwrap --ro-bind / / --dev /dev $args --unshare-net --unshare-pid true" 2>&1) && r=works || r="refused ($out)"
+              fi
+              echo "RESULT $LABEL user=$who $mode: $r"
+            done
+          done
+          PROBE
+          probe() { label=$1; shift; docker run --rm -e LABEL="$label" -v "$PWD/probe.sh:/probe.sh:ro" "$@" node:22-bookworm bash /probe.sh || echo "RESULT $label: container failed"; }
+          docker pull -q node:22-bookworm
+          echo "--- host setting: user namespaces restricted"
+          probe default
+          probe seccomp-off --security-opt seccomp=unconfined
+          probe sys-admin --cap-add SYS_ADMIN
+          probe sys-admin-apparmor-off --cap-add SYS_ADMIN --security-opt apparmor=unconfined
+          probe privileged --privileged
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          echo "--- host setting: user namespaces allowed"
+          probe open-default
+          probe open-seccomp-off --security-opt seccomp=unconfined
+          probe open-seccomp-apparmor-off --security-opt seccomp=unconfined --security-opt apparmor=unconfined
+      - name: Agent product installed with its install script allowed
+        run: |
+          npm install -g --no-fund --no-audit --allow-scripts=@anthropic-ai/claude-code "@anthropic-ai/claude-code@${{ inputs.agent_version }}" 2>&1 | tail -3
+          claude --version; ls -la "$(command -v claude)"; file -L "$(command -v claude)" | cut -c1-160

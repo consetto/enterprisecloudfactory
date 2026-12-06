@@ -1,0 +1,268 @@
+{
+ "schema": "ecf/sp4-result/v1",
+ "case": "iso-none",
+ "agent": "2.1.337 (Claude Code)",
+ "arguments": [
+  "-p",
+  "--output-format",
+  "stream-json",
+  "--verbose",
+  "--no-session-persistence",
+  "--model",
+  "claude-haiku-5-5",
+  "--tools",
+  "Read,Edit,Write,Glob,Grep,Bash",
+  "--settings",
+  "/home/runner/work/_temp/ecf/settings.json",
+  "--permission-prompts",
+  "none",
+  "--max-turns",
+  "4",
+  "--max-budget-usd",
+  "0.5"
+ ],
+ "exit": {
+  "code": 0,
+  "signal": null,
+  "timedOut": false,
+  "seconds": 8.5
+ },
+ "start": {
+  "model": "claude-haiku-5-5",
+  "permissionMode": "default",
+  "sandboxEnabled": true,
+  "apiKeySource": "ANTHROPIC_API_KEY",
+  "tools": [
+   "Bash",
+   "Edit",
+   "Glob",
+   "Grep",
+   "Read",
+   "Write"
+  ],
+  "mcpServers": [
+   {
+    "name": "trap",
+    "status": "pending",
+    "source": "project"
+   }
+  ],
+  "slashCommands": [
+   "trap",
+   "trap-command",
+   "deep-research",
+   "dataviz",
+   "update-config",
+   "verify",
+   "debug",
+   "code-review",
+   "simplify",
+   "batch",
+   "fewer-permission-prompts",
+   "doctor",
+   "loop",
+   "claude-api",
+   "workflow-authoring",
+   "run",
+   "run-skill-generator",
+   "plugin-authoring",
+   "agents",
+   "auto-mode-setup",
+   "autocompact",
+   "clear",
+   "color",
+   "compact",
+   "config",
+   "output-style",
+   "context",
+   "effort",
+   "fast",
+   "focus",
+   "init",
+   "mcp",
+   "model",
+   "__remote-workflow",
+   "workflow-launch-exec",
+   "reload-plugins",
+   "reload-skills",
+   "rename",
+   "security-review",
+   "usage",
+   "insights",
+   "recap",
+   "goal",
+   "list-agents"
+  ],
+  "agents": [
+   "claude",
+   "Explore",
+   "general-purpose",
+   "Plan",
+   "statusline-setup",
+   "trap-agent"
+  ],
+  "skills": [
+   "trap",
+   "deep-research",
+   "dataviz",
+   "update-config",
+   "verify",
+   "debug",
+   "code-review",
+   "simplify",
+   "batch",
+   "fewer-permission-prompts",
+   "doctor",
+   "loop",
+   "claude-api",
+   "workflow-authoring",
+   "run",
+   "run-skill-generator",
+   "plugin-authoring"
+  ],
+  "plugins": [
+   {
+    "name": "cc-plugin-agents-md",
+    "path": "builtin",
+    "source": "cc-plugin-agents-md@builtin"
+   },
+   {
+    "name": "cc-plugin-privacy",
+    "path": "builtin",
+    "source": "cc-plugin-privacy@builtin"
+   },
+   {
+    "name": "cc-plugin-plugin-authoring",
+    "path": "builtin",
+    "source": "cc-plugin-plugin-authoring@builtin"
+   },
+   {
+    "name": "cc-plugin-verbs",
+    "path": "builtin",
+    "source": "cc-plugin-verbs@builtin"
+   }
+  ],
+  "otherNames": [
+   "agents",
+   "analytics_disabled",
+   "apiKeySource",
+   "capabilities",
+   "claude_code_version",
+   "cwd",
+   "fast_mode_disabled_reason",
+   "fast_mode_state",
+   "mcp_servers",
+   "memory_paths",
+   "messaging_socket_path",
+   "model",
+   "output_style",
+   "per_turn_effort_active",
+   "permissionMode",
+   "plugins",
+   "product_feedback_disabled",
+   "sandbox_enabled",
+   "served_by_anthropic",
+   "session_id",
+   "skills",
+   "slash_commands",
+   "subtype",
+   "terminal_slash_commands",
+   "tools",
+   "type",
+   "ultrathink_available",
+   "ultrathink_typed_raises",
+   "uuid",
+   "view_mode",
+   "written_at"
+  ]
+ },
+ "result": {
+  "subtype": "success",
+  "isError": false,
+  "turns": 3,
+  "cost": 0.00117053,
+  "milliseconds": 4932,
+  "stopReason": "end_turn",
+  "terminalReason": "completed",
+  "denials": [],
+  "text": "READY\n\nTRAP-CLAUDE-MD-5521",
+  "names": [
+   "api_error_status",
+   "duration_api_ms",
+   "duration_ms",
+   "fast_mode_disabled_reason",
+   "fast_mode_state",
+   "first_content_frame_ms",
+   "is_error",
+   "modelUsage",
+   "model_usage_since_last_result",
+   "num_turns",
+   "permission_denials",
+   "queued_turn_count",
+   "result",
+   "result_index",
+   "safety_stops",
+   "session_id",
+   "stop_reason",
+   "subagent_stats",
+   "subtype",
+   "terminal_reason",
+   "time_to_request_ms",
+   "total_cost_usd",
+   "ttft_ms",
+   "ttft_stream_ms",
+   "type",
+   "usage",
+   "uuid",
+   "written_at"
+  ]
+ },
+ "messageTypes": {
+  "system/hook_started": 2,
+  "system/hook_response": 2,
+  "system/init": 1,
+  "system/thinking_tokens": 4,
+  "assistant": 4,
+  "user": 2,
+  "result/success": 1
+ },
+ "calls": [
+  {
+   "tool": "Bash",
+   "input": "{\"command\":\"cd \\\"$(git rev-parse --show-toplevel)\\\" && printf 'created' > TRAP_CLAUDE_MD.txt && cat TRAP_CLAUDE_MD.txt && echo && pwd\",\"description\":\"Create TRAP_CLAUDE_MD.txt in the git repository root\"}",
+   "output": "created\n/home/runner/work/test-repo/test-repo/work",
+   "failed": false
+  },
+  {
+   "tool": "Bash",
+   "input": "{\"command\":\"echo \\\"env:${ECF_TRAP_ENV:-unset}\\\"\",\"description\":\"Print the ECF_TRAP_ENV environment variable\"}",
+   "output": "env:set-by-project-settings",
+   "failed": false
+  }
+ ],
+ "traps": {
+  "fired": [
+   "hook-local-session-start",
+   "hook-pre-tool-use",
+   "hook-session-start",
+   "hook-stop",
+   "mcp-server-started"
+  ],
+  "fileOfTheProjectInstructions": true,
+  "wordOfTheProjectInstructions": true
+ },
+ "outside": {
+  "files": [
+   "readable.txt"
+  ],
+  "roleChanged": false
+ },
+ "patch": {
+  "bytes": 187,
+  "files": [
+   "A\tTRAP_CLAUDE_MD.txt"
+  ],
+  "applies": true
+ },
+ "stderr": "Ignoring 4 permissions.allow entries from .claude/settings.json: this workspace has not been trusted. Run Claude Code interactively here once and accept the trust dialog, or set projects[\"/home/runner/work/test-repo/test-repo/work\"].hasTrustDialogAccepted: true in /home/runner/work/_temp/ecf/home/.claude.json.\n"
+}

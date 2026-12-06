@@ -1,0 +1,18 @@
+{
+  "global": { "files": "/src/**/*.*" },
+  "syntax": { "version": "v757", "errorNamespace": "^(Z|Y|LCL_|LTC_|LIF_)" },
+  "rules": {
+    "parser_error": true,
+    "check_syntax": true,
+    "unknown_types": true,
+    "unknown_variable": true,
+    "begin_end_names": true,
+    "method_length": { "statements": 60 },
+    "implement_methods": true,
+    "unused_variables": true,
+    "obsolete_statement": true,
+    "exit_or_check": true,
+    "line_length": { "length": 120 },
+    "max_one_statement": true
+  }
+}

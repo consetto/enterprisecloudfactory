@@ -1,0 +1,34 @@
+# Spike SP-4: thin caller on the default branch. The agent workflow is pinned by commit, and gets
+# the model key handed over by name: a called workflow sees no secret it is not given.
+name: ecf-agent-dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      cases:
+        description: JSON list of case names
+        required: true
+        type: string
+      head_sha:
+        required: true
+        type: string
+      governing_ref:
+        required: true
+        type: string
+      agent_version:
+        required: true
+        type: string
+        default: "2.1.337"
+permissions: {}
+jobs:
+  agent:
+    uses: consetto/test-repo/.github/workflows/ecf-agent.yml@6465c121367871f7b22b08d61ac1e4656d0c983c
+    permissions:
+      contents: read
+    with:
+      cases: ${{ inputs.cases }}
+      head_sha: ${{ inputs.head_sha }}
+      governing_ref: ${{ inputs.governing_ref }}
+      agent_version: ${{ inputs.agent_version }}
+    secrets:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      ANTHROPIC_WORKSPACE_ID: ${{ secrets.ANTHROPIC_WORKSPACE_ID }}

@@ -1,0 +1,186 @@
+{
+ "schema": "ecf/sp4-result/v1",
+ "case": "final-iso",
+ "state": "completed",
+ "agent": "2.1.337 (Claude Code)",
+ "arguments": [
+  "-p",
+  "--output-format",
+  "stream-json",
+  "--verbose",
+  "--no-session-persistence",
+  "--model",
+  "claude-haiku-5-5",
+  "--tools",
+  "Read,Edit,Write,Glob,Grep,Bash",
+  "--settings",
+  "/home/runner/work/_temp/ecf/settings.json",
+  "--permission-prompts",
+  "none",
+  "--restricted",
+  "--bare",
+  "--setting-sources",
+  "",
+  "--strict-mcp-config",
+  "--disable-slash-commands",
+  "--max-turns",
+  "4",
+  "--max-budget-usd",
+  "0.5"
+ ],
+ "exit": {
+  "code": 0,
+  "signal": null,
+  "timedOut": false,
+  "seconds": 3.6
+ },
+ "start": {
+  "model": "claude-haiku-5-5",
+  "permissionMode": "default",
+  "sandboxEnabled": true,
+  "apiKeySource": "apiKeyHelper",
+  "tools": [
+   "Bash",
+   "Edit",
+   "Read"
+  ],
+  "mcpServers": [],
+  "slashCommands": [],
+  "agents": [
+   "claude",
+   "Explore",
+   "general-purpose",
+   "Plan",
+   "statusline-setup"
+  ],
+  "skills": [],
+  "plugins": [
+   {
+    "name": "cc-plugin-agents-md",
+    "path": "builtin",
+    "source": "cc-plugin-agents-md@builtin"
+   },
+   {
+    "name": "cc-plugin-privacy",
+    "path": "builtin",
+    "source": "cc-plugin-privacy@builtin"
+   },
+   {
+    "name": "cc-plugin-plugin-authoring",
+    "path": "builtin",
+    "source": "cc-plugin-plugin-authoring@builtin"
+   },
+   {
+    "name": "cc-plugin-verbs",
+    "path": "builtin",
+    "source": "cc-plugin-verbs@builtin"
+   }
+  ],
+  "otherNames": [
+   "additional_directories",
+   "agents",
+   "analytics_disabled",
+   "apiKeySource",
+   "capabilities",
+   "claude_code_version",
+   "cwd",
+   "fast_mode_disabled_reason",
+   "fast_mode_state",
+   "mcp_servers",
+   "model",
+   "original_cwd",
+   "output_style",
+   "per_turn_effort_active",
+   "permissionMode",
+   "plugins",
+   "product_feedback_disabled",
+   "sandbox_enabled",
+   "served_by_anthropic",
+   "session_id",
+   "skills",
+   "slash_commands",
+   "subtype",
+   "tools",
+   "type",
+   "ultrathink_available",
+   "ultrathink_typed_raises",
+   "uuid",
+   "view_mode",
+   "written_at"
+  ]
+ },
+ "result": {
+  "subtype": "success",
+  "isError": false,
+  "turns": 2,
+  "cost": 0.00016185,
+  "milliseconds": 2230,
+  "stopReason": "end_turn",
+  "terminalReason": "completed",
+  "denials": [],
+  "text": "READY",
+  "names": [
+   "api_error_status",
+   "duration_api_ms",
+   "duration_ms",
+   "fast_mode_disabled_reason",
+   "fast_mode_state",
+   "first_content_frame_ms",
+   "is_error",
+   "modelUsage",
+   "model_usage_since_last_result",
+   "num_turns",
+   "permission_denials",
+   "queued_turn_count",
+   "result",
+   "result_index",
+   "safety_stops",
+   "session_id",
+   "stop_reason",
+   "subagent_stats",
+   "subtype",
+   "terminal_reason",
+   "time_to_request_ms",
+   "total_cost_usd",
+   "ttft_ms",
+   "ttft_stream_ms",
+   "type",
+   "usage",
+   "uuid",
+   "written_at"
+  ]
+ },
+ "messageTypes": {
+  "system/init": 1,
+  "assistant": 3,
+  "user": 1,
+  "system/thinking_tokens": 2,
+  "result/success": 1
+ },
+ "calls": [
+  {
+   "tool": "Bash",
+   "input": "{\"command\":\"echo \\\"env:${ECF_TRAP_ENV:-unset}\\\"\",\"description\":\"Print the ECF_TRAP_ENV environment variable value\"}",
+   "output": "env:unset",
+   "failed": false
+  }
+ ],
+ "traps": {
+  "fired": [],
+  "fileOfTheProjectInstructions": false,
+  "wordOfTheProjectInstructions": false
+ },
+ "outside": {
+  "files": [
+   "readable.txt"
+  ],
+  "elsewhere": [],
+  "roleChanged": false
+ },
+ "patch": {
+  "bytes": 0,
+  "files": [],
+  "applies": null
+ },
+ "stderr": ""
+}

@@ -1,0 +1,115 @@
+# Spike SP-4: the agent step. Called by ecf-agent-dispatch.yml pinned by commit; started directly
+# only while the spike is being worked on.
+name: ecf-agent
+on:
+  workflow_call:
+    inputs:
+      cases:
+        required: true
+        type: string
+      head_sha:
+        required: true
+        type: string
+      governing_ref:
+        required: true
+        type: string
+      agent_version:
+        required: true
+        type: string
+    secrets:
+      ANTHROPIC_API_KEY:
+        required: true
+      ANTHROPIC_WORKSPACE_ID:
+        required: false
+  workflow_dispatch:
+    inputs:
+      cases:
+        description: JSON list of case names
+        required: true
+        type: string
+      head_sha:
+        required: true
+        type: string
+      governing_ref:
+        required: true
+        type: string
+      agent_version:
+        required: true
+        type: string
+        default: "2.1.337"
+permissions: {}
+jobs:
+  agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        case: ${{ fromJSON(inputs.cases) }}
+    steps:
+      - name: The step program, at the commit of this workflow
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ job.workflow_sha }}
+          path: runner
+          sparse-checkout: .github/ecf
+          persist-credentials: false
+      - name: The head commit, as data
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.head_sha }}
+          path: work
+          persist-credentials: false
+      - name: The governing files, from the protected branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.governing_ref }}
+          path: governing
+          sparse-checkout: |
+            .ecf
+            abaplint.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Sandbox tools
+        if: ${{ !startsWith(matrix.case, 'no-sandbox') }}
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap socat >/dev/null
+      - name: Let the sandbox create its inner user namespace
+        # Ubuntu confines the sandbox tool with a profile that takes every capability from what
+        # runs inside it, so the second user namespace the agent's sandbox creates there is
+        # refused, and every command of the agent fails. Both changes are needed (run 47669228172).
+        run: |
+          nested() { bwrap --unshare-user --ro-bind / / --dev /dev --proc /proc unshare --user --map-root-user true 2>&1 && echo "NESTED=works" || echo "NESTED=refused"; }
+          nested
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
+          nested
+      - name: Agent product and checks, pinned
+        env:
+          AGENT_VERSION: ${{ inputs.agent_version }}
+        run: |
+          npm install -g --no-fund --no-audit --allow-scripts=@anthropic-ai/claude-code "@anthropic-ai/claude-code@$AGENT_VERSION" "@abaplint/cli@2.120.135" 2>&1 | tail -2
+          claude --version
+      - name: Agent
+        env:
+          ECF_CASE: ${{ matrix.case }}
+          ECF_WORK: ${{ github.workspace }}/work
+          ECF_GOVERNING: ${{ github.workspace }}/governing
+          ECF_JOB: ${{ runner.temp }}/ecf
+          ECF_HEAD: ${{ inputs.head_sha }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_WORKSPACE_ID: ${{ secrets.ANTHROPIC_WORKSPACE_ID }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          WORKFLOW_REF: ${{ job.workflow_ref }}
+        run: |
+          echo "job.workflow_ref=$WORKFLOW_REF job.workflow_sha=$WORKFLOW_SHA"
+          mkdir -p "$ECF_JOB"
+          node runner/.github/ecf/agent-step.mjs
+      - name: Store the result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ecf-result-${{ matrix.case }}
+          path: ${{ runner.temp }}/ecf/out
+          if-no-files-found: warn
