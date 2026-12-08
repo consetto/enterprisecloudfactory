@@ -1073,7 +1073,10 @@ approved and merged it; ECF set it aside and the run waited for the implementati
 The generating agent then wrote the class, its tests and its properties file to the design, in
 a job of 22 seconds for 0.07 US dollars; ECF opened pull request 12 for the code; the review,
 which read the design, passed it with two notes; the sandbox check created the class in A4H,
-where its unit tests passed. The four calls of agents of the run cost 0.75 US dollars together.
+where its unit tests passed. The four calls of agents of the run cost 0.75 US dollars together. The
+product owner approved and merged pull request 12, and the run completed, with a decision for
+each of its three gates: the requirement in Cloud ALM, the design and the code in their pull
+requests. The audit record verified.
 
 Not built: an AI review of a design (SOL-02); regenerating a design from the comments of its
 reviewers, who change the file themselves instead; the document in Cloud ALM for each approved
