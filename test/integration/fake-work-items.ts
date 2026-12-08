@@ -1,6 +1,8 @@
 import {
   compareTimestamps,
   type KnowledgeDocument,
+  type LinkedFeature,
+  type NewFeature,
   type WebLink,
   type WorkItem,
   type WorkItemDetail,
@@ -31,6 +33,27 @@ export class FakeWorkItems implements WorkItemPort {
     return type === 'CALMREQU' ? 'requirement' : undefined;
   }
 
+  /** The features of the system, with the tasks each is linked to and the marker ECF gave it. */
+  features = new Map<
+    string,
+    LinkedFeature & {
+      tasks: string[];
+      marker: string | null;
+      links: WebLink[];
+      created?: NewFeature;
+    }
+  >();
+  /** Makes the system refuse the status that says a feature is being implemented. */
+  statusRefusal: string | undefined;
+
+  async featuresOf(task: WorkItemRef): Promise<LinkedFeature[]> {
+    return [...this.features.values()].filter((feature) => feature.tasks.includes(task.id));
+  }
+
+  async featureMarked(marker: string): Promise<LinkedFeature | undefined> {
+    return [...this.features.values()].find((feature) => feature.marker === marker);
+  }
+
   /** What only a read of one item returns, by work item id. */
   details = new Map<string, Partial<Omit<WorkItemDetail, 'item'>>>();
   /** Everything written, in order. */
@@ -53,6 +76,40 @@ export class FakeWorkItems implements WorkItemPort {
         id,
       });
       return id;
+    },
+    createFeature: async (feature) => {
+      this.failOnce();
+      const number = this.features.size + 1;
+      const created = {
+        id: `00000000-0000-4000-9000-${String(number).padStart(12, '0')}`,
+        displayId: `6-${number}`,
+        title: feature.title,
+        status: 'CREATED',
+        tasks: [],
+        marker: feature.marker,
+        links: [...feature.links],
+        created: feature,
+      };
+      this.features.set(created.id, created);
+      this.written.push({ what: 'feature', workItem: created.id, value: feature.title });
+      return created;
+    },
+    assignFeature: async (task, featureId) => {
+      this.failOnce();
+      const feature = this.features.get(featureId);
+      if (!feature) throw new Error(`There is no feature ${featureId}.`);
+      if (feature.tasks.includes(task.id)) return;
+      feature.tasks.push(task.id);
+      this.written.push({ what: 'feature assigned', workItem: task.id, value: featureId });
+    },
+    startImplementation: async (featureId) => {
+      const feature = this.features.get(featureId);
+      if (!feature) throw new Error(`There is no feature ${featureId}.`);
+      if (feature.status !== 'CREATED' && feature.status !== 'NOT_PLANNED') return 'already';
+      if (this.statusRefusal !== undefined) return { refused: this.statusRefusal };
+      this.features.set(featureId, { ...feature, status: 'IN_REALIZATION' });
+      this.written.push({ what: 'feature status', workItem: featureId, value: 'IN_REALIZATION' });
+      return 'set';
     },
     findComment: async (ref, containing) =>
       [...this.comments.values()].find(

@@ -414,6 +414,46 @@ describe('an agent that generates a change in a job of the pipeline', () => {
     expect(await artifacts(run.ID, 'code-change')).toHaveLength(2);
   });
 
+  it('starts on a fresh branch when the branch of the work item has no open pull request', async () => {
+    // An earlier change of the work item was merged or closed: its branch is left as it is.
+    const natural = `ecf/9-${counter + 1}-net-amount-from-a-gross-amount`;
+    git.branches.set(natural, 'd'.repeat(40));
+    git.branches.set(`${natural}-2`, 'e'.repeat(40));
+    const { job } = await started();
+    expect(job).toMatchObject({ branch: `${natural}-3`, headcommit: BASE });
+  });
+
+  it('continues the branch of the work item while its pull request is open', async () => {
+    const natural = `ecf/9-${counter + 1}-net-amount-from-a-gross-amount`;
+    const head = 'd'.repeat(40);
+    git.revisions.set(head, { ...baseFiles, [CLASS]: NEW_SOURCE });
+    git.branches.set(natural, head);
+    git.pulls.set(77, {
+      number: 77,
+      title: 'An earlier change',
+      state: 'open',
+      draft: false,
+      head: { branch: natural, commit: head },
+      base: { branch: 'main' },
+      author: { id: '900', login: 'ecf[bot]', kind: 'program' },
+      mergedAt: null,
+      url: 'https://git.example.com/example/orders/pull/77',
+    });
+    const { job, run } = await started();
+    expect(job).toMatchObject({ branch: natural, headcommit: head });
+    // Its change goes on top, and the open pull request becomes the run's.
+    git.finish(job.pipelinerun as string, {
+      'result.json': resultOf(job.pipelinerun as string, {
+        changes: [{ path: CLASS, content: `${NEW_SOURCE}" more\n` }],
+      }),
+    });
+    expect((await readRunnerJobs(git)).taken).toBe(1);
+    expect(git.commits[0]).toMatchObject({ branch: natural, expectedHead: head });
+    expect(git.opened).toEqual([]);
+    const [link] = await rows(`SELECT number FROM ecf_RunPullRequests WHERE run_ID = '${run.ID}'`);
+    expect(link?.number).toBe(77);
+  });
+
   it('passes the commands a step names on to the job', async () => {
     const { job } = await started({ templateMore: '        commands: [ecf-check]' });
     const task = decodeTask(git.pipelines.get(job.pipelinerun as string)?.inputs.task as string);

@@ -227,6 +227,8 @@ export type {
   ChangedWorkItems,
   KnowledgeDocument,
   LinkedDocument,
+  LinkedFeature,
+  NewFeature,
   RelatedWorkItem,
   WebLink,
   WorkItemDetail,

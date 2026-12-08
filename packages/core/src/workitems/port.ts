@@ -51,6 +51,33 @@ export interface WebLink {
   readonly url: string;
 }
 
+/** A feature as far as ECF needs it to work with one for a requirement (SOL-06). */
+export interface LinkedFeature {
+  readonly id: string;
+  readonly displayId: string;
+  readonly title: string;
+  /** The status as the system returns it. */
+  readonly status: string;
+}
+
+/** What ECF writes into a feature it creates. */
+export interface NewFeature {
+  readonly projectId: string;
+  readonly title: string;
+  /** Rich text built by ECF; see `escapeHtml`. */
+  readonly description: string;
+  /** Taken over from the requirement where it has them. */
+  readonly priority: number | null;
+  readonly release: string | null;
+  readonly scope: string | null;
+  /**
+   * An identifier ECF chooses and finds the feature by later, so that the same feature is never
+   * created twice for the same requirement.
+   */
+  readonly marker: string;
+  readonly links: readonly WebLink[];
+}
+
 /** One work item with what only a read of this one item returns, and what is linked to it. */
 export interface WorkItemDetail {
   readonly item: WorkItem;
@@ -85,6 +112,17 @@ export interface WorkItemWriter {
 
   /** Adds a link to the web under a name, unless the work item has one with this address. */
   ensureLink(ref: WorkItemRef, link: WebLink): Promise<void>;
+  /** Creates a feature. The caller has looked for one with the same marker before. */
+  createFeature(feature: NewFeature): Promise<LinkedFeature>;
+  /** Links a feature to a task, unless it is linked already. */
+  assignFeature(task: WorkItemRef, featureId: string): Promise<void>;
+  /**
+   * Sets a feature to the status that says it is being implemented, when it is in a status
+   * before that. A feature that is there or further is left as it is.
+   *
+   * @returns `set`, `already`, or why the system refused, in its words.
+   */
+  startImplementation(featureId: string): Promise<'set' | 'already' | { refused: string }>;
 
   /**
    * Adds a tag and keeps all others.
@@ -129,6 +167,13 @@ export interface WorkItemPort {
    */
   readDocument(id: string): Promise<KnowledgeDocument | undefined>;
 
+  /**
+   * The features linked to a task directly. A feature that is linked to a requirement through a
+   * user story of it is not among them: ECF does not follow that path yet.
+   */
+  featuresOf(task: WorkItemRef): Promise<readonly LinkedFeature[]>;
+  /** The feature ECF created under this marker, or nothing. */
+  featureMarked(marker: string): Promise<LinkedFeature | undefined>;
   /** The writing part. Missing when ECF is not allowed to write to the system. */
   readonly writer?: WorkItemWriter;
 }

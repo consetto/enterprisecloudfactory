@@ -973,6 +973,22 @@ system checks, approval in the pull request.
 - The product owner approved and merged both pull requests; ECF read that and completed both
   runs, each with the decision, the person and the approved commit on record.
 
+**After the approval (2026-12-08, section 11, point 77).** A step that deploys can stand after
+the gate at which people approve and merge the pull request. The pull request of the run is then
+merged and set aside (section 7.13), and the step deploys the commit that was approved and
+merged, and no other. What it deploys against is, as before, what the run deployed to that
+system earlier, else the base of the review; and where neither exists, the commit the branch
+left its target at, which ECF notes when the pull request is attached or opened, because after
+a merge the provider no longer tells. This is the delivered order: no revision reaches the
+development system that no person approved, and the exception of D34, `unapproved: allow`, is
+for projects that choose it. Its result is reported as a check on the merged commit.
+
+Checked on real systems on 2026-12-08 with requirement 3-110 and the delivered template
+`abap-feature`: the code's pull request 16 was reviewed and stood open with nothing deployed;
+after the product owner approved and merged it, ECF created the class in the development role
+of A4H on transport request A4HK900183, syntax check and unit tests passed there, feature 6-37
+went to "In Implementation" in Cloud ALM, and the run completed.
+
 ### 7.12 The generating step
 
 Built on 2026-12-06 as work package 7, after spike SP-4 (section 12.6). An agent step with
@@ -1011,10 +1027,14 @@ for another step or commit; the run of the agent hit a limit or failed (the stat
 worked. A contributor retries, and the retry starts from the commit the branch then has.
 
 The template delivered for this is `abap-generate`: implementation by the agent, code review,
-deployment to the sandbox with the system's checks, approval in the pull request. A blocked
-review or system check returns the run to the implementation, with the findings; a commit a
-person adds is reviewed and checked and not rewritten by the agent, because the review is a
-stage of its own.
+approval in the pull request, and then the deployment of the approved commit to the development
+system with the system's checks (section 11, point 77; as first built it checked in the sandbox
+before the approval). A blocked review returns the run to the implementation, with the findings;
+a commit a person adds is reviewed and not rewritten by the agent, because the review is a stage
+of its own. When the development system does not take the approved code, the run returns to the
+implementation as well: the agent then works on a fresh branch from the governing branch,
+`<branch>-2` and so on, and its change gets a pull request of its own, because the first one is
+merged.
 
 **Checked on real systems (2026-12-06).** Requirement 3-107 of the test tenant asks for two new
 methods in an existing class. A contributor started the stage. The job ran on GitHub's runner
@@ -1060,8 +1080,9 @@ technical design for a requirement (SOL-01), and ECF proposes it as a pull reque
 | Repetition | The answer of the agent is kept before anything is committed. A step that is carried out again commits that answer and asks no agent again. |
 
 The template delivered for the whole chain is `abap-feature`: requirement review with approval in
-Cloud ALM, design, implementation, code review, sandbox check, approval. It is the standard
-template of section 10.1 without the feature in Cloud ALM.
+Cloud ALM, design, the feature in Cloud ALM (section 7.14), implementation, code review, approval,
+and the deployment of the approved commit to the development system (section 11, point 77). It
+is the standard template of section 10.1.
 
 **Checked on real systems (2026-12-08).** Requirement 3-108 of the test tenant asks for a new
 class. Set to "Ready for Approval", it started a run; the review found it ready for development
@@ -1082,6 +1103,42 @@ Not built: an AI review of a design (SOL-02); regenerating a design from the com
 reviewers, who change the file themselves instead; the document in Cloud ALM for each approved
 design (SOL-04, SOL-05); the feature in Cloud ALM that follows from it (SOL-06); a design kept
 elsewhere than in git.
+
+### 7.14 The feature of a run
+
+Built on 2026-12-08 (section 11, points 73 to 76). In Cloud ALM transport requests and
+deployments hang on features, not on requirements. A step of the type `cloud-alm` with the action
+`create-feature` settles which feature a run works for; in the delivered template it is a stage
+of its own between the design and the implementation.
+
+| Question | As built |
+| --- | --- |
+| Which feature? | In this order: the one an earlier run created for the requirement; the one a person linked to it, when exactly one is linked, since people can create features in Cloud ALM at any time; a new one. With several linked features the step fails and names them, and a contributor names one for the run (`nameFeature`), which lets the step run again. A run for a feature works for that feature. |
+| How does ECF know its own? | By an external reference it gives the feature when it creates it, made from the id of the requirement. It looks for that before it creates, so that a step carried out again, or a later run for the same requirement, creates no second feature, also when the link to the requirement was removed in between. |
+| What goes into a new feature? | The title of the requirement; a description with the summary of the approved design, as text, saying where the design is; priority, release and scope of the requirement where it has them; links to the design's pull request and to the run in ECF. Status and responsible person are left as Cloud ALM sets them. ECF then links the feature to the requirement. |
+| What does ECF write later? | The pull request of the code as a further link, once it exists. No comment (D26). |
+| The status | Once a deployment of the run has put code on a transport request, ECF sets the feature to "in implementation" (`IN_REALIZATION` in the interface), when it is in a status before that. A feature that is there or further is left alone, and ECF moves a feature no further. A deployment that needs no request, as to a sandbox in a local package, changes nothing. When Cloud ALM refuses the status, the run notes it and goes on. |
+| What does the run keep? | The feature with its display id, where it came from, and when ECF set it to "in implementation" (`/odata/v4/run/Features`). |
+
+Checked on the test tenant on 2026-12-08, before building: a feature is created with its
+external reference and links in one call and comes back in the status `CREATED`; linking it to a
+task twice is refused, so ECF looks first; the external reference is found again by its id; a
+link to a feature may have any address, where a link to a task must be `https`; a feature goes
+from `CREATED` to `IN_REALIZATION`, not back, and not from `CREATED` to `IN_TESTING`.
+
+**Checked on real systems (2026-12-08).** Requirement 3-109 of the test tenant ran through a
+variant of the delivered template that checks in the development system. After the design's pull
+request 13 was merged, ECF created feature 6-36 with the summary of the design, its marker and
+the links to the design and the run, and linked it to the requirement. The code's pull request
+14 was added as a link when ECF opened it. The system check deployed the new class to the
+development role of A4H on transport request A4HK900181, and the feature then stood in
+"In Implementation" in Cloud ALM.
+
+Not built: features that are linked to a requirement through one of its user stories, which
+Cloud ALM also allows and ECF does not follow yet (point 76); reading the transport request of
+the feature from Cloud ALM instead of having a contributor name it; any status after "in
+implementation", which belongs to deployment and tracking; user stories and library entries that
+follow from a design (SOL-06, release 1).
 
 ## 8. Cross-cutting concepts
 
@@ -1227,9 +1284,9 @@ flowchart LR
   H --> I[AI generates code with offline checks, runner]
   I --> J[Code pull request]
   J --> K[Independent AI review, in the backend]
-  K --> L[Deployment to A4H and system checks, runner]
-  L --> M{Developer approves and merges}
-  M --> N[Activity entries and links, run ends]
+  K --> M{Developer approves and merges}
+  M --> L[Deployment of the approved commit to A4H and system checks, in the backend]
+  L --> N[Feature in implementation, activity entries and links, run ends]
   K -->|findings| I
   L -->|failures| I
   D -->|Rejected| X[Run stops]
@@ -1240,11 +1297,11 @@ flowchart LR
 | --- | --- | --- | --- | --- | --- |
 | Requirement review | Approval state "Ready for Approval" | Agent, review | Backend | Person sets Approved in Cloud ALM (D35) | Comment on the requirement, link to the run, tag |
 | Design | Approval state Approved | Agent, generate; returns the design, which ECF writes to its file | Backend (section 7.13) | Architect approves and merges the design pull request | Comment on the requirement |
-| Feature | Design merged | Cloud ALM update | Backend | none | Feature created, linked to the requirement, with link and run id |
+| Feature | Design merged | Cloud ALM update | Backend | none | Feature taken or created, linked to the requirement, with links to the run and the design (section 7.14) |
 | Implementation | Feature created | Agent, generate, with the offline checks as its inner loop | Runner, agent job | Offline checks pass | nothing yet |
 | Review | Patch committed | Agent, review, fresh context; reads the change and the repository at that commit, and the system where the template allows it | Backend (D47) | No blocking finding | nothing yet |
-| System check | Review passed | Deploy, then syntax, activation, ATC, ABAP Unit | Backend, through ARC-1 | All checks ran and passed | nothing yet |
-| Approval | System check passed | Human approval in the pull request | GitHub | Developer approves the exact commit and merges | Comment on the requirement; feature keeps its links (D26) |
+| Approval | Review passed | Human approval in the pull request | GitHub | Developer approves the exact commit and merges | Comment on the requirement; feature keeps its links (D26) |
+| Delivery | Pull request merged | Deploy the approved commit to the development system on a transport request, then syntax, activation, ATC, ABAP Unit | Backend, through ARC-1 | All checks ran and passed | The feature is set to "in implementation" |
 
 In a template (section 7.7) only the trigger of the first row is a start. The trigger of every
 later row is the gate of the row before it: a stage begins when the one before it is complete.
@@ -1255,8 +1312,10 @@ reasons on the requirement and ends with a hand-over. The configuration path its
 verification by reading the system, requirements section 7.15) follows after M1; it reuses the run
 engine, the text step and the reading of the system, and adds no new building block.
 
-In M1, A4H is sandbox and development system at once, which the template states through the setting
-of D34. Runs end with the delivery phase.
+The order of the last two rows was decided on 2026-12-08 (section 11, point 77): code reaches the
+development system after people approved it. A project with a sandbox adds the system's checks
+there before the approval. In M1, A4H serves as the development system, and as the sandbox in
+the tests of the sandbox check. Runs end with the delivery phase.
 
 ### 10.2 M1 scope by building block
 
@@ -1626,6 +1685,11 @@ Settled while building the deployment step:
 | 70 | **One pull request or two** (confirmed on 2026-12-08). A run had one pull request (point 34). The requirements propose the design as a pull request whose merge approves it (SOL-03), and the code gets one as well. | Two, one after the other. A run has one pull request at a time: the design's is merged before the code's is opened, so the approved design is on the governing branch before code is written. |
 | 71 | **Where the design draft runs** (confirmed on 2026-12-08; changes points 7 and 66). It was to run in the runner, because it needs the repository. Since then the backend reads the repository too, and an agent in the runner reaches no SAP system (point 60 and D50). | In the backend. The agent reads the repository and the SAP system through tools that only read, and returns the design; ECF commits the file with the rules, the commit and the pull request of the generating step. A design for SAP has to know which objects exist and what is released. |
 | 72 | **The design stage in detail** (confirmed on 2026-12-08). | One Markdown file, `docs/design/<display id>.md`, with the parts the requirements name; the step may touch this file and no other. An architect who wants changes comments or changes the file in the pull request; closing it without a merge stops the run; regenerating from comments comes later. The feature in Cloud ALM is a step of its own, later. The delivered template for the whole chain is `abap-feature`. |
+| 73 | **The feature of a run: when, and which** (confirmed on 2026-12-08). The first milestone creates a feature after the design is approved. People can create features in Cloud ALM at any time, so one may exist already. | After the design is approved, as a stage of its own. ECF takes the feature an earlier run created for the requirement, else the one a person linked when exactly one is linked, and creates one only when there is none. With several linked features a contributor names one. |
+| 74 | **What ECF writes into a feature** (confirmed on 2026-12-08). | Into a new one: the title of the requirement, the summary of the approved design, priority, release and scope of the requirement where set, links to the run and to the design's pull request, and the link to the requirement. Status and responsible person stay as Cloud ALM sets them. Later the pull request of the code as a link. No comment on the requirement for it, and none on the feature (D26). |
+| 75 | **The status of the feature** (decided by the product owner on 2026-12-08). Proposed was to change no status before deployment and tracking are built. | The feature switches at least to "in implementation" when code of the run is on a transport request. ECF sets it then, from a status before that, and moves it no further. |
+| 76 | **Requirements and features linked through user stories** (product owner, 2026-12-08). Cloud ALM also lets a feature be linked to a user story of a requirement instead of the requirement itself. | To be considered at some point, not necessarily for the first release. ECF reads the features linked to the requirement directly, and says so where it finds none. Reading the transport request of a feature from Cloud ALM also waits: A4H is not connected to Cloud ALM. |
+| 77 | **When code reaches the development system** (decided by the product owner on 2026-12-08). The delivered templates checked code in the sandbox before the approval and never brought it into the development system; a test variant brought code there before anyone had approved it, with the explicit setting of D34. | The default order is: the code is in git, people approve and merge its pull request, and then ECF brings the approved commit onto a transport request in the development system, also where a project has no sandbox. A sandbox check before the approval is an addition a project with a sandbox makes. No delivered template uses `unapproved: allow`. |
 
 Chosen while building the generating step, within these points and for the product owner to
 see: the change travels from the job as the changed files with their whole content, and ECF

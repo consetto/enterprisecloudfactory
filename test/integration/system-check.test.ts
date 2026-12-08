@@ -68,6 +68,36 @@ ${step}
     gate:
       approval: { channel: pull-request, by: Approver }
 `;
+/** A sandbox check, the approval, and then the deployment of what was approved. */
+const AFTER_APPROVAL = `schema: ecf/template/v1
+id: deliver-after-approval
+name: Deliver after the approval
+start:
+  workItem: requirement
+  when: { field: tags, becomes: ecf-system-check }
+stages:
+  - id: check
+    maxRounds: 4
+    steps:
+      - id: system
+        type: check
+        checks: [syntax, abap-unit]
+        target: sandbox
+    gate:
+      onReject: { returnTo: check, after: commit }
+  - id: approval
+    gate:
+      approval: { channel: pull-request, by: Approver }
+  - id: delivery
+    steps:
+      - id: deliver
+        type: check
+        checks: [syntax, abap-unit]
+        target: development
+        workItemStatus: [CIPREQUINP]
+        transport: ecf
+        publish: { store: pull-request, as: [check] }
+`;
 const SANDBOX = `        checks: [syntax, abap-unit]
         target: sandbox
         publish: { store: pull-request, as: [check] }`;
@@ -197,6 +227,7 @@ beforeEach(async () => {
   templates.clear();
   templates.put('system-check', template(SANDBOX));
   templates.put('to-development', template(DEVELOPMENT, 'to-development'));
+  templates.put('deliver-after-approval', AFTER_APPROVAL);
   templates.put(
     'from-cloud-alm',
     template(`${DEVELOPMENT}\n        transport: cloud-alm`, 'from-cloud-alm'),
@@ -420,6 +451,162 @@ describe('a system check in the development system', () => {
     );
     expect((await kept(at.run.ID))[1].transport).toBe(record.transport);
     expect(development.requests.size).toBe(1);
+  });
+
+  it('sets the feature of the run to in implementation once its code is on a transport request', async () => {
+    const development = await systemWith('ZORDERS');
+    development.recording.add('ZORDERS');
+    setDeploymentTarget('DEV', { role: 'development', system: portOf('DEV', development) });
+    const at = await run(changed('  " changed'), 'awaiting-decision', {
+      template: 'to-development',
+    });
+    // The run works for a feature, in the status Cloud ALM gives a new one.
+    const feature = '00000000-0000-4000-9200-000000000001';
+    port.features.set(feature, {
+      id: feature,
+      displayId: '6-200',
+      title: 'Total of an order',
+      status: 'CREATED',
+      tasks: [at.item.id],
+      marker: null,
+      links: [],
+    });
+    await sql(
+      `INSERT INTO ecf_RunFeatures (run_ID, feature, displayId, title, origin, setAt, setBy) VALUES ('${at.run.ID}', '${feature}', '6-200', 'Total of an order', 'taken', now(), 'run-engine')`,
+    );
+    git.push(at.number, commitOf(2), changed('  " changed again'));
+    await readPullRequests(git);
+    await until(
+      async () => port.features.get(feature)?.status === 'IN_REALIZATION',
+      'the feature in implementation',
+    );
+    // ECF notes when it set the status, right after Cloud ALM took it.
+    await until(
+      async () =>
+        (
+          await rows(
+            `SELECT implementationAt FROM ecf_RunFeatures WHERE run_ID = '${at.run.ID}' AND implementationAt IS NOT NULL`,
+          )
+        ).length === 1,
+      'the note that the feature is in implementation',
+    );
+    await until(
+      async () =>
+        (
+          await rows(
+            `SELECT name FROM ecf_DeployedObjects WHERE run_ID = '${at.run.ID}' AND commit = '${commitOf(2)}'`,
+          )
+        ).length === 1,
+      'the note of the second deployment',
+    );
+  });
+
+  it('leaves the feature as it is after a deployment that needs no transport request', async () => {
+    const feature = '00000000-0000-4000-9200-000000000002';
+    const at = await run(changed('  " changed'), 'awaiting-decision');
+    port.features.set(feature, {
+      id: feature,
+      displayId: '6-201',
+      title: 'Total of an order',
+      status: 'CREATED',
+      tasks: [at.item.id],
+      marker: null,
+      links: [],
+    });
+    await sql(
+      `INSERT INTO ecf_RunFeatures (run_ID, feature, displayId, title, origin, setAt, setBy) VALUES ('${at.run.ID}', '${feature}', '6-201', 'Total of an order', 'taken', now(), 'run-engine')`,
+    );
+    git.push(at.number, commitOf(2), changed('  " changed again'));
+    await readPullRequests(git);
+    await until(async () => (await kept(at.run.ID)).length === 2, 'a second deployment');
+    await until(
+      async () =>
+        (
+          await rows(
+            `SELECT name FROM ecf_DeployedObjects WHERE run_ID = '${at.run.ID}' AND commit = '${commitOf(2)}'`,
+          )
+        ).length === 1,
+      'the note of the second deployment',
+    );
+    expect(port.features.get(feature)?.status).toBe('CREATED');
+  });
+
+  it('deploys the commit people approved and merged, after the approval, on a transport request', async () => {
+    const development = await systemWith('ZORDERS');
+    development.recording.add('ZORDERS');
+    setDeploymentTarget('DEV', { role: 'development', system: portOf('DEV', development) });
+    // No "unapproved: allow": the approval lies before the development system (D34).
+    const at = await run(changed('  " changed'), 'awaiting-decision', {
+      template: 'deliver-after-approval',
+    });
+    expect(at.run.stage).toBe('approval');
+    expect(await kept(at.run.ID)).toHaveLength(1);
+    expect(development.requests.size).toBe(0);
+    const feature = '00000000-0000-4000-9200-000000000003';
+    port.features.set(feature, {
+      id: feature,
+      displayId: '6-202',
+      title: 'Total of an order',
+      status: 'CREATED',
+      tasks: [at.item.id],
+      marker: null,
+      links: [],
+    });
+    await sql(
+      `INSERT INTO ecf_RunFeatures (run_ID, feature, displayId, title, origin, setAt, setBy) VALUES ('${at.run.ID}', '${feature}', '6-202', 'Total of an order', 'taken', now(), 'run-engine')`,
+    );
+
+    // A person with the role approves the commit and merges.
+    await POST(
+      `${ADMIN}/mapGitAccount`,
+      { accountId: '101', login: 'approver', person: 'approver', roles: ['Approver'] },
+      as('administrator'),
+    );
+    const pull = git.pulls.get(at.number);
+    git.reviews.set(at.number, [
+      {
+        id: 'r1',
+        by: { id: '101', login: 'approver', kind: 'person' },
+        state: 'approved',
+        commit: commitOf(1),
+        at: '2026-12-08T12:00:00Z',
+      },
+    ]);
+    git.pulls.set(at.number, {
+      ...(pull as NonNullable<typeof pull>),
+      state: 'merged',
+      mergedAt: '2026-12-08T12:05:00Z',
+    });
+    expect(await readPullRequests(git)).toMatchObject({ decided: 1 });
+    await runOf(at.item, 'completed');
+
+    // The approved commit went to the development system, against where its branch started.
+    const [, delivered] = await kept(at.run.ID);
+    expect(delivered).toMatchObject({
+      system: 'DEV',
+      role: 'development',
+      rootPackage: 'ZORDERS',
+      commit: commitOf(1),
+      base: BASE,
+      deployment: 'deployed',
+      outcome: 'passed',
+    });
+    expect(delivered.transport).toMatch(/^REQ\d+$/);
+    expect(development.requests.size).toBe(1);
+    // The pull request is set aside with what its change was against; the check is on its commit.
+    expect(
+      await rows(`SELECT number FROM ecf_RunPullRequests WHERE run_ID = '${at.run.ID}'`),
+    ).toEqual([]);
+    expect(
+      await rows(
+        `SELECT number, stage, commit, baseCommit FROM ecf_RunPullRequestsPast WHERE run_ID = '${at.run.ID}'`,
+      ),
+    ).toEqual([{ number: at.number, stage: 'approval', commit: commitOf(1), basecommit: BASE }]);
+    expect(
+      git.checks.filter((check) => check.name === SYSTEM_CHECK_NAME).map((check) => check.commit),
+    ).toEqual([commitOf(1)]);
+    // Its code is on a transport request now: the feature is in implementation.
+    expect(port.features.get(feature)?.status).toBe('IN_REALIZATION');
   });
 
   it('takes the request a contributor names when the template leaves its creation to Cloud ALM', async () => {

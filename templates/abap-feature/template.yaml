@@ -4,11 +4,17 @@
 #      requirement in Cloud ALM. Where SAP standard or configuration covers it, the run ends.
 #   2. An AI agent drafts the technical design. ECF commits it as a file and opens a pull
 #      request for it. Merging that pull request approves the design.
-#   3. An AI agent writes the code to the design, in a job of the repository's pipeline. ECF
-#      commits it and opens the pull request for the code.
-#   4. Another agent reviews the code, ECF brings it into the sandbox and runs the system's
-#      checks. What they do not accept goes back to the agent that wrote it, with the findings.
+#   3. ECF takes the feature a person linked to the requirement in Cloud ALM, or creates one.
+#      An AI agent writes the code to the design, in a job of the repository's pipeline. ECF
+#      commits it, opens the pull request for the code and adds it to the feature as a link.
+#   4. Another agent reviews the code. What it does not accept goes back to the agent that
+#      wrote it, with the findings.
 #   5. People approve and merge the pull request of the code.
+#   6. ECF brings the approved commit into the development system, on a transport request, and
+#      runs the system's checks there. The feature is then "in implementation" in Cloud ALM.
+#
+# Code reaches the development system only after people approved it. A project with a sandbox
+# can have the system's checks before the approval as well; the place is marked below.
 #
 # A run has one pull request at a time: the design's is merged before the code's is opened. A
 # contributor starts the design stage and the implementation stage, and answers for what the
@@ -16,8 +22,9 @@
 #
 # What the installation needs: a key for the Claude API; the GitHub App with the repository of
 # the project; the two pipelines ECF delivers on the default branch of the repository, with a
-# model key as a secret; the manifest .ecf/manifest.yaml on the governing branch; a sandbox,
-# named by an administrator. Adapt the files next to this one to your project.
+# model key as a secret; the manifest .ecf/manifest.yaml on the governing branch; the development
+# system of the project, named by an administrator. Adapt the files next to this one to your
+# project.
 schema: ecf/template/v1
 id: abap-feature
 name: ABAP feature
@@ -83,6 +90,17 @@ stages:
       onReject: stop
       timeLimit: 14d
 
+  # The feature in Cloud ALM the run works for: transport requests and deployments hang on
+  # features there. ECF takes the one a person linked to the requirement, or creates one from the
+  # approved design and links it. With several linked features a contributor names one.
+  - id: feature
+    name: Feature in Cloud ALM
+    steps:
+      - id: create-feature
+        name: Take or create the feature
+        type: cloud-alm
+        action: create-feature
+
   - id: implementation
     name: Implementation by an agent
     accountable: { from: assignee, role: Contributor }
@@ -124,20 +142,24 @@ stages:
     gate:
       onReject: { returnTo: implementation }
 
-  - id: system-check
-    name: Deployment to the sandbox and system checks
-    maxRounds: 6
-    steps:
-      - id: system
-        name: Deploy and check
-        type: check
-        checks: [syntax, abap-unit]
-        target: sandbox
-        blocking: [error]
-        publish: { store: pull-request, as: [check] }
-        limits: { time: 30m }
-    gate:
-      onReject: { returnTo: implementation }
+  # Where the project has a sandbox, add its check here, before people approve: ECF then brings
+  # the reviewed commit into the sandbox and runs the system's checks, and what the system does
+  # not take is repaired before anyone is asked. Without a sandbox the system's answer comes
+  # with the deployment after the approval.
+  #
+  #  - id: system-check
+  #    name: Deployment to the sandbox and system checks
+  #    maxRounds: 6
+  #    steps:
+  #      - id: system
+  #        type: check
+  #        checks: [syntax, abap-unit]
+  #        target: sandbox
+  #        blocking: [error]
+  #        publish: { store: pull-request, as: [check] }
+  #        limits: { time: 30m }
+  #    gate:
+  #      onReject: { returnTo: implementation }
 
   - id: approval
     name: Approval in the pull request
@@ -145,3 +167,27 @@ stages:
       approval: { channel: pull-request, by: Approver, count: 1 }
       onReject: stop
       timeLimit: 14d
+
+  # The approved code goes into the development system: only the commit that people approved and
+  # merged, on a transport request of the work item. ECF creates the request (transport: ecf),
+  # or a contributor names the one Cloud ALM created for the feature (transport: cloud-alm).
+  # Once the code is on the request, ECF sets the feature of the run to "in implementation".
+  - id: delivery
+    name: Deployment to the development system
+    maxRounds: 3
+    steps:
+      - id: deliver
+        name: Deploy the approved commit and check it
+        type: check
+        checks: [syntax, abap-unit]
+        target: development
+        # The statuses of the requirement that allow the deployment, as Cloud ALM returns them.
+        workItemStatus: [CIPREQUINP]
+        transport: ecf
+        blocking: [error]
+        publish: { store: pull-request, as: [check] }
+        limits: { time: 30m }
+    # What the development system does not take goes back to the agent, for a new change with a
+    # pull request of its own.
+    gate:
+      onReject: { returnTo: implementation }

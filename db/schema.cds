@@ -109,6 +109,8 @@ entity RunPullRequests {
       state          : String(10)  not null;
       /** The commit the pull request pointed to when it was last read. */
       headCommit     : String(64)  not null;
+      /** The commit its branch left the target at, as far as ECF knows it: what its change is against. */
+      baseCommit     : String(64);
       attachedAt     : Timestamp   not null;
       attachedBy     : String(255) not null;
       readAt         : Timestamp;
@@ -531,9 +533,34 @@ entity RunPullRequestsPast {
       /** The stage whose gate it passed, and the commit that was approved and merged. */
       stage      : String(60)  not null;
       commit     : String(64)  not null;
+      /** The commit its branch left the target at: what the approved change is against. */
+      baseCommit : String(64);
       attachedAt : Timestamp   not null;
       attachedBy : String(255) not null;
       retiredAt  : Timestamp   not null;
+}
+
+/**
+ * The feature of Cloud ALM a run works for (requirement SOL-06): transport requests and
+ * deployments hang on features there. One per run.
+ */
+entity RunFeatures {
+  key run              : Association to Runs;
+      /** The id and the display id of the feature in Cloud ALM, and its title when it was set. */
+      feature          : String(36)  not null;
+      displayId        : String(40)  not null;
+      title            : String(600) not null;
+      /**
+       * `created`: ECF created it for the requirement. `taken`: a person had linked it.
+       * `named`: a contributor chose it among several. `itself`: the run is for a feature.
+       */
+      origin           : String(10)  not null;
+      setAt            : Timestamp   not null;
+      setBy            : String(255) not null;
+      /** When ECF set it to "in implementation", once code of the run was on a transport request. */
+      implementationAt : Timestamp;
+      /** What could not be written to the feature, for people. */
+      note             : String(500);
 }
 
 /**

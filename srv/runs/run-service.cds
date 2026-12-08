@@ -54,11 +54,22 @@ service RunService {
        */
       @requires: 'Contributor'
       action nameTransport(request : String(20) not null, role : String(12)) returns Runs;
+
+      /**
+       * Names the feature of Cloud ALM this run works for, among those linked to its
+       * requirement, by its display id. Needed when several are linked.
+       */
+      @requires: 'Contributor'
+      action nameFeature(feature : String(40) not null) returns Runs;
     };
 
   /** The pull request of each run, as ECF read it last, and the commit its review judged. */
   @readonly
   entity PullRequests as projection on ecf.RunPullRequests;
+
+  /** The feature of Cloud ALM each run works for. */
+  @readonly
+  entity Features as projection on ecf.RunFeatures;
 
   /** The pull requests a run worked with before the one it has now, such as the design's. */
   @readonly

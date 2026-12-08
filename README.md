@@ -11,8 +11,8 @@ engine that runs them, the review of a requirement by an AI agent, written back 
 work with GitHub as an App, the AI review of a pull request, the deployment of ABAP to a system
 with its checks, the generation of code by an AI agent in a job of the repository's pipeline, and
 the draft of a technical design by an agent, approved as a pull request. The template
-`abap-feature` joins them into one chain from requirement to code. The feature in Cloud ALM and the
-user interface follow.
+`abap-feature` joins them into one chain from requirement to code, with the feature in Cloud ALM
+the run works for. The user interface follows.
 
 - [Requirements](docs/requirements.md)
 - [Architecture and design of the first milestone](docs/architecture.md)
@@ -110,13 +110,16 @@ whose pull requests go to another branch than the default one names it when the 
 connected (`connectRepository` with `branch`). `/odata/v4/run/Artifacts` holds every review, and
 `/odata/v4/run/PullRequests` the commit the last one judged.
 
-The template `abap-change` adds the SAP system to that: after the review, ECF brings the reviewed
-commit into the sandbox of the project through ARC-1 and runs syntax check and unit tests there.
-The result is a second check in the pull request, "ECF system check". It needs:
+The template `abap-change` adds the SAP system to that: after people approved and merged the pull
+request, ECF brings the approved commit into the development system of the project through ARC-1,
+on a transport request, and runs syntax check and unit tests there. Code reaches the development
+system only after its approval; a project with a sandbox can add the same checks there before
+the approval (the place is marked in the template). The result is a second check on the commit,
+"ECF system check". It needs:
 
 - a key for deployment at ARC-1 and the role of each system (next paragraph);
-- the systems of the project, named by an administrator: `nameSapSystem` with `role` `sandbox` or
-  `development`;
+- the development system of the project, named by an administrator: `nameSapSystem` with `role`
+  `development`, and `sandbox` for a sandbox where the project has one;
 - the manifest `.ecf/manifest.yaml` on the governing branch of the repository, which names the
   package of the repository (architecture, section 7.11).
 
@@ -128,8 +131,8 @@ deployment with its report, `/odata/v4/run/DeployedObjects` what each run left i
 
 The template `abap-generate` puts an AI agent in front of that: the agent writes the change for
 the requirement, ECF commits it on a branch `ecf/<display id>-<title>` and opens the pull
-request, and the review and the system check follow. What they do not accept goes back to the
-agent with the findings. The agent works in a job of the repository's pipeline, not in the
+request; the review, the approval and the deployment of the approved commit follow. What the
+review or the development system does not accept goes back to the agent with the findings. The agent works in a job of the repository's pipeline, not in the
 backend. It needs, beside what `abap-change` needs:
 
 - the two workflows and the step program of `runner/github` in the repository, on its default
@@ -143,7 +146,11 @@ in Cloud ALM, the design, the code, its review, the sandbox check and the approv
 the backend drafts the design, reading the repository and the SAP system; ECF commits it as
 `docs/design/<display id>.md` and opens a pull request for it. Merging that pull request approves
 the design, and the code is then written to it, in a pull request of its own: a run has one pull
-request at a time. A contributor starts the design stage and the implementation stage
+request at a time. Between design and code ECF settles the feature in Cloud ALM the run works
+for: the one a person linked to the requirement, or a new one it creates and links; with several
+linked features a contributor names one (`nameFeature`). The feature gets the pull requests as
+links and is set to "in implementation" once code of the run is on a transport request
+(`/odata/v4/run/Features`). A contributor starts the design stage and the implementation stage
 (`startStage`). `/odata/v4/run/PastPullRequests` holds the pull requests a run has behind it
 (architecture, section 7.13).
 

@@ -51,6 +51,7 @@ import cds from '@sap/cds';
 import { recordAuditEvent } from '../audit/audit-store.ts';
 import { MANIFEST_PATH, readManifest, rootPackageIn } from '../git/manifest.ts';
 import { deploymentTarget, gitProvider, workItemPort } from '../ports.ts';
+import { startImplementationOfRun } from '../workitems/feature.ts';
 
 const PROJECTS = 'ecf.Projects';
 const LINKS = 'ecf.RunPullRequests';
@@ -413,10 +414,10 @@ export class SystemCheckExecutor implements StepExecutor {
     };
     const blocking: readonly Severity[] = step.blocking ?? ['error'];
 
-    const link = (await cds.tx(() =>
+    let link = (await cds.tx(() =>
       SELECT.one
         .from(LINKS)
-        .columns('repository', 'number', 'reviewedCommit', 'reviewStage')
+        .columns('repository', 'number', 'reviewedCommit', 'reviewStage', 'baseCommit')
         .where({ run_ID: request.run.id }),
     )) as
       | {
@@ -424,9 +425,32 @@ export class SystemCheckExecutor implements StepExecutor {
           number: number;
           reviewedCommit: string | null;
           reviewStage: string | null;
+          baseCommit: string | null;
         }
       | undefined;
-    if (!link) return failed(NO_PULL_REQUEST);
+    // After the approval the pull request of the run is merged and set aside. A step that
+    // comes then deploys the commit that was approved and merged, and no other (D34).
+    let approved: string | undefined;
+    if (!link) {
+      const merged = (await cds.tx(() =>
+        SELECT.one
+          .from('ecf.RunPullRequestsPast')
+          .columns('repository', 'number', 'commit', 'baseCommit')
+          .where({ run_ID: request.run.id })
+          .orderBy('retiredAt desc'),
+      )) as
+        | { repository: string; number: number; commit: string; baseCommit: string | null }
+        | undefined;
+      if (!merged) return failed(NO_PULL_REQUEST);
+      approved = merged.commit;
+      link = {
+        repository: merged.repository,
+        number: merged.number,
+        reviewedCommit: merged.commit,
+        reviewStage: null,
+        baseCommit: merged.baseCommit,
+      };
+    }
     const project = (await cds.tx(() =>
       SELECT.one.from(PROJECTS).where({ ID: request.run.project }),
     )) as ProjectRow | undefined;
@@ -449,9 +473,12 @@ export class SystemCheckExecutor implements StepExecutor {
     const pull = await repository.pullRequest(link.number);
     if (!pull) return failed(`${link.repository} no longer has the pull request ${link.number}.`);
     if (pull.state === 'closed') return failed(`The pull request ${link.number} is closed.`);
-    const commit = pull.head.commit;
-    // In a run without a review before it, this step is what judges a commit first.
-    const judgesFirst = link.reviewedCommit === null || link.reviewStage === request.stage;
+    const commit = approved ?? pull.head.commit;
+    // In a run without a review before it, this step is what judges a commit first. A commit
+    // that people approved and merged is not judged first by anything: it is deployed.
+    const judgesFirst =
+      approved === undefined &&
+      (link.reviewedCommit === null || link.reviewStage === request.stage);
     if (!judgesFirst && link.reviewedCommit !== null && link.reviewedCommit !== commit) {
       return failed(
         `The pull request points to commit ${commit.slice(0, 10)}, which ECF has not reviewed. The reviewed commit is ${link.reviewedCommit.slice(0, 10)}.`,
@@ -518,7 +545,11 @@ export class SystemCheckExecutor implements StepExecutor {
       base =
         record?.commit === commit && record.base
           ? record.base
-          : ((await repository.compare(pull.base.branch, commit)).mergeBase ?? undefined);
+          : // Once a pull request is merged, its commit is part of the target, and a
+            // comparison no longer tells where its branch left it. ECF noted that.
+            (link.baseCommit ??
+            (await repository.compare(pull.base.branch, commit)).mergeBase ??
+            undefined);
     }
     if (base === undefined) {
       return failed(
@@ -762,6 +793,10 @@ export class SystemCheckExecutor implements StepExecutor {
       return failed(
         `The deployment to ${systemName} was refused before anything was written: ${report.problems.join(' ')}`,
       );
+    }
+    // Code of the run is on a transport request: its feature is in implementation from now on.
+    if (report.outcome === 'deployed' && transport !== undefined) {
+      await startImplementationOfRun(request.run.id, request.stage, transport);
     }
     if (report.outcome === 'deployed' || report.outcome === 'unchanged') {
       // What the system holds of this run from now on.

@@ -62,10 +62,11 @@ import cds from '@sap/cds';
 import { pathOf, reviewText } from '../agents/code-review.ts';
 import { type DocumentRead, knowledgeDocuments } from '../agents/knowledge.ts';
 import { recordAuditEvent } from '../audit/audit-store.ts';
-import { commitOnBranch, pullRequestOfRun } from '../git/own-changes.ts';
+import { commitOnBranch, ownBranch, pullRequestOfRun } from '../git/own-changes.ts';
 import { gitProvider, workItemPort } from '../ports.ts';
 import { reportStepResult } from '../runs/steps.ts';
 import { renderSystemCheck, type SystemCheckRecord } from '../systems/system-check.ts';
+import { linkToFeatureOfRun } from '../workitems/feature.ts';
 
 export const CODE_CHANGE = 'code-change';
 /** What a run of the agent that did not complete left behind, kept as evidence. */
@@ -377,13 +378,19 @@ export class GenerationExecutor implements StepExecutor {
     const detail = await workItemPort()?.readDetail(request.run.workItem);
     if (!detail)
       return failed('Cloud ALM no longer has this work item, or does not show it to ECF.');
-    const branch = link?.branch ?? workBranch(request.run.workItem.displayId, detail.title);
+    const natural = workBranch(request.run.workItem.displayId, detail.title);
+    const own = link
+      ? { branch: link.branch, head: await repository.branchHead(link.branch) }
+      : await ownBranch(repository, natural);
+    if (!own) {
+      return failed(`${project.repository} holds too many branches named like ${natural}.`);
+    }
+    const { branch, head: existing } = own;
     if (branch === target) {
       return failed(
         `The change would go to ${target} itself. ECF writes to branches of its own only.`,
       );
     }
-    const existing = await repository.branchHead(branch);
     if (link && existing === null) {
       return failed(`The branch ${branch} of the run's pull request no longer exists.`);
     }
@@ -773,6 +780,15 @@ async function takeJob(
       accountable: sent.accountable,
     }),
   });
+
+  // The feature of the run, where it has one, gets the pull request of the code as a link.
+  const shown = await repository.pullRequest(pullRequest);
+  if (shown) {
+    await linkToFeatureOfRun(job.run_ID, {
+      name: `Code, pull request ${pullRequest}`,
+      url: shown.url,
+    });
+  }
 
   const record: CodeChangeRecord = {
     change: answer.change,

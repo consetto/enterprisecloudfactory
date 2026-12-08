@@ -33,6 +33,7 @@ import { unsafeSignIn } from './start-up-checks.ts';
 import { configuredDeploymentTargets, configuredSystems } from './systems/connection.ts';
 import { SystemCheckExecutor } from './systems/system-check.ts';
 import { FolderTemplates } from './templates/source.ts';
+import { FeatureExecutor } from './workitems/feature.ts';
 
 const LOG = cds.log('ecf');
 
@@ -98,6 +99,12 @@ cds.once('served', async () => {
     LOG.info('ECF may deploy to SAP systems through ARC-1', {
       systems: deploymentTargetNames().map((name) => `${name} (${deploymentTarget(name)?.role})`),
     });
+  }
+  // The feature of a run in Cloud ALM (SOL-06). Whether ECF may write there, the step says
+  // when a template with it is checked.
+  if (!stepExecutor('cloud-alm')) {
+    const url = publicUrl();
+    setStepExecutor('cloud-alm', new FeatureExecutor(url === undefined ? {} : { publicUrl: url }));
   }
   // Deployment and system checks run in the backend, without an agent (D45).
   if (!stepExecutor('check')) {

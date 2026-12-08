@@ -13,6 +13,7 @@ import { GitError } from '../git/repositories.ts';
 import { gitProvider, workItemPort } from '../ports.ts';
 import { readRunnerJobs } from '../runner/generation.ts';
 import { templateOfRevision } from '../templates/templates.ts';
+import { nameFeatureOfRun, SEVERAL_FEATURES } from '../workitems/feature.ts';
 import { runStep } from './steps.ts';
 import { applyRunEvent, type RunRow } from './store.ts';
 import { sweepRuns } from './sweep.ts';
@@ -111,6 +112,24 @@ export class RunService extends cds.ApplicationService {
         return undefined;
       });
       if (done !== undefined) return req.reject(done === 'There is no such run.' ? 404 : 409, done);
+      return answer(ID);
+    });
+
+    this.on('nameFeature', 'Runs', async (req) => {
+      const [{ ID }] = req.params as [{ ID: string }];
+      const named = String((req.data as { feature: string }).feature).trim();
+      const run = (await cds.tx(() => cds.ql.SELECT.one.from('ecf.Runs').where({ ID }))) as
+        | RunRow
+        | undefined;
+      if (!run) return req.reject(404, 'There is no such run.');
+      const state = JSON.parse(run.state) as RunState;
+      if (state.end) return req.reject(409, 'The run has ended.');
+      const refused = await nameFeatureOfRun(run, named, req.user.id);
+      if (refused !== undefined) return req.reject(409, refused);
+      // A step that failed because it could not choose runs now.
+      if (state.failure?.reason.startsWith(SEVERAL_FEATURES)) {
+        await applyRunEvent(ID, { type: 'retry' }, { kind: 'person', id: req.user.id });
+      }
       return answer(ID);
     });
 

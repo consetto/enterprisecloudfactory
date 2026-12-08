@@ -18,6 +18,54 @@ const SHOWN_PAUSE_MS = 1500;
 const LOG = cds.log('git');
 
 /**
+ * Where a branch left its target, noted while the provider can still tell: once the branch is
+ * merged, a comparison finds its own commit. Nothing when the provider cannot be asked now; a
+ * step that needs it then asks again.
+ */
+export async function baseOf(
+  repository: GitRepository,
+  target: string,
+  commit: string,
+): Promise<string | null> {
+  try {
+    return (await repository.compare(target, commit)).mergeBase;
+  } catch (error) {
+    LOG.warn('where a branch left its target could not be read', {
+      repository: repository.name,
+      commit,
+      reason: (error as Error).message.slice(0, 300),
+    });
+    return null;
+  }
+}
+
+/** How many branches ECF tries for one work item before it gives up. */
+const MAX_BRANCHES = 20;
+
+/**
+ * The branch ECF works on for a work item, starting from the name it would give it.
+ *
+ * A branch with an open pull request is continued. A branch that exists without one has had its
+ * pull request merged or closed, or never got one: ECF leaves it as it is and takes the next
+ * name, `<name>-2` and so on, so that work that follows a merge starts from the target again.
+ *
+ * @returns The branch and the commit it points to, or nothing for a branch that does not exist yet.
+ */
+export async function ownBranch(
+  repository: GitRepository,
+  natural: string,
+): Promise<{ branch: string; head: string | null } | undefined> {
+  for (let number = 1; number <= MAX_BRANCHES; number += 1) {
+    const branch = number === 1 ? natural : `${natural}-${number}`;
+    const head = await repository.branchHead(branch);
+    if (head === null) return { branch, head: null };
+    const pulls = await repository.pullRequestsOf(branch);
+    if (pulls.some((pull) => pull.state === 'open')) return { branch, head };
+  }
+  return undefined;
+}
+
+/**
  * Adds one commit to a branch, creating the branch from the commit the work was done on when it
  * does not exist yet.
  *
@@ -94,6 +142,7 @@ export async function pullRequestOfRun(
         body: input.body,
       }));
     number = pull.number;
+    const base = await baseOf(repository, input.target, input.commit);
     await cds.tx(async () => {
       await UPSERT.into(LINKS).entries({
         run_ID: input.run,
@@ -103,6 +152,7 @@ export async function pullRequestOfRun(
         url: pull.url,
         state: pull.state,
         headCommit: input.commit,
+        baseCommit: base,
         attachedAt: new Date().toISOString(),
         attachedBy: 'run-engine',
         readAt: null,

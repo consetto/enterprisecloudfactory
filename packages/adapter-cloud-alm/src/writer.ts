@@ -10,10 +10,41 @@
  * accepts the same link twice, so ECF looks first; the call for tags takes the whole list, so ECF
  * reads the list just before; and none of the three moves the change time of the task.
  */
-import { type CalmClients, isGuid, UnexpectedResponseError } from '@consetto/calm-client';
-import type { WebLink, WorkItemRef, WorkItemWriter } from '@ecf/core';
+import {
+  ApiError,
+  type CalmClients,
+  isGuid,
+  odataString,
+  UnexpectedResponseError,
+} from '@consetto/calm-client';
+import type { LinkedFeature, NewFeature, WebLink, WorkItemRef, WorkItemWriter } from '@ecf/core';
 
 type CloudAlmRecord = Record<string, unknown>;
+
+/** The name under which ECF marks the features it creates. */
+const MARKER_NAME = 'Enterprise Cloud Factory';
+/**
+ * The statuses of a feature, as the Features interface writes them, in the order a feature
+ * passes them. `IN_REALIZATION` is what the user interface calls "In Implementation". Checked on
+ * a tenant on 2026-12-08: a feature goes from CREATED to IN_REALIZATION and not back, and not
+ * from CREATED to IN_TESTING.
+ */
+const BEFORE_IMPLEMENTATION = ['CREATED', 'NOT_PLANNED'];
+const IN_IMPLEMENTATION = 'IN_REALIZATION';
+
+/** A feature of Cloud ALM as far as ECF works with it. */
+export function linkedFeature(record: unknown): LinkedFeature {
+  const row = record as CloudAlmRecord | undefined;
+  if (typeof row?.uuid !== 'string' || typeof row.displayId !== 'string') {
+    throw new UnexpectedResponseError('Cloud ALM did not return a feature');
+  }
+  return {
+    id: row.uuid,
+    displayId: row.displayId,
+    title: typeof row.title === 'string' ? row.title : '',
+    status: typeof row.statusCode === 'string' ? row.statusCode : '',
+  };
+}
 
 function taskId(ref: WorkItemRef): string {
   if (ref.kind !== 'task') {
@@ -65,7 +96,69 @@ export class CloudAlmWriter implements WorkItemWriter {
     return typeof found?.id === 'string' ? found.id : undefined;
   }
 
+  async createFeature(feature: NewFeature): Promise<LinkedFeature> {
+    if (!isGuid(feature.projectId)) throw new TypeError('not a project id of Cloud ALM');
+    const created = await this.clients.create('features', 'Features', {
+      title: feature.title.slice(0, 600),
+      projectId: feature.projectId,
+      description: feature.description,
+      ...(feature.priority === null ? {} : { priorityCode: feature.priority }),
+      ...(feature.release === null ? {} : { releaseId: feature.release }),
+      ...(feature.scope === null ? {} : { scopeId: feature.scope }),
+      toExternalReferences: [{ id: feature.marker, name: MARKER_NAME }],
+      toURLReferences: feature.links.map((link) => ({
+        name: link.name.slice(0, 255),
+        url: link.url,
+      })),
+    });
+    return linkedFeature(created);
+  }
+
+  async assignFeature(task: WorkItemRef, featureId: string): Promise<void> {
+    const id = taskId(task);
+    if (!isGuid(featureId)) throw new TypeError(`not a feature id of Cloud ALM: "${featureId}"`);
+    // Cloud ALM refuses the same link twice, so ECF looks first and does not rely on the refusal.
+    const linked = listOf(
+      await this.clients.getRest('tasks', `/tasks/${id}/featureAssignments`),
+      'the features of a task',
+    );
+    if (linked.some((row) => row.featureId === featureId)) return;
+    await this.clients.create('tasks', `tasks/${id}/featureAssignments`, { featureId });
+  }
+
+  async startImplementation(featureId: string): Promise<'set' | 'already' | { refused: string }> {
+    if (!isGuid(featureId)) throw new TypeError(`not a feature id of Cloud ALM: "${featureId}"`);
+    const now = linkedFeature(await this.clients.getOData('features', 'Features', featureId));
+    if (!BEFORE_IMPLEMENTATION.includes(now.status)) return 'already';
+    try {
+      await this.clients.updateOData('features', 'Features', featureId, {
+        statusCode: IN_IMPLEMENTATION,
+      });
+      return 'set';
+    } catch (error) {
+      // A status Cloud ALM does not let a feature leave this way is an answer, not a fault.
+      if (error instanceof ApiError && error.status === 400) return { refused: error.message };
+      throw error;
+    }
+  }
+
+  private async ensureFeatureLink(featureId: string, link: WebLink): Promise<void> {
+    if (!isGuid(featureId)) throw new TypeError(`not a feature id of Cloud ALM: "${featureId}"`);
+    const page = (await this.clients.listOData('features', 'URLReferences', {
+      // The id of the feature is a text in this entity of the Features interface.
+      filter: `parent_uuid eq ${odataString(featureId)}`,
+      select: 'url',
+    })) as { value?: unknown } | undefined;
+    const existing = listOf(page?.value, 'the links of a feature');
+    if (existing.some((row) => row.url === link.url)) return;
+    await this.clients.create('features', `Features/${featureId}/toURLReferences`, {
+      name: link.name.slice(0, 255),
+      url: link.url,
+    });
+  }
+
   async ensureLink(ref: WorkItemRef, link: WebLink): Promise<void> {
+    if (ref.kind === 'feature') return this.ensureFeatureLink(ref.id, link);
     const id = taskId(ref);
     const existing = listOf(
       await this.clients.getRest('tasks', `/tasks/${id}/references`),

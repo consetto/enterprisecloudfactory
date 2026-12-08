@@ -1,15 +1,17 @@
 # ABAP change by an agent: an AI agent writes the change for a requirement in a job of the
 # repository's pipeline, ECF commits it and opens the pull request, another agent reviews it,
-# ECF brings the reviewed commit into the sandbox of the project and runs the system's checks,
-# and people approve and merge in the pull request.
+# and people approve and merge in the pull request. ECF then brings the approved commit into the
+# development system, on a transport request, and runs the system's checks there.
 #
-# What the review or the system does not accept goes back to the agent, with the findings, for
-# as many rounds as the first stage allows. A commit a person adds to the pull request is
-# reviewed and checked like the agent's, and not rewritten by it.
+# What the review does not accept goes back to the agent, with the findings, for as many rounds
+# as the first stage allows. A commit a person adds to the pull request is reviewed like the
+# agent's, and not rewritten by it. Code reaches the development system only after people
+# approved it; a project with a sandbox can have the system's checks before that as well.
 #
 # What the installation needs: the two pipelines ECF delivers on the default branch of the
 # repository, with a model key as a secret of the pipeline; the manifest .ecf/manifest.yaml on
-# the governing branch of the project; and a sandbox, named by an administrator. A contributor
+# the governing branch of the project; and the development system of the project, named by an
+# administrator. A contributor
 # starts the first stage and answers for what the agent writes.
 schema: ecf/template/v1
 id: abap-generate
@@ -64,21 +66,24 @@ stages:
     gate:
       onReject: { returnTo: implementation }
 
-  - id: system-check
-    name: Deployment to the sandbox and system checks
-    maxRounds: 6
-    steps:
-      - id: system
-        name: Deploy and check
-        type: check
-        checks: [syntax, abap-unit]
-        target: sandbox
-        blocking: [error]
-        publish: { store: pull-request, as: [check] }
-        limits: { time: 30m }
-    # What the system does not take goes back to the agent as well.
-    gate:
-      onReject: { returnTo: implementation }
+  # Where the project has a sandbox, add its check here, before people approve: ECF then brings
+  # the reviewed commit into the sandbox and runs the system's checks, and what the system does
+  # not take is repaired before anyone is asked. Without a sandbox the system's answer comes
+  # with the deployment after the approval.
+  #
+  #  - id: system-check
+  #    name: Deployment to the sandbox and system checks
+  #    maxRounds: 6
+  #    steps:
+  #      - id: system
+  #        type: check
+  #        checks: [syntax, abap-unit]
+  #        target: sandbox
+  #        blocking: [error]
+  #        publish: { store: pull-request, as: [check] }
+  #        limits: { time: 30m }
+  #    gate:
+  #      onReject: { returnTo: implementation }
 
   - id: approval
     name: Approval in the pull request
@@ -86,3 +91,24 @@ stages:
       approval: { channel: pull-request, by: Approver, count: 1 }
       onReject: stop
       timeLimit: 14d
+
+  # The approved code goes into the development system: only the commit that people approved and
+  # merged, on a transport request of the work item. ECF creates the request (transport: ecf),
+  # or a contributor names the one Cloud ALM created for the feature (transport: cloud-alm).
+  - id: delivery
+    name: Deployment to the development system
+    maxRounds: 3
+    steps:
+      - id: deliver
+        name: Deploy the approved commit and check it
+        type: check
+        checks: [syntax, abap-unit]
+        target: development
+        # The statuses of the requirement that allow the deployment, as Cloud ALM returns them.
+        workItemStatus: [CIPREQUINP]
+        transport: ecf
+        blocking: [error]
+        publish: { store: pull-request, as: [check] }
+        limits: { time: 30m }
+    gate:
+      onReject: { returnTo: implementation }

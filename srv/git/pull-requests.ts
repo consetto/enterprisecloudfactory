@@ -16,6 +16,7 @@ import { recordAuditEvent } from '../audit/audit-store.ts';
 import { applyRunEvent, ENGINE, type RunRow } from '../runs/store.ts';
 import { NO_PULL_REQUEST } from '../systems/system-check.ts';
 import { templateOfRevision } from '../templates/templates.ts';
+import { baseOf } from './own-changes.ts';
 import { GitError, mappedAccounts } from './repositories.ts';
 
 const RUNS = 'ecf.Runs';
@@ -74,6 +75,11 @@ export async function attachPullRequest(
     );
   }
   if (existing) return;
+  const base = await baseOf(
+    provider.repository(project.repository),
+    pull.base.branch,
+    pull.head.commit,
+  );
   await cds.tx(async () => {
     await UPSERT.into(LINKS).entries({
       run_ID: runId,
@@ -83,6 +89,7 @@ export async function attachPullRequest(
       url: pull.url,
       state: pull.state,
       headCommit: pull.head.commit,
+      baseCommit: base,
       attachedAt: new Date().toISOString(),
       attachedBy: person,
       readAt: null,
@@ -234,7 +241,13 @@ export async function readPullRequests(
         ) {
           await cds.tx(async () => {
             const kept = (await SELECT.one.from(LINKS).where({ run_ID: link.run_ID })) as
-              | { attachedAt: string; attachedBy: string; branch: string; url: string }
+              | {
+                  attachedAt: string;
+                  attachedBy: string;
+                  branch: string;
+                  url: string;
+                  baseCommit: string | null;
+                }
               | undefined;
             if (!kept) return;
             await INSERT.into('ecf.RunPullRequestsPast').entries({
@@ -246,6 +259,7 @@ export async function readPullRequests(
               url: kept.url,
               stage: state.stage,
               commit: verdict.revision,
+              baseCommit: kept.baseCommit,
               attachedAt: kept.attachedAt,
               attachedBy: kept.attachedBy,
               retiredAt: new Date().toISOString(),

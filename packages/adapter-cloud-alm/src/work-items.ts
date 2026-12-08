@@ -9,6 +9,7 @@ import {
   type CalmClients,
   isGuid,
   type ODataCollection,
+  odataString,
   UnexpectedResponseError,
 } from '@consetto/calm-client';
 import {
@@ -16,6 +17,7 @@ import {
   type FieldValue,
   isTimestamp,
   type KnowledgeDocument,
+  type LinkedFeature,
   type WorkItem,
   type WorkItemDetail,
   type WorkItemKind,
@@ -26,7 +28,7 @@ import {
   type WorkItemWriter,
 } from '@ecf/core';
 import { readFeatureDetail, readKnowledgeDocument, readTaskDetail } from './detail.ts';
-import { CloudAlmWriter } from './writer.ts';
+import { CloudAlmWriter, linkedFeature } from './writer.ts';
 
 /** Rows asked for per request. */
 export const PAGE_SIZE = 500;
@@ -175,6 +177,48 @@ export class CloudAlmWorkItems implements WorkItemPort {
 
   readDocument(id: string): Promise<KnowledgeDocument | undefined> {
     return readKnowledgeDocument(this.clients, id);
+  }
+
+  private async feature(id: string): Promise<LinkedFeature | undefined> {
+    if (!isGuid(id)) return undefined;
+    try {
+      return linkedFeature(await this.clients.getOData('features', 'Features', id));
+    } catch (error) {
+      if (error instanceof ApiError && (error.status === 404 || error.status === 403)) {
+        return undefined;
+      }
+      throw error;
+    }
+  }
+
+  async featuresOf(task: WorkItemRef): Promise<readonly LinkedFeature[]> {
+    if (task.kind !== 'task' || !isGuid(task.id)) return [];
+    const rows = await this.clients.getRest('tasks', `/tasks/${task.id}/featureAssignments`);
+    if (!Array.isArray(rows)) {
+      throw new UnexpectedResponseError('Cloud ALM did not return the features of a task');
+    }
+    const features: LinkedFeature[] = [];
+    for (const row of rows as CloudAlmRecord[]) {
+      const found =
+        typeof row?.featureId === 'string' ? await this.feature(row.featureId) : undefined;
+      if (found) features.push(found);
+    }
+    return features;
+  }
+
+  async featureMarked(marker: string): Promise<LinkedFeature | undefined> {
+    const page = (await this.clients.listOData('features', 'ExternalReferences', {
+      filter: `id eq ${odataString(marker)}`,
+    })) as ODataCollection<unknown> | undefined;
+    if (!Array.isArray(page?.value)) {
+      throw new UnexpectedResponseError('Cloud ALM did not return a list of external references');
+    }
+    for (const row of page.value as CloudAlmRecord[]) {
+      const found =
+        typeof row?.parent_uuid === 'string' ? await this.feature(row.parent_uuid) : undefined;
+      if (found) return found;
+    }
+    return undefined;
   }
 
   async findProject(projectId: string): Promise<WorkItemProject | undefined> {
