@@ -9,8 +9,10 @@ first milestone is under way. Built so far: the workspace and its quality gates,
 PostgreSQL, the audit record, the reading of work items from Cloud ALM, process templates with the
 engine that runs them, the review of a requirement by an AI agent, written back to Cloud ALM, the
 work with GitHub as an App, the AI review of a pull request, the deployment of ABAP to a system
-with its checks, and the generation of code by an AI agent in a job of the repository's pipeline.
-The design stage and the user interface follow.
+with its checks, the generation of code by an AI agent in a job of the repository's pipeline, and
+the draft of a technical design by an agent, approved as a pull request. The template
+`abap-feature` joins them into one chain from requirement to code. The feature in Cloud ALM and the
+user interface follow.
 
 - [Requirements](docs/requirements.md)
 - [Architecture and design of the first milestone](docs/architecture.md)
@@ -136,6 +138,15 @@ backend. It needs, beside what `abap-change` needs:
 
       curl -u contributor: -H 'content-type: application/json' -d '{}' \
         "http://localhost:4004/odata/v4/run/Runs(<run id>)/startStage"
+The template `abap-feature` is the whole chain: the review of the requirement with its approval
+in Cloud ALM, the design, the code, its review, the sandbox check and the approval. An agent in
+the backend drafts the design, reading the repository and the SAP system; ECF commits it as
+`docs/design/<display id>.md` and opens a pull request for it. Merging that pull request approves
+the design, and the code is then written to it, in a pull request of its own: a run has one pull
+request at a time. A contributor starts the design stage and the implementation stage
+(`startStage`). `/odata/v4/run/PastPullRequests` holds the pull requests a run has behind it
+(architecture, section 7.13).
+
 ECF reads the job every 20 seconds (`ecf.git.readJobsEvery`). `ecf.runner` names the model the
 agent is started with (`model`, `claude-sonnet-5-5` when not set), the files of the two workflows
 (`pipeline`, `agentPipeline`) and, optionally, the commit of the agent workflow this installation

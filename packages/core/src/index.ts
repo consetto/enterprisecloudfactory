@@ -29,6 +29,14 @@ export {
   type TokenUsage,
 } from './agents/cost.ts';
 export {
+  DESIGN_OBJECT_CHANGES,
+  DESIGN_SCHEMA,
+  type Design,
+  type DesignContext,
+  readDesign,
+  renderDesign,
+} from './agents/design.ts';
+export {
   type AgentAnswer,
   AgentFailure,
   type AgentFailureKind,
@@ -110,6 +118,9 @@ export type {
 export {
   type CommitWords,
   commitMessage,
+  type DesignPullRequestWords,
+  designBranch,
+  designPullRequestBody,
   type PullRequestWords,
   pullRequestBody,
   pullRequestTitle,

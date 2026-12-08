@@ -554,7 +554,7 @@ describe('what ECF does not take from a job', () => {
     await readRunnerJobs(git);
     await runOf(context.item, 'failed');
     expect(await reasonOf(context.run.ID)).toContain(
-      'got another commit while the agent worked. Its change was not committed; a retry works on the new commit.',
+      'got another commit in the meantime. Nothing was committed; a retry works on the new commit.',
     );
     expect(git.commits).toEqual([]);
     expect(await artifacts(context.run.ID, 'code-change-partial')).toHaveLength(1);

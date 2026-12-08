@@ -145,12 +145,6 @@ export function validateTemplate(
           );
         }
         if (step.artifact) {
-          if (step.runs !== 'runner') {
-            problem(
-              [...stepAt, 'runs'],
-              `Step "${step.id}" writes to git, so it runs in the runner, not in the backend.`,
-            );
-          }
           checkArtifactPath(step.artifact.path, [...stepAt, 'artifact', 'path'], problem);
         }
         if (step.design !== undefined) {
@@ -160,6 +154,7 @@ export function validateTemplate(
           step.limits?.turns !== undefined &&
           step.sapSystem === undefined &&
           step.result !== 'code-review' &&
+          step.result !== 'design' &&
           step.runs !== 'runner'
         ) {
           problem(

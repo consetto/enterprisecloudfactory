@@ -141,7 +141,7 @@ const differenceGuidance = (differences: SystemComparison['differences']) =>
   ].join('\n\n');
 
 /** The path of a file in the repository, with the placeholders of the template filled. */
-function pathOf(pattern: string, request: StepRequest): string {
+export function pathOf(pattern: string, request: StepRequest): string {
   const values: Record<string, string> = {
     'workItem.displayId': request.run.workItem.displayId,
     'workItem.id': request.run.workItem.id,
@@ -150,7 +150,8 @@ function pathOf(pattern: string, request: StepRequest): string {
   return pattern.replace(/\{([^{}]+)\}/g, (whole, name: string) => values[name] ?? whole);
 }
 
-function reviewText(review: RequirementReview): string {
+/** What the review of a requirement found, as material for a later agent. */
+export function reviewText(review: RequirementReview): string {
   return [
     `Verdict: ${review.verdict}. Approach: ${review.approach.kind}.`,
     review.summary,

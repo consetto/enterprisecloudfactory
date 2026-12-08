@@ -126,3 +126,41 @@ export function pullRequestBody(words: PullRequestWords): string {
     'Enterprise Cloud Factory committed the change and opened this pull request. It never merges: review and merge are for people.',
   ].join('\n');
 }
+
+export interface DesignPullRequestWords {
+  readonly displayId: string;
+  /** The file of the design in the repository. */
+  readonly path: string;
+  readonly summary: string;
+  readonly openPoints: readonly string[];
+  readonly accountable: string | null;
+}
+
+/** The branch of the design of a work item: its pull request is merged before code is written. */
+export function designBranch(displayId: string, title: string): string {
+  return `${workBranch(displayId, title)}-design`;
+}
+
+/** The description of the pull request ECF opens for a drafted design, in Markdown. */
+export function designPullRequestBody(words: DesignPullRequestWords): string {
+  return [
+    `This design was drafted by an AI agent for the work item ${inert(words.displayId, 60)}.` +
+      (words.accountable ? ` ${inert(words.accountable, 120)} answers for it.` : ''),
+    '',
+    '**What it proposes**',
+    '',
+    inert(words.summary, 1500),
+    ...(words.openPoints.length > 0
+      ? [
+          '',
+          "**Open points, by the agent's account**",
+          '',
+          ...words.openPoints.slice(0, 30).map((entry) => `- ${inert(entry, 500)}`),
+        ]
+      : []),
+    '',
+    `Merging this pull request approves the design in ${inert(words.path, 200)}: the code is then written to it. Comment on its lines, or change the file here, before you merge. Closing it without a merge stops the run.`,
+    '',
+    'Enterprise Cloud Factory committed the file and opened this pull request. It never merges: review and merge are for people.',
+  ].join('\n');
+}

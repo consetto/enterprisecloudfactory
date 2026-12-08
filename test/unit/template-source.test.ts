@@ -86,6 +86,7 @@ describe('the templates delivered with ECF', () => {
     const names = await source.list();
     expect(names).toEqual([
       'abap-change',
+      'abap-feature',
       'abap-generate',
       'approval-only',
       'code-review',

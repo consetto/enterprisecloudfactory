@@ -15,6 +15,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { classXml, settings } from '../../packages/abapgit/test/fixture.ts';
 import { BackendAgents } from '../../srv/agents/backend.ts';
 import { CHECK_NAME, CodeReviewExecutor } from '../../srv/agents/code-review.ts';
+import { DesignExecutor } from '../../srv/agents/design.ts';
 import { RequirementReviewExecutor } from '../../srv/agents/requirement-review.ts';
 import { readPullRequests } from '../../srv/git/pull-requests.ts';
 import {
@@ -284,6 +285,7 @@ beforeEach(() => {
     new BackendAgents(
       new RequirementReviewExecutor(agent),
       new CodeReviewExecutor(agent, { publicUrl: 'https://ecf.example.com' }),
+      new DesignExecutor(agent),
     ),
   );
 });

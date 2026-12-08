@@ -60,6 +60,10 @@ service RunService {
   @readonly
   entity PullRequests as projection on ecf.RunPullRequests;
 
+  /** The pull requests a run worked with before the one it has now, such as the design's. */
+  @readonly
+  entity PastPullRequests as projection on ecf.RunPullRequestsPast;
+
   /** The jobs agents worked in for a run, in the pipeline of the git provider. */
   @readonly
   entity RunnerJobs as projection on ecf.RunnerJobs excluding { task };

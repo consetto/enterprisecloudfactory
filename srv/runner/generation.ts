@@ -59,8 +59,10 @@ import {
   TASK_SCHEMA,
 } from '@ecf/step-runner';
 import cds from '@sap/cds';
+import { pathOf, reviewText } from '../agents/code-review.ts';
 import { type DocumentRead, knowledgeDocuments } from '../agents/knowledge.ts';
 import { recordAuditEvent } from '../audit/audit-store.ts';
+import { commitOnBranch, pullRequestOfRun } from '../git/own-changes.ts';
 import { gitProvider, workItemPort } from '../ports.ts';
 import { reportStepResult } from '../runs/steps.ts';
 import { renderSystemCheck, type SystemCheckRecord } from '../systems/system-check.ts';
@@ -86,9 +88,6 @@ const JOB_OVERHEAD_SECONDS = 240;
 const MAX_RESULT_BYTES = 32 * 1024 * 1024;
 /** The patch kept with the step is cut at this length. */
 const MAX_KEPT_PATCH = 200_000;
-/** How often and how long apart ECF looks whether the pull request shows its commit. */
-const SHOWN_ATTEMPTS = 30;
-const SHOWN_PAUSE_MS = 1500;
 /** An instance that began taking a result and gave no sign for this long is taken to be gone. */
 const TAKING_GRACE_MS = 5 * 60_000;
 
@@ -171,17 +170,6 @@ export interface CodeChangeRecord {
 
 const failed = (reason: string): StepResult => ({ outcome: 'failed', reason });
 
-/** What a review of the requirement found, as material for the agent. */
-function requirementReviewText(review: RequirementReview): string {
-  return [
-    `Verdict: ${review.verdict}. Approach: ${review.approach}.`,
-    review.summary,
-    ...review.findings.map(
-      (finding) => `- [${finding.severity}] ${finding.title}: ${finding.detail}`,
-    ),
-  ].join('\n');
-}
-
 /** What a review of the code found, as material for the agent that repairs it. */
 function codeReviewText(review: CodeReview): string {
   const place = (path: string | null, line: number | null) =>
@@ -248,6 +236,7 @@ export class GenerationExecutor implements StepExecutor {
     step: AgentStep,
     head: string,
     existing: boolean,
+    design: string | undefined,
   ): Promise<{ role: string; prompt: string; title: string; documents: DocumentRead[] } | string> {
     const { SELECT } = cds.ql;
     const file = async (path: string) => {
@@ -288,7 +277,7 @@ export class GenerationExecutor implements StepExecutor {
     if (reviewed) {
       sections.push({
         title: 'What the AI review of the requirement found in this run',
-        text: requirementReviewText(JSON.parse(reviewed.content) as RequirementReview),
+        text: reviewText(JSON.parse(reviewed.content) as RequirementReview),
         untrusted: true,
       });
     }
@@ -337,6 +326,9 @@ export class GenerationExecutor implements StepExecutor {
       existing
         ? 'The working copy is the branch of this work item: it already holds a change for it.'
         : 'The working copy is the branch the change will go to; nothing was changed for this work item yet.',
+      design === undefined
+        ? ''
+        : `The approved design is the file ${design} in the working copy. Implement what it says. Where it and the requirement differ, follow the design and say so among your assumptions. Do not change that file.`,
       feedback > 0
         ? 'Sections titled "To repair" say what checks after the last change found. Repair what they found, keep what was right, and do not start over.'
         : '',
@@ -397,11 +389,19 @@ export class GenerationExecutor implements StepExecutor {
     }
     const head = existing ?? governing;
 
+    // The approved design, where the template names one: a file of the commit the agent works on.
+    const design = step.design === undefined ? undefined : pathOf(step.design, request);
+    if (design !== undefined && (await repository.file(head, design)) === null) {
+      return failed(
+        `The template names the approved design ${design}, and the commit ${head.slice(0, 10)} the agent would work on has no such file.`,
+      );
+    }
     const gathered = await this.gather(
       request,
       step,
       head,
       existing !== null && existing !== governing,
+      design,
     );
     if (typeof gathered === 'string') return failed(gathered);
     const seconds = Math.max(60, Math.floor(stepTimeLimitMs(step) / 1000) - JOB_OVERHEAD_SECONDS);
@@ -582,7 +582,7 @@ async function takeJob(
   settings: RunnerSettings,
   job: JobRow,
 ): Promise<'waiting' | 'taken' | 'failed' | 'abandoned'> {
-  const { SELECT, INSERT, UPDATE, UPSERT } = cds.ql;
+  const { SELECT, INSERT, UPDATE } = cds.ql;
   const at = { run_ID: job.run_ID, stage: job.stage, round: job.round, step: job.step };
   const end = (state: JobRow['state'], note: string | null, more: Partial<JobRow> = {}) =>
     cds.tx(() =>
@@ -734,18 +734,9 @@ async function takeJob(
   const words = await runWords(job.run_ID);
   let commit = job.commit;
   if (commit === null) {
-    let head = await repository.branchHead(job.branch);
-    if (head === null) {
-      const created = await repository.createBranch(job.branch, job.headCommit);
-      if (!created.ok) {
-        const reason = `The branch ${job.branch} could not be created: ${created.message}`;
-        return fail(`${reason}${await keepPartial('refused', reason)}`);
-      }
-      head = job.headCommit;
-    }
-    const written = await repository.commit({
+    const written = await commitOnBranch(repository, {
       branch: job.branch,
-      expectedHead: job.headCommit,
+      head: job.headCommit,
       message: commitMessage({
         displayId: words.displayId,
         summary: answer.change.summary,
@@ -758,81 +749,36 @@ async function takeJob(
       }),
       changes: returned.changes,
     });
-    if (!written.ok) {
-      const reason =
-        written.reason === 'head-moved' || head !== job.headCommit
-          ? `The branch ${job.branch} got another commit while the agent worked. Its change was not committed; a retry works on the new commit.`
-          : `The change could not be committed to ${job.branch}: ${written.message}`;
-      return fail(`${reason}${await keepPartial('refused', reason)}`);
+    if ('refused' in written) {
+      return fail(`${written.refused}${await keepPartial('refused', written.refused)}`);
     }
     commit = written.commit;
     await cds.tx(() => UPDATE.entity(JOBS).set({ commit }).where({ stepKey: job.stepKey }));
   }
 
-  // The pull request of the run: the one it has, an open one of the branch, or a new one.
-  const shown = async (number: number) => {
-    // The provider shows a new commit in the pull request a moment after the branch has it.
-    // The steps that follow judge the commit the pull request shows, so they start after that.
-    for (let attempt = 0; attempt < SHOWN_ATTEMPTS; attempt += 1) {
-      if ((await repository.pullRequest(number))?.head.commit === commit) return;
-      await new Promise((resolve) => setTimeout(resolve, SHOWN_PAUSE_MS));
-    }
-    LOG.warn('the pull request does not show the commit of ECF yet', { number, commit });
-  };
-  let link = (await cds.tx(() =>
-    SELECT.one.from(LINKS).columns('number').where({ run_ID: job.run_ID }),
-  )) as { number: number } | undefined;
-  if (!link) {
-    const detail = await workItemPort()?.readDetail(words.workItem);
-    const pull =
-      (await repository.pullRequestsOf(job.branch)).find((entry) => entry.state === 'open') ??
-      (await repository.openPullRequest({
-        head: job.branch,
-        base: job.target,
-        title: pullRequestTitle({ displayId: words.displayId, title: detail?.title ?? '' }),
-        body: pullRequestBody({
-          displayId: words.displayId,
-          title: detail?.title ?? '',
-          summary: answer.change.summary,
-          notDone: answer.change.notDone,
-          assumptions: answer.change.assumptions,
-          accountable: sent.accountable,
-        }),
-      }));
-    await cds.tx(async () => {
-      await UPSERT.into(LINKS).entries({
-        run_ID: job.run_ID,
-        repository: job.repository,
-        number: pull.number,
-        branch: job.branch,
-        url: pull.url,
-        state: pull.state,
-        headCommit: commit,
-        attachedAt: new Date().toISOString(),
-        attachedBy: 'run-engine',
-        readAt: null,
-        note: null,
-      });
-      await recordAuditEvent({
-        actor: { kind: 'system', id: 'run-engine' },
-        action: 'run.pull-request-attached',
-        subject: { type: 'run', id: job.run_ID },
-        details: { stage: job.stage, repository: job.repository, number: pull.number, commit },
-      });
-    });
-    link = { number: pull.number };
-  } else {
-    await cds.tx(() =>
-      UPDATE.entity(LINKS).set({ headCommit: commit }).where({ run_ID: job.run_ID }),
-    );
-  }
-  await shown(link.number);
+  const detail = await workItemPort()?.readDetail(words.workItem);
+  const pullRequest = await pullRequestOfRun(repository, {
+    run: job.run_ID,
+    stage: job.stage,
+    branch: job.branch,
+    target: job.target,
+    commit,
+    title: pullRequestTitle({ displayId: words.displayId, title: detail?.title ?? '' }),
+    body: pullRequestBody({
+      displayId: words.displayId,
+      title: detail?.title ?? '',
+      summary: answer.change.summary,
+      notDone: answer.change.notDone,
+      assumptions: answer.change.assumptions,
+      accountable: sent.accountable,
+    }),
+  });
 
   const record: CodeChangeRecord = {
     change: answer.change,
     repository: job.repository,
     branch: job.branch,
-    pullRequest: link.number,
+    pullRequest,
     base: job.headCommit,
     commit,
     files: returned.changes.map((change) => ({

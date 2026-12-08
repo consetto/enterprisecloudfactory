@@ -517,6 +517,26 @@ entity Publications {
 }
 
 /**
+ * A pull request a run worked with before the one it has now. A run has one pull request at a
+ * time: when a pull request passes its gate by being merged and the run goes on, as the design's
+ * does before code is written, it is kept here, and the run is free for the next.
+ */
+entity RunPullRequestsPast {
+  key ID         : UUID;
+      run        : Association to Runs not null;
+      repository : String(200) not null;
+      number     : Integer     not null;
+      branch     : String(200) not null;
+      url        : String(500) not null;
+      /** The stage whose gate it passed, and the commit that was approved and merged. */
+      stage      : String(60)  not null;
+      commit     : String(64)  not null;
+      attachedAt : Timestamp   not null;
+      attachedBy : String(255) not null;
+      retiredAt  : Timestamp   not null;
+}
+
+/**
  * A job ECF started in a pipeline of the git provider, for a step an agent carries out in the
  * runner (architecture, section 7.4). One per attempt of a step. ECF reads the run of the
  * pipeline at intervals and takes the result once: the change, committed, and the pull request.

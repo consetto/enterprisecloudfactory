@@ -75,7 +75,7 @@ describe('validating a template', () => {
       {
         path: ['stages', 1, 'steps', 0, 'result'],
         message:
-          'No result definition is called "nothing". Known: "requirement-review", "code-review", "code-change", "design" and "code".',
+          'No result definition is called "nothing". Known: "requirement-review", "code-review", "design", "code-change" and "code".',
       },
     ]);
   });
@@ -206,13 +206,12 @@ describe('validating a template', () => {
     expect(messages(withPath('docs/{run.id}/{workItem.id}.md'))).toEqual([]);
   });
 
-  it('runs a step that writes to git in the runner', () => {
+  it('lets a step that writes a file to git run in the backend, as the design draft does', () => {
+    // The backend reads the repository and the SAP system; ECF commits the file (point 71).
     const template = changed((t) => {
       (t.stages[1]?.steps?.[0] as { runs: string }).runs = 'backend';
     });
-    expect(messages(template)).toEqual([
-      'Step "draft" writes to git, so it runs in the runner, not in the backend.',
-    ]);
+    expect(messages(template)).toEqual([]);
   });
 
   describe('routing', () => {

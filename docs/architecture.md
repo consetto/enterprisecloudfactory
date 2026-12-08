@@ -1032,8 +1032,7 @@ covered by tests:
 - After ECF's commit of the second round, GitHub showed the old commit in the pull request for a
   moment, and the review judged that one. ECF now waits for the pull request to show its commit.
 
-Not built: the design stage, which is to use the same mechanics (section 11, point 66); the
-report of the job with its identity token; a container image for the step; a self-hosted runner;
+Not built: the report of the job with its identity token; a container image for the step; a self-hosted runner;
 offline checks of ECF's own beyond abaplint as a command for the agent (work package 8); the
 tool for an agent to try its change in the sandbox (D46); stopping the job at the provider when
 its run is cancelled, so that such a job runs to its end and its result is not read; storing the
@@ -1041,6 +1040,45 @@ transcript in ECF, which stays with the run of the pipeline for 30 days; provide
 GitHub. A repository whose workflows live in another, private repository of the organisation
 cannot fetch the step program with the token of the job: the workflows and the step program are
 in the repository itself, or in one the job can read.
+
+### 7.13 The design stage
+
+Built on 2026-12-08, after the product owner decided two points anew (section 11, points 70 and
+71). An agent step with `mode: generate`, the result `design` and an `artifact` in git drafts the
+technical design for a requirement (SOL-01), and ECF proposes it as a pull request (SOL-03).
+
+| Question | As built |
+| --- | --- |
+| Where does the agent work? | In the backend, like the reviews. A design is one text file: it needs no commands, no sandbox and no job. |
+| What does it read? | The role and the project knowledge of the template version, the documents of Cloud ALM the step names, the requirement, and what the review of the requirement found. Through tools that only read: the repository as the governing branch has it, and with `sapSystem: read` the SAP system of the project, to see which objects exist and what is released. A design that exists for the work item is given as material. |
+| What does it answer? | A form with every part a design needs: summary, solution, objects with what happens to each, data model, interfaces, authorisations, test approach, alternatives, open points, assumptions. An answer that lacks a part is no design, and the step fails. |
+| The file | ECF writes it from the answer, as Markdown with the same parts in the same order for every design, at the path the step names (`docs/design/<display id>.md` in the delivered template). The step may write this file and no other, and never one that governs the process. |
+| Branch and pull request | `ecf/<display id>-<title>-design`, created from the head of the governing branch; one commit by the App with the labelled lines of section 7.12; a pull request against the governing branch that says what the design proposes, its open points, and that merging approves it. |
+| Approval | The gate of the stage is the pull request: a person with the role the template names approves the commit and merges. Reviewers comment on lines or change the file there first; the approval then has to be for the commit that is merged. Closing without a merge stops the run. ECF never merges. |
+| One pull request at a time | When a pull request passes its gate by being merged and the run goes on, ECF sets it aside with the stage and the approved commit, and the run is free for the next. The code's pull request is opened on a branch of its own, from a governing branch that now holds the design. |
+| The code after it | The generating step names the design with `design`. The agent is told to implement what the file says, to follow it where it and the requirement differ and to say so, and not to change it; a change to it would be refused, because the file lies outside the folders of development objects. Without the file at the commit the step fails. The code review reads the same file (section 7.10). |
+| Repetition | The answer of the agent is kept before anything is committed. A step that is carried out again commits that answer and asks no agent again. |
+
+The template delivered for the whole chain is `abap-feature`: requirement review with approval in
+Cloud ALM, design, implementation, code review, sandbox check, approval. It is the standard
+template of section 10.1 without the feature in Cloud ALM.
+
+**Checked on real systems (2026-12-08).** Requirement 3-108 of the test tenant asks for a new
+class. Set to "Ready for Approval", it started a run; the review found it ready for development
+and was written to the requirement; the approval was set in Cloud ALM. A contributor started the
+design stage. The agent looked four things up in A4H, among them that the exception the
+requirement names is released, and answered for 0.34 US dollars; ECF committed
+`docs/design/3-108.md` and opened pull request 11 of `consetto/test-repo`. The product owner
+approved and merged it; ECF set it aside and the run waited for the implementation to be started.
+The generating agent then wrote the class, its tests and its properties file to the design, in
+a job of 22 seconds for 0.07 US dollars; ECF opened pull request 12 for the code; the review,
+which read the design, passed it with two notes; the sandbox check created the class in A4H,
+where its unit tests passed. The four calls of agents of the run cost 0.75 US dollars together.
+
+Not built: an AI review of a design (SOL-02); regenerating a design from the comments of its
+reviewers, who change the file themselves instead; the document in Cloud ALM for each approved
+design (SOL-04, SOL-05); the feature in Cloud ALM that follows from it (SOL-06); a design kept
+elsewhere than in git.
 
 ## 8. Cross-cutting concepts
 
@@ -1179,7 +1217,7 @@ flowchart LR
   A[Requirement set to Ready for Approval in Cloud ALM] --> B[AI requirement review, in the backend]
   B --> C[Activity entry on the requirement]
   C --> D{Person approves in Cloud ALM}
-  D -->|Approved| E[AI drafts the design, runner]
+  D -->|Approved| E[AI drafts the design, in the backend]
   E --> F[Design pull request]
   F --> G{Architect approves and merges}
   G --> H[ECF creates the feature and links it]
@@ -1198,7 +1236,7 @@ flowchart LR
 | Stage | Trigger | Step | Where | Gate | Written to Cloud ALM |
 | --- | --- | --- | --- | --- | --- |
 | Requirement review | Approval state "Ready for Approval" | Agent, review | Backend | Person sets Approved in Cloud ALM (D35) | Comment on the requirement, link to the run, tag |
-| Design | Approval state Approved | Agent, generate; returns the design file as a patch | Runner, agent job | Architect approves and merges the design pull request | Comment on the requirement |
+| Design | Approval state Approved | Agent, generate; returns the design, which ECF writes to its file | Backend (section 7.13) | Architect approves and merges the design pull request | Comment on the requirement |
 | Feature | Design merged | Cloud ALM update | Backend | none | Feature created, linked to the requirement, with link and run id |
 | Implementation | Feature created | Agent, generate, with the offline checks as its inner loop | Runner, agent job | Offline checks pass | nothing yet |
 | Review | Patch committed | Agent, review, fresh context; reads the change and the repository at that commit, and the system where the template allows it | Backend (D47) | No blocking finding | nothing yet |
@@ -1426,7 +1464,7 @@ Each package ends with something that runs and is tested.
 | 5 | Text step and visibility | Agent port, Messages adapter, requirement review, activity entry, link, tag | 3, 4 |
 | 6 | GitHub adapter, part one | App, tokens, reading files and revisions, branch, commit, pull request, approvals as gate decisions, check run, protection check, account mapping, reading at intervals, endpoint for webhooks | 1 |
 | 6a | AI code review | Review of the run's pull request in the backend, repository tools, comparison with the system, check and comment, return to the review on a new commit (section 7.10). Built on 2026-12-05 | 5, 6 |
-| 7 | Step runner and workflows | GitHub adapter, part two (dispatch, workflow runs, artifacts); step CLI, image, central workflow, job identity verification, agent step with patch output, patch policy and commit. Built on 2026-12-06 for the generation of code (section 7.12): adapter, step program, the two workflows, rules for a change, commit and pull request. Open: the design stage, the image, the report with the job identity token | 4, 6 |
+| 7 | Step runner and workflows | GitHub adapter, part two (dispatch, workflow runs, artifacts); step CLI, image, central workflow, job identity verification, agent step with patch output, patch policy and commit. Built on 2026-12-06 for the generation of code (section 7.12): adapter, step program, the two workflows, rules for a change, commit and pull request. The design stage was built on 2026-12-08, in the backend (section 7.13). Open: the image, the report with the job identity token | 4, 6 |
 | 8 | ABAP offline | abaplint, transpiled unit tests, common finding format | 7 |
 | 9 | ABAP system | abapGit translator, deploy through ARC-1, activation, ATC, ABAP Unit, transport request. The step that deploys in a run, with the manifest, was built on 2026-12-05 (section 7.11) | 4; 6 for revisions from git |
 | 10 | UI | Work list, run view, diff view with findings | 4, 6 |
@@ -1463,7 +1501,7 @@ All eight were confirmed on 2026-11-28 as proposed.
 | 4 | **PostgreSQL** instead of SAP HANA Cloud. Prices and plans on BTP were not verified. | Confirm PostgreSQL; check the BTP plan before the foundation package. |
 | 5 | **XSUAA stays** although CAP's documentation now advises new projects to start with IAS. | Keep D29; the choice is isolated and can change later. |
 | 6 | **BAdI implementations directly after M1**, not inside it. | Confirm, or move them in at the cost of a larger translator. |
-| 7 | **The design draft runs in the runner**, because it needs the repository and the system context; D9 placed text-only steps in the backend. | Confirm that a design draft counts as a step that reads a repository. |
+| 7 | **The design draft runs in the runner**, because it needs the repository and the system context; D9 placed text-only steps in the backend. | Confirm that a design draft counts as a step that reads a repository. Changed on 2026-12-08 by point 71: it runs in the backend, which reads both. |
 | 8 | **First import of an existing project into git** is done once with abapGit outside ECF. | Confirm for M1. |
 
 Confirmed on 2026-11-30, before work package 4, as proposed:
@@ -1578,10 +1616,13 @@ Settled while building the deployment step:
 | 63 | **How the result of a job comes back** (confirmed on 2026-12-06). The design has the job report to ECF with its identity token. The backend of the first installations runs where a runner cannot reach it. | ECF reads the run of the pipeline it started, at intervals, and fetches the result the job stored. It takes a result only from that run, and only when the run called the agent workflow at a commit the caller pinned. The report by the job follows when ECF has a public address; deploying the backend to BTP for it was offered and set aside, because it would put the path from BTP to the SAP system in front of the work that needs A4H. |
 | 64 | **Where the job runs first** (confirmed on 2026-12-06). | On GitHub's own runners. A runner of the customer follows; that a job's network reaches the model endpoint only cannot be enforced on GitHub's runners and stays a requirement for the customer's own. |
 | 65 | **Where the step's code lives** (confirmed on 2026-12-06). The requirements ask for one container image (GIT-05). | No image yet. The pinned workflow installs a pinned version of the agent product and runs a step program that lies beside the workflow, at the commit of the workflow. The image follows when the steps are stable. |
-| 66 | **What is generated first** (confirmed on 2026-12-06). M1 has two generating stages, the design and the code. | The code, from the requirement and its review. The design stage reuses the same mechanics afterwards. |
+| 66 | **What is generated first** (confirmed on 2026-12-06). M1 has two generating stages, the design and the code. | The code, from the requirement and its review. The design stage reuses the same mechanics afterwards. As built (point 71): it shares the rules, the commit and the pull request, and the agent works in the backend. |
 | 67 | **Checks while the agent works** (confirmed on 2026-12-06). | abaplint in the job, with the configuration of the protected branch, as the first offline check. What the system says comes through the outer loop: when the review or the system check blocks, the run returns to the generation, and the next job gets the findings. |
 | 68 | **Branch, commit and pull request** (confirmed on 2026-12-06). | One branch per work item, `ecf/<display id>-<short title>`. Commits by the App, with labelled lines for the work item and the run. A pull request against the governing branch, opened by ECF and attached to the run. A change is refused as a whole when it touches governing files or leaves the folders of development objects. |
 | 69 | **Who answers for generated code, for now** (confirmed on 2026-12-06). | A contributor starts the generating stage by hand and is the accountable person. Matching the assignee of Cloud ALM to a person of ECF comes with sign-in. |
+| 70 | **One pull request or two** (confirmed on 2026-12-08). A run had one pull request (point 34). The requirements propose the design as a pull request whose merge approves it (SOL-03), and the code gets one as well. | Two, one after the other. A run has one pull request at a time: the design's is merged before the code's is opened, so the approved design is on the governing branch before code is written. |
+| 71 | **Where the design draft runs** (confirmed on 2026-12-08; changes points 7 and 66). It was to run in the runner, because it needs the repository. Since then the backend reads the repository too, and an agent in the runner reaches no SAP system (point 60 and D50). | In the backend. The agent reads the repository and the SAP system through tools that only read, and returns the design; ECF commits the file with the rules, the commit and the pull request of the generating step. A design for SAP has to know which objects exist and what is released. |
+| 72 | **The design stage in detail** (confirmed on 2026-12-08). | One Markdown file, `docs/design/<display id>.md`, with the parts the requirements name; the step may touch this file and no other. An architect who wants changes comments or changes the file in the pull request; closing it without a merge stops the run; regenerating from comments comes later. The feature in Cloud ALM is a step of its own, later. The delivered template for the whole chain is `abap-feature`. |
 
 Chosen while building the generating step, within these points and for the product owner to
 see: the change travels from the job as the changed files with their whole content, and ECF

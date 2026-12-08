@@ -6,6 +6,7 @@ import cds from '@sap/cds';
 import { BackendAgents } from './agents/backend.ts';
 import { configuredClaude, publicUrl } from './agents/claude.ts';
 import { CodeReviewExecutor } from './agents/code-review.ts';
+import { DesignExecutor } from './agents/design.ts';
 import { RequirementReviewExecutor } from './agents/requirement-review.ts';
 import { configuredConnection, createWorkItemPort } from './cloud-alm/connection.ts';
 import { configuredGitHub, createGitProvider } from './git/connection.ts';
@@ -115,6 +116,7 @@ cds.once('served', async () => {
         new BackendAgents(
           new RequirementReviewExecutor(claude, settings),
           new CodeReviewExecutor(claude, settings),
+          new DesignExecutor(claude),
         ),
       );
       LOG.info('agent steps in the backend use the Claude API', {

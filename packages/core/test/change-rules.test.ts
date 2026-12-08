@@ -95,3 +95,44 @@ describe('the rules a change of an agent passes before ECF commits it', () => {
     expect(problems[1]).toContain('docs/f4.md and 3 more');
   });
 });
+
+describe('the rules for a step that writes one file', () => {
+  const only = ['docs/design/3-106.md'];
+  it('lets through exactly that file, wherever it lies', () => {
+    expect(
+      judgeChange({
+        changes: [{ path: only[0] as string, content: '# Design' }],
+        binary: [],
+        folders: ['src/'],
+        only,
+      }),
+    ).toEqual([]);
+  });
+
+  it('refuses every other file, also one of the folders of development objects', () => {
+    expect(
+      judgeChange({
+        changes: [
+          { path: only[0] as string, content: '# Design' },
+          { path: 'src/zcl_a.clas.abap', content: 'x' },
+        ],
+        binary: [],
+        folders: ['src/'],
+        only,
+      }),
+    ).toEqual([
+      'The change touches other files than the step writes (docs/design/3-106.md): src/zcl_a.clas.abap.',
+    ]);
+  });
+
+  it('still refuses a file that governs the process, when a template names one', () => {
+    expect(
+      judgeChange({
+        changes: [{ path: '.ecf/manifest.yaml', content: 'x' }],
+        binary: [],
+        folders: [],
+        only: ['.ecf/manifest.yaml'],
+      }).join(' '),
+    ).toContain('govern the process');
+  });
+});

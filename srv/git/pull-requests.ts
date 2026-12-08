@@ -128,7 +128,7 @@ export async function readPullRequests(
   provider: GitProviderPort,
   only?: { readonly repository: string; readonly number: number },
 ): Promise<PullRequestsRead> {
-  const { SELECT, UPDATE } = cds.ql;
+  const { SELECT, UPDATE, INSERT, DELETE } = cds.ql;
   const result: PullRequestsRead = { read: 0, decided: 0, returned: 0, failed: 0 };
   const links = (await cds.tx(() =>
     SELECT.from(LINKS)
@@ -223,7 +223,37 @@ export async function readPullRequests(
               : `${verdict.reason} Pull request ${link.number} of ${link.repository}.`,
         },
       );
-      if (applied && applied.ignored === undefined) result.decided += 1;
+      if (applied && applied.ignored === undefined) {
+        result.decided += 1;
+        // One pull request at a time: one that is merged while the run goes on has done its
+        // part, and the run is free for the next, as after the design (point 70).
+        if (
+          verdict.outcome === 'approved' &&
+          applied.status !== 'completed' &&
+          applied.status !== 'stopped'
+        ) {
+          await cds.tx(async () => {
+            const kept = (await SELECT.one.from(LINKS).where({ run_ID: link.run_ID })) as
+              | { attachedAt: string; attachedBy: string; branch: string; url: string }
+              | undefined;
+            if (!kept) return;
+            await INSERT.into('ecf.RunPullRequestsPast').entries({
+              ID: cds.utils.uuid(),
+              run_ID: link.run_ID,
+              repository: link.repository,
+              number: link.number,
+              branch: kept.branch,
+              url: kept.url,
+              stage: state.stage,
+              commit: verdict.revision,
+              attachedAt: kept.attachedAt,
+              attachedBy: kept.attachedBy,
+              retiredAt: new Date().toISOString(),
+            });
+            await DELETE.from(LINKS).where({ run_ID: link.run_ID });
+          });
+        }
+      }
     } catch (error) {
       result.failed += 1;
       // The next reading tries again. The message of a provider holds no token.

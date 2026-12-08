@@ -46,6 +46,11 @@ export interface ChangeToJudge {
    * repository maps to the system.
    */
   readonly folders: readonly string[];
+  /**
+   * For a step that writes one artifact, such as a design: the files the change may touch, and
+   * no other. The folders then do not count.
+   */
+  readonly only?: readonly string[];
   readonly limits?: ChangeLimits;
 }
 
@@ -106,12 +111,17 @@ export function judgeChange(input: ChangeToJudge): string[] {
     );
   }
   const folders = input.folders.map((folder) => (folder.endsWith('/') ? folder : `${folder}/`));
+  const only = input.only;
   const outside = plain.filter(
-    (path) => !isGoverningPath(path) && !folders.some((folder) => path.startsWith(folder)),
+    (path) =>
+      !isGoverningPath(path) &&
+      (only ? !only.includes(path) : !folders.some((folder) => path.startsWith(folder))),
   );
   if (outside.length > 0) {
     problems.push(
-      `The change touches files outside the folders of the repository that hold development objects (${folders.join(', ') || 'none'}): ${some(outside)}.`,
+      only
+        ? `The change touches other files than the step writes (${only.join(', ')}): ${some(outside)}.`
+        : `The change touches files outside the folders of the repository that hold development objects (${folders.join(', ') || 'none'}): ${some(outside)}.`,
     );
   }
   if (input.changes.length > limits.files) {

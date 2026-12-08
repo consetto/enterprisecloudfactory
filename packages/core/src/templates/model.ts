@@ -110,8 +110,8 @@ export interface AgentStep extends StepBase {
    */
   readonly documents?: readonly string[];
   /**
-   * For a code review: the file of the repository with the approved design, with the
-   * placeholders of an artifact path (COD-04).
+   * For a code review and for the generation of code: the file of the repository with the
+   * approved design, with the placeholders of an artifact path (COD-04).
    */
   readonly design?: string;
   /** What the agent reads beside its files. Everything its kind of step can read, when not set. */
@@ -331,6 +331,10 @@ export const RESULT_DEFINITIONS: Readonly<Record<string, ResultDefinition>> = {
   'code-review': {
     outputs: { verdict: { type: 'enum', values: CODE_VERDICTS } },
     checks: true,
+  },
+  /** A design an agent drafted and ECF committed: the commit, and the file of the design. */
+  design: {
+    outputs: { commit: { type: 'string' }, path: { type: 'string' } },
   },
   /** A change an agent generated and ECF committed: the commit, and how many files it touches. */
   'code-change': {
