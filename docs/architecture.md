@@ -1021,8 +1021,10 @@ methods in an existing class. A contributor started the stage. The job ran on Gi
 (20 seconds for the agent, 4 turns, 0.05 US dollars with `claude-sonnet-5-5`); ECF committed the
 change of two files on `ecf/3-107-…` and opened pull request 9 of `consetto/test-repo`; the code
 review passed it with two notes; the sandbox check deployed the class to A4H, where it activated
-and its unit tests passed; the run then waited for the approval. A first attempt showed two
-faults, both corrected and covered by tests:
+and its unit tests passed; the run then waited for the approval. On 2026-12-08 the product owner
+approved and merged the pull request, and the run completed with the decision recorded for the
+reviewed commit; the audit record verified. A first attempt showed two faults, both corrected and
+covered by tests:
 
 - The review passed the change and listed a design nobody had asked for as not reviewed, which
   counts as incomplete and sent the change back. The agent is no longer told of what the template
