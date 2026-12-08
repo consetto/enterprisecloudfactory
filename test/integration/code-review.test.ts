@@ -352,7 +352,9 @@ describe('a code review', () => {
     });
     const missing = section(task, 'What you were not given').text;
     expect(missing).toContain('- the SAP system: none is named for this project');
-    expect(missing).toContain('- an approved design: the template names none for this step');
+    // What the template does not ask for is not missing, and the agent is not told of it:
+    // a review once reported itself incomplete for the lack of a design nobody had asked for.
+    expect(missing).not.toContain('an approved design');
   });
 
   it('gives the agent tools that read the reviewed revision, and records what it looked at', async () => {

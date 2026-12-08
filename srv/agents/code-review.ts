@@ -67,6 +67,9 @@ const PROJECTS = 'ecf.Projects';
 const LINKS = 'ecf.RunPullRequests';
 
 export const CODE_REVIEW = 'code-review';
+/** Said in the record of a review whose step names no design: for people, not for the agent. */
+const NO_DESIGN_NAMED = 'an approved design: the template names none for this step';
+
 /** The name under which the review appears as a check in the pull request. */
 export const CHECK_NAME = 'ECF code review';
 
@@ -295,7 +298,7 @@ export class CodeReviewExecutor implements StepExecutor {
         sections.push({ title: `The approved design (${path})`, text: design, untrusted: true });
       }
     } else {
-      notGiven.push('an approved design: the template names none for this step');
+      notGiven.push(NO_DESIGN_NAMED);
     }
 
     sections.push({
@@ -605,13 +608,17 @@ export class CodeReviewExecutor implements StepExecutor {
         );
         if (typeof gathered === 'string') return { outcome: 'failed', reason: gathered };
         gathered.notGiven.unshift(...notGivenFirst);
-        const missing = [...gathered.notRead, ...gathered.notGiven];
+        // What the template does not ask for is not missing: the agent is not told of it, so
+        // that it does not report a review as incomplete for the lack of it.
+        const missing = [...gathered.notRead, ...gathered.notGiven].filter(
+          (note) => note !== NO_DESIGN_NAMED,
+        );
         gathered.sections.push({
           title: 'What you were not given',
           text:
             missing.length === 0
               ? 'Nothing is known to be missing.'
-              : `${missing.map((note) => `- ${note}`).join('\n')}\n\nDo not guess what these contain. Where your assessment depends on them, say so in an assumption, or name the part of the change in notReviewed.`,
+              : `${missing.map((note) => `- ${note}`).join('\n')}\n\nDo not guess what these contain. Where your assessment depends on them, say so in an assumption. Where one of them is a part of the change itself, a file or an object you could not read, name that part in notReviewed.`,
           untrusted: false,
         });
 

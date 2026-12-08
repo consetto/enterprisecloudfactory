@@ -8,8 +8,9 @@ Status: requirements and architecture are written, three design spikes have run,
 first milestone is under way. Built so far: the workspace and its quality gates, the backend on
 PostgreSQL, the audit record, the reading of work items from Cloud ALM, process templates with the
 engine that runs them, the review of a requirement by an AI agent, written back to Cloud ALM, the
-work with GitHub as an App, the AI review of a pull request, and the deployment of ABAP from files.
-Code generation and the user interface follow.
+work with GitHub as an App, the AI review of a pull request, the deployment of ABAP to a system
+with its checks, and the generation of code by an AI agent in a job of the repository's pipeline.
+The design stage and the user interface follow.
 
 - [Requirements](docs/requirements.md)
 - [Architecture and design of the first milestone](docs/architecture.md)
@@ -123,6 +124,25 @@ and says where the transport request comes from: ECF creates one for the work it
 (`/odata/v4/run/Runs(<run id>)/nameTransport`). `/odata/v4/run/Deployments` holds every
 deployment with its report, `/odata/v4/run/DeployedObjects` what each run left in which system.
 
+The template `abap-generate` puts an AI agent in front of that: the agent writes the change for
+the requirement, ECF commits it on a branch `ecf/<display id>-<title>` and opens the pull
+request, and the review and the system check follow. What they do not accept goes back to the
+agent with the findings. The agent works in a job of the repository's pipeline, not in the
+backend. It needs, beside what `abap-change` needs:
+
+- the two workflows and the step program of `runner/github` in the repository, on its default
+  branch, and the model key as a secret of its Actions (`runner/github/README.md`);
+- a contributor who starts the first stage and answers for the change:
+
+      curl -u contributor: -H 'content-type: application/json' -d '{}' \
+        "http://localhost:4004/odata/v4/run/Runs(<run id>)/startStage"
+ECF reads the job every 20 seconds (`ecf.git.readJobsEvery`). `ecf.runner` names the model the
+agent is started with (`model`, `claude-sonnet-5-5` when not set), the files of the two workflows
+(`pipeline`, `agentPipeline`) and, optionally, the commit of the agent workflow this installation
+expects (`commit`). `/odata/v4/run/RunnerJobs` holds every job with the address of its run at
+GitHub, `/odata/v4/run/Artifacts` the record of every generated change, and for a run of the
+agent that returned none, what it left behind (architecture, section 7.12).
+
 ECF deploys ABAP through the same ARC-1 server, with a second key whose profile there may write
 to the packages of the project: `ECF_ARC1_DEPLOY_KEY_<NAME>`, and `ECF_SYSTEM_ROLE_<NAME>` with
 `sandbox` or `development`. A system without a role is no target. Until revisions come from the
@@ -169,25 +189,30 @@ and they close and delete all of it again:
     ECF_CONTRACT_GITHUB_ENV_FILE=/path/to/github-env-file \
       ECF_CONTRACT_GITHUB_REPOSITORY=owner/name npm run test:contract
 
+With `ECF_CONTRACT_GITHUB_PIPELINE` set to the file name of a workflow on the default branch that
+can be started by hand without inputs, they also start that workflow once and read its run.
+
 `/health` says that the process lives, `/ready` that it can work: the database answers and is
 deployed completely. Both answer without sign-in and without detail.
 
-| Path                         | Content                                                                |
-| ---------------------------- | ---------------------------------------------------------------------- |
-| `packages/core`              | Core domain in plain TypeScript, without CAP or vendor packages        |
-| `packages/template-schema`   | Published schema of process templates, and the reader of their files   |
-| `packages/adapter-cloud-alm` | Connection to SAP Cloud ALM, on the client shared with calmcp          |
-| `packages/adapter-claude`    | Connection to the Claude API, for agent steps that read and write text |
-| `packages/adapter-arc1`      | Connection to ARC-1: agents read an SAP ABAP system, deployments write |
-| `packages/abapgit`           | Reader of repositories in abapGit format, and what is written for them |
-| `packages/abap-deploy`       | Deployment of ABAP: plan, deployment, and the port to the system       |
-| `db`                         | Data model in CDS, database deployment, PostgreSQL-specific objects    |
-| `srv`                        | Backend: CAP services and their handlers                               |
-| `templates`                  | Process templates delivered with ECF                                   |
-| `test`                       | Unit tests of the model and integration tests of the backend           |
-| `dev`                        | Local development environment, and the deployment from folders         |
-| `xs-security.json`           | Roles as XSUAA delivers them; kept equal to the core by a test         |
-| `spikes`                     | Throwaway code of the design spikes, kept as evidence                  |
-| `docs`                       | Requirements and architecture                                          |
+| Path                         | Content                                                                 |
+| ---------------------------- | ----------------------------------------------------------------------- |
+| `packages/core`              | Core domain in plain TypeScript, without CAP or vendor packages         |
+| `packages/template-schema`   | Published schema of process templates, and the reader of their files    |
+| `packages/adapter-cloud-alm` | Connection to SAP Cloud ALM, on the client shared with calmcp           |
+| `packages/adapter-claude`    | Connection to the Claude API, for agent steps that read and write text  |
+| `packages/adapter-arc1`      | Connection to ARC-1: agents read an SAP ABAP system, deployments write  |
+| `packages/abapgit`           | Reader of repositories in abapGit format, and what is written for them  |
+| `packages/abap-deploy`       | Deployment of ABAP: plan, deployment, and the port to the system        |
+| `packages/step-runner`       | The program that carries out an agent step in a CI job; needs only Node |
+| `runner`                     | What a repository needs for agent jobs: the workflows, per CI system    |
+| `db`                         | Data model in CDS, database deployment, PostgreSQL-specific objects     |
+| `srv`                        | Backend: CAP services and their handlers                                |
+| `templates`                  | Process templates delivered with ECF                                    |
+| `test`                       | Unit tests of the model and integration tests of the backend            |
+| `dev`                        | Local development environment, and the deployment from folders          |
+| `xs-security.json`           | Roles as XSUAA delivers them; kept equal to the core by a test          |
+| `spikes`                     | Throwaway code of the design spikes, kept as evidence                   |
+| `docs`                       | Requirements and architecture                                           |
 
 Licensed under Apache-2.0. Enterprise Cloud Factory is not an SAP product.

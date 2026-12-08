@@ -517,6 +517,49 @@ entity Publications {
 }
 
 /**
+ * A job ECF started in a pipeline of the git provider, for a step an agent carries out in the
+ * runner (architecture, section 7.4). One per attempt of a step. ECF reads the run of the
+ * pipeline at intervals and takes the result once: the change, committed, and the pull request.
+ */
+entity RunnerJobs {
+      /** `<run>:<stage>:<round>:<step>:<attempt>`: the attempt this job is for. */
+  key stepKey     : String(200);
+      run         : Association to Runs not null;
+      stage       : String(60)  not null;
+      round       : Integer     not null;
+      step        : String(60)  not null;
+      attempt     : Integer     not null;
+      repository  : String(200) not null;
+      /** The branch the change goes to. It need not exist before the first change. */
+      branch      : String(200) not null;
+      /** The branch pull requests go to, and the commit its governing files were read from. */
+      target      : String(200) not null;
+      governing   : String(64)  not null;
+      /** The commit the agent works on. */
+      headCommit  : String(64)  not null;
+      /** The pipeline that was started, the id the provider gave its run, and its address. */
+      pipeline    : String(200) not null;
+      pipelineRun : String(40);
+      url         : String(500);
+      /**
+       * `starting`: about to be started. `started`: the provider runs it. `taking`: an instance
+       * of the backend is taking its result. `taken`: the result counted. `failed`: the step
+       * failed. `abandoned`: the run no longer wanted the result.
+       */
+      state       : String(12)  not null;
+      startedAt   : Timestamp   not null;
+      readAt      : Timestamp;
+      endedAt     : Timestamp;
+      /** The commit ECF wrote with the change, once it has. Makes taking the result repeatable. */
+      commit      : String(64);
+      /** The task as it was sent, and its hashes for the record of the invocation (AI-08). */
+      task        : LargeString not null;
+      model       : String(100) not null;
+      costLimit   : Decimal(12, 6) not null;
+      note        : String(1000);
+}
+
+/**
  * One deployment of a commit of a run to an SAP system (requirements DEP-05, DEP-06), with what
  * the system checks found. The newest that succeeded says what the system holds of the run: the
  * next deployment of the run works against it, and so does the review's comparison with the

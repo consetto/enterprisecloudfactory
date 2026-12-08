@@ -11,6 +11,10 @@
  *
  * The file sets ECF_GITHUB_APP_ID and ECF_GITHUB_APP_KEY_FILE, the path of the private key. Use
  * a repository for tests. Never commit such a file or the key.
+ *
+ * With ECF_CONTRACT_GITHUB_PIPELINE, the file name of a workflow on the default branch that can
+ * be started by hand without inputs, they also START that workflow once. Use one that costs
+ * nothing.
  */
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -173,6 +177,31 @@ describe.skipIf(!configured)('GitHub, as the App of ECF', () => {
     else expect(protection.reason).toMatch(/GitHub did not tell/);
     console.warn(`Protection of ${main} in ${name}: ${JSON.stringify(protection)}`);
   });
+
+  const pipeline = process.env.ECF_CONTRACT_GITHUB_PIPELINE ?? '';
+  it.skipIf(pipeline === '')(
+    'starts a pipeline, is told which run that is, and reads the run',
+    async () => {
+      const started = await repo().startPipeline({ pipeline, branch: main, inputs: {} });
+      // Without the id of the run ECF could only guess which run is its own.
+      expect(started.ok && /^\d+$/.test(started.id)).toBe(true);
+      if (!started.ok) return;
+      const run = await repo().pipelineRun(started.id);
+      expect(run).toMatchObject({
+        id: started.id,
+        event: 'workflow_dispatch',
+        pipeline: `.github/workflows/${pipeline}`,
+        branch: main,
+        conclusion: null,
+      });
+      expect(run?.startedBy.kind).toBe('program');
+      expect(await repo().pipelineFiles(started.id, 'ecf-result', 1024)).toBeNull();
+      expect(await repo().pipelineRun('1')).toBeNull();
+      expect(
+        await repo().startPipeline({ pipeline: 'ecf-no-such.yml', branch: main, inputs: {} }),
+      ).toMatchObject({ ok: false });
+    },
+  );
 
   it('closes the pull request and deletes the branch', async () => {
     expect(await repo().updatePullRequest(pull, { close: true })).toMatchObject({

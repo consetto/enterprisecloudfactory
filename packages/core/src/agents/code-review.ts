@@ -140,7 +140,7 @@ export const CODE_REVIEW_SCHEMA: Readonly<Record<string, unknown>> = {
     notReviewed: {
       type: 'array',
       description:
-        'Parts of the change you could not look at, each with the reason. Empty when you looked at all of it.',
+        'Files or objects of the change you could not look at, each with the reason. Empty when you looked at all of the change. Only parts of the change belong here: a document you were not given, or tests you could not run, is an assumption.',
       items: { type: 'string' },
     },
     assumptions: {

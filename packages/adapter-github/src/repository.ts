@@ -4,6 +4,8 @@
  * Every operation asks for a token of the kind of work it does (`app-auth.ts`). Each is one or a
  * few calls of GitHub's REST interface; the names of that interface stay in this file.
  */
+
+import { createHash } from 'node:crypto';
 import type {
   BranchProtection,
   ChangedFile,
@@ -16,6 +18,8 @@ import type {
   GitAccount,
   GitOutcome,
   GitRepository,
+  PipelineRun,
+  PipelineStart,
   PullRequest,
   RepositoryInfo,
   Review,
@@ -24,6 +28,7 @@ import type {
 import { type Api, GitHubError, path, slashed } from './api.ts';
 import type { AppAuth, Scope } from './app-auth.ts';
 import { readArchive } from './archive.ts';
+import { readZip } from './zip.ts';
 
 /** GitHub takes this many findings with one call. */
 const FINDINGS_PER_CALL = 50;
@@ -33,7 +38,22 @@ const COMPARED_FILES = 300;
 const SUMMARY_LENGTH = 65_000;
 const DESCRIPTION_LENGTH = 140;
 
+/** What a workflow run stored is fetched packed; more than this is refused before unpacking. */
+const MAX_PACKED_BYTES = 50 * 1024 * 1024;
+
 type Json = Readonly<Record<string, unknown>>;
+
+const RUN_STATES: Readonly<Record<string, PipelineRun['state']>> = {
+  completed: 'ended',
+  in_progress: 'running',
+};
+const CONCLUSIONS: Readonly<Record<string, PipelineRun['conclusion']>> = {
+  success: 'succeeded',
+  failure: 'failed',
+  startup_failure: 'failed',
+  cancelled: 'cancelled',
+  timed_out: 'timed-out',
+};
 
 const text = (row: Json | undefined | null, name: string): string =>
   typeof row?.[name] === 'string' ? (row[name] as string) : '';
@@ -563,5 +583,94 @@ export class GitHubRepository implements GitRepository {
       dismissesStaleApprovals: dismisses,
       requiredChecks: [...checks].sort(),
     };
+  }
+
+  async startPipeline(input: {
+    readonly pipeline: string;
+    readonly branch: string;
+    readonly inputs: Readonly<Record<string, string>>;
+  }): Promise<PipelineStart> {
+    try {
+      const { body } = await this.api.json<Json | undefined>(
+        `${this.root}/actions/workflows/${encodeURIComponent(input.pipeline)}/dispatches`,
+        {
+          ...(await this.call('pipelines')),
+          method: 'POST',
+          // Without the details GitHub answers with nothing, and the run could only be guessed.
+          body: { ref: input.branch, inputs: input.inputs, return_run_details: true },
+        },
+      );
+      const id = body?.workflow_run_id;
+      if (typeof id !== 'number' && typeof id !== 'string') {
+        return { ok: false, message: 'GitHub started the workflow and did not say which run.' };
+      }
+      return { ok: true, id: String(id), url: text(body, 'html_url') };
+    } catch (error) {
+      if (error instanceof GitHubError && error.status < 500) {
+        return { ok: false, message: error.message };
+      }
+      throw error;
+    }
+  }
+
+  async pipelineRun(id: string): Promise<PipelineRun | null> {
+    if (!/^\d{1,20}$/.test(id)) return null;
+    const answer = await this.api.json<Json>(
+      `${this.root}/actions/runs/${id}`,
+      await this.call('pipelines'),
+      [404],
+    );
+    if (answer.status === 404) return null;
+    const row = answer.body;
+    const state = RUN_STATES[text(row, 'status')] ?? 'waiting';
+    return {
+      id: String(row.id ?? id),
+      state,
+      conclusion: state === 'ended' ? (CONCLUSIONS[text(row, 'conclusion')] ?? 'other') : null,
+      event: text(row, 'event'),
+      pipeline: text(row, 'path').split('@')[0] ?? '',
+      branch: text(row, 'head_branch'),
+      commit: text(row, 'head_sha'),
+      called: list(row.referenced_workflows).map((called) => {
+        const [file = '', reference = ''] = text(called, 'path').split('@');
+        const commit = text(called, 'sha');
+        // Pinned: the caller wrote the commit itself, where a branch or a tag could move.
+        return { pipeline: file, commit, pinned: commit !== '' && reference === commit };
+      }),
+      startedBy: accountOf(object(row, 'triggering_actor') ?? object(row, 'actor')),
+      url: text(row, 'html_url'),
+    };
+  }
+
+  async pipelineFiles(
+    id: string,
+    name: string,
+    limit: number,
+  ): Promise<ReadonlyMap<string, Uint8Array> | null> {
+    if (!/^\d{1,20}$/.test(id)) return null;
+    const call = await this.call('pipelines');
+    const { body } = await this.api.json<Json>(`${this.root}/actions/runs/${id}/artifacts`, {
+      ...call,
+      query: { name, per_page: 10 },
+    });
+    const stored = list(body.artifacts).find(
+      (artifact) => text(artifact, 'name') === name && artifact.expired !== true,
+    );
+    if (!stored) return null;
+    if (number(stored, 'size_in_bytes') > MAX_PACKED_BYTES) {
+      throw new Error(`What the run stored as "${name}" is larger than ECF fetches.`);
+    }
+    const digest = /^sha256:([0-9a-f]{64})$/.exec(text(stored, 'digest'))?.[1];
+    if (digest === undefined) {
+      throw new Error(`GitHub keeps no digest of what the run stored as "${name}".`);
+    }
+    const packed = await this.api.bytes(
+      `${this.root}/actions/artifacts/${number(stored, 'id')}/zip`,
+      call,
+    );
+    if (createHash('sha256').update(packed).digest('hex') !== digest) {
+      throw new Error(`What was fetched as "${name}" does not match the digest GitHub keeps.`);
+    }
+    return readZip(packed, limit);
   }
 }

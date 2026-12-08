@@ -1,0 +1,43 @@
+# Enterprise Cloud Factory: starts the job in which an AI agent generates a change.
+#
+# ECF starts this workflow on the default branch, as its GitHub App, and reads its run. It calls
+# the agent workflow pinned by commit: ECF takes a result only from a run that did so. The model
+# key is handed over by name; a called workflow sees no secret it is not given.
+#
+# Replace the commit after "@" below with the commit of ecf-agent.yml you install, and again
+# whenever ecf-agent.yml or the step program under .github/ecf changes.
+name: ecf-agent-dispatch
+run-name: ECF agent ${{ inputs.key }}
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: The task, as ECF packed it
+        required: true
+        type: string
+      head_sha:
+        description: The commit the agent works on
+        required: true
+        type: string
+      governing_sha:
+        description: The commit of the protected branch the governing files are read from
+        required: true
+        type: string
+      key:
+        description: The attempt of the step of the run this job is for
+        required: true
+        type: string
+permissions: {}
+jobs:
+  agent:
+    uses: OWNER/REPOSITORY/.github/workflows/ecf-agent.yml@COMMIT
+    permissions:
+      contents: read
+    with:
+      task: ${{ inputs.task }}
+      head_sha: ${{ inputs.head_sha }}
+      governing_sha: ${{ inputs.governing_sha }}
+      key: ${{ inputs.key }}
+    secrets:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      ANTHROPIC_WORKSPACE_ID: ${{ secrets.ANTHROPIC_WORKSPACE_ID }}

@@ -1,0 +1,88 @@
+# ABAP change by an agent: an AI agent writes the change for a requirement in a job of the
+# repository's pipeline, ECF commits it and opens the pull request, another agent reviews it,
+# ECF brings the reviewed commit into the sandbox of the project and runs the system's checks,
+# and people approve and merge in the pull request.
+#
+# What the review or the system does not accept goes back to the agent, with the findings, for
+# as many rounds as the first stage allows. A commit a person adds to the pull request is
+# reviewed and checked like the agent's, and not rewritten by it.
+#
+# What the installation needs: the two pipelines ECF delivers on the default branch of the
+# repository, with a model key as a secret of the pipeline; the manifest .ecf/manifest.yaml on
+# the governing branch of the project; and a sandbox, named by an administrator. A contributor
+# starts the first stage and answers for what the agent writes.
+schema: ecf/template/v1
+id: abap-generate
+name: ABAP change by an agent
+
+start:
+  workItem: requirement
+  when: { field: tags, becomes: ecf-abap-generate }
+
+stages:
+  - id: implementation
+    name: Implementation by an agent
+    # The person who answers for the generated change, and the role that may start the stage.
+    accountable: { from: assignee, role: Contributor }
+    # How often the agent gets the change back before the run stops.
+    maxRounds: 3
+    steps:
+      - id: generate
+        name: Generate the change
+        type: agent
+        mode: generate
+        runs: runner
+        role: roles/code-generator.md
+        knowledge:
+          - knowledge/guidelines.md
+        result: code-change
+        # The agent runs any command inside its sandbox, which lets a command write into the
+        # working copy only and gives it no network. To allow named commands only, add for
+        # example "commands: [ecf-check]"; the agent then needs more turns for the same change.
+        limits: { time: 30m, cost: 5.00, turns: 60 }
+
+  - id: review
+    name: Code review
+    # Entered once for every change of the agent, and again for a commit a person adds.
+    maxRounds: 6
+    steps:
+      - id: code-review
+        name: AI review of the change
+        type: agent
+        mode: review
+        runs: backend
+        role: roles/code-reviewer.md
+        criteria: criteria/code.md
+        knowledge:
+          - knowledge/guidelines.md
+        sapSystem: read
+        result: code-review
+        blocking: [error]
+        publish: { store: pull-request, as: [check, comment] }
+        limits: { time: 20m, cost: 3.00, turns: 15 }
+    # What the review does not accept goes back to the agent that wrote the change.
+    gate:
+      onReject: { returnTo: implementation }
+
+  - id: system-check
+    name: Deployment to the sandbox and system checks
+    maxRounds: 6
+    steps:
+      - id: system
+        name: Deploy and check
+        type: check
+        checks: [syntax, abap-unit]
+        target: sandbox
+        blocking: [error]
+        publish: { store: pull-request, as: [check] }
+        limits: { time: 30m }
+    # What the system does not take goes back to the agent as well.
+    gate:
+      onReject: { returnTo: implementation }
+
+  - id: approval
+    name: Approval in the pull request
+    gate:
+      approval: { channel: pull-request, by: Approver, count: 1 }
+      onReject: stop
+      timeLimit: 14d

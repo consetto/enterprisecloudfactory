@@ -457,17 +457,17 @@ sequenceDiagram
   participant G as GitHub
   participant J as Runner: agent job
   participant M as Model endpoint
-  E->>G: dispatch workflow on the default branch (run, step, head commit, correlation id)
+  E->>G: dispatch workflow on the default branch (task, head commit, governing commit, step)
   G->>J: start job from the pinned central workflow
   J->>G: checkout head commit as data, governing files from protected ref
-  J->>M: agent works: reads, edits a scratch copy, runs allowed check commands
-  J->>J: produce patch, structured result, transcript
+  J->>M: agent works: reads, edits the working copy, runs commands in its sandbox
+  J->>J: produce the change, structured result, transcript
   J->>G: store as job artifacts
-  J->>E: report with job identity token (run, step, artifact digests)
-  E->>G: verify token claims against the dispatch, fetch artifacts
-  E->>E: validate result against schema and patch against policy
-  E->>G: commit patch to the run's branch as the ECF App, expected head pinned
-  E->>G: open or update pull request, write check run with findings
+  E->>G: read the workflow run at intervals, until it has ended
+  E->>G: check which run it is and what it called, fetch artifacts by digest
+  E->>E: validate result against schema and change against the rules
+  E->>G: commit the change to the run's branch as the ECF App, expected head pinned
+  E->>G: open the pull request of the run when there is none
 ```
 
 What the agent job can and cannot do:
@@ -475,19 +475,24 @@ What the agent job can and cannot do:
 | Aspect | Design |
 | --- | --- |
 | Credentials | Model key only. The job's repository token is read-only. No SAP credentials, no ECF secret. The key is not in the agent's environment: the agent product fetches it through a helper from a file the sandbox hides from commands (point 60 of section 11). |
-| Instructions | Role, project knowledge and permitted commands come from the protected ref, passed to the agent as files outside the working copy. Project settings, hooks, agent definitions and tool servers found in the working copy are not loaded. |
+| Instructions | Role, project knowledge and permitted commands come from the template version of the run, which is loaded from the protected ref; ECF sends them with the task, and the step program hands them to the agent from outside the working copy. The configuration of the offline check comes from the protected ref in the job. Project settings, hooks, agent definitions and tool servers found in the working copy are not loaded. |
 | Tools | File reading and editing inside the working copy; shell commands, free inside the sandbox unless the step names a list of commands, which then is all the agent may run beside commands that only read (point 61 of section 11); no web tools. Permission prompts are denied, not asked. |
 | Isolation | Shell commands run in the agent's sandbox, and the job fails if the sandbox is unavailable. The job runs directly on a single-use machine: one that is created for the job and destroyed after it (point 59 of section 11). Network egress is limited to the model endpoint by the customer's network, which the installation guide requires and the step verifies where it can. |
 | Limits | Maximum turns, a cost limit and the job timeout, all from the step definition. The agent product checks cost after each answer, so a run exceeds its cost limit by up to one answer. |
-| Output | A patch against the head commit, a result that must match the schema, and the transcript. Nothing else leaves the job. A patch is taken only from a run that completed; what a run that hit a limit left behind is kept with the step's record and never committed (point 62 of section 11). |
+| Output | The change against the head commit, a result that must match the schema, and the transcript. The change is the list of changed files, each with its whole new content, and the same as a patch for people to read. Nothing else leaves the job. A patch is taken only from a run that completed; what a run that hit a limit left behind is kept with the step's record and never committed (point 62 of section 11). |
 
-Patch policy applied by ECF before committing (GOV-09, DEP-21):
+Rules for a change, applied by ECF before committing (GOV-09, DEP-21):
 
-- The patch applies cleanly to the recorded head commit, and the branch head is still that commit.
-- No path under the governing locations is touched: pipeline definitions, check configuration, agent roles, templates, the manifest. A change to these needs its own pull request by a person.
-- Every path lies in a folder the manifest maps, and inside the scope the step was given.
-- Size and file-count limits hold; no binary content unless the step allows it.
-- A rejected patch fails the step with the reason; it is never applied in part.
+- The change was made on the recorded head commit, and the branch head is still that commit when ECF commits.
+- No path under the governing locations is touched: pipeline definitions, check configuration, files for agents, templates, the manifest. A change to these needs its own pull request by a person.
+- Every path lies in a folder of the repository that holds development objects: for ABAP the starting folder that `.abapgit.xml` of the protected ref names.
+- Size and file-count limits hold; no binary content.
+- A refused change fails the step with the reason; it is never applied in part.
+
+How the result comes back was decided on 2026-12-06 (section 11, point 63): the backend of the
+first installations cannot be reached from a runner, so the job does not report. ECF reads the
+run of the pipeline it started. The report with the job identity token of the diagram's first
+design follows when ECF has a public address. Section 7.12 describes the step as built.
 
 The inner loop of generation (COD-02) happens inside the agent job: the agent runs the allowed
 offline checks on its scratch copy as often as its limits permit. The outer loop is ECF's: system
@@ -968,6 +973,73 @@ system checks, approval in the pull request.
 - The product owner approved and merged both pull requests; ECF read that and completed both
   runs, each with the decision, the person and the approved commit on record.
 
+### 7.12 The generating step
+
+Built on 2026-12-06 as work package 7, after spike SP-4 (section 12.6). An agent step with
+`mode: generate` and `runs: runner` writes the change for a work item. Three parts work together.
+
+**The backend** (`srv/runner`) carries the step out in two halves, because the work takes
+minutes and happens elsewhere. Starting: it decides the branch, gathers the task, starts the
+pipeline and notes the job. Taking: it reads the jobs at intervals (20 seconds by default), and
+when a run of the pipeline has ended, takes its result once.
+
+**The step program** (`packages/step-runner`) runs in the job. It depends on nothing but Node,
+because it is copied beside the pinned workflow (section 11, point 65). It tests the sandbox,
+starts the agent product as section 12.6 arrived at, reads how the run ended, collects the
+change, and writes the result and the transcript.
+
+**The two workflows** (`runner/github/workflows`) are what a repository needs on its default
+branch: a caller that ECF starts, and the agent workflow it calls pinned by commit.
+
+| Question | As built |
+| --- | --- |
+| Which branch? | The branch of the run's pull request when the run has one, else `ecf/<display id>-<title>` in letters every provider takes. A branch that exists is continued; a new one is created from the head of the governing branch when ECF commits, not before. |
+| What is the agent given? | The role and the project knowledge of the template version, the documents of Cloud ALM the step names, the requirement, what the review of the requirement found, and from the second round what the code review and the system check found after the last change, each said to be about which commit. Text that people or checks wrote is fenced as material. ECF writes the request; the step program adds nothing to it. |
+| How does the task reach the job? | As one input of the pipeline, packed. A task that is too large for an input fails the step with a sentence that says what to shorten. The inputs of a pipeline can be read by everyone who can read its runs: they hold the requirement, never a secret. |
+| Which pipeline runs? | The caller on the default branch of the repository, whatever branch the change is for. A branch cannot bring its own pipeline. |
+| Which result does ECF take? | Only that of the run it started itself, by the id the provider returned. The run must have been started by a dispatch, be the caller of the default branch, and have called the agent workflow at a commit the caller pinned; an installation can name the commit it expects. What the job stored is fetched packed, compared with the digest the provider keeps, and unpacked within limits. The result must name the step and the commit ECF asked for. |
+| What makes a change acceptable? | The run of the agent completed (section 11, point 62), its answer has the form, and the change passes the rules of section 7.4. |
+| How is it committed? | As one commit by the App on the branch, only while the branch still points to the commit the agent worked on. The message carries the work item, the run, the stage and round, the model and the accountable person as labelled lines; what the agent wrote is kept on one line each, so that it cannot pose as one of them. |
+| The pull request | Opened by ECF against the governing branch when the run has none, with what the agent says it changed, did not do and assumed, as plain text. An open pull request of the branch is taken over. ECF waits until the provider shows its commit in the pull request before the step counts, because the steps that follow judge the commit the pull request shows. |
+| What is kept? | The job with its task; the invocation with product, model, turns, tokens and the product's estimate of the cost (AI-08); the record of the change with the commit, the files, the run of the pipeline and the commit of the agent workflow; and for a run that returned no change, what it left behind (section 11, point 62). |
+| Repetition | Starting again for the same attempt starts nothing twice. Taking a result is claimed by one instance, and the commit ECF wrote is noted with the job before anything else, so that a repetition goes on after it. |
+
+How a step fails, each with a reason a person can act on: the pipeline could not be started; the
+run is not one ECF takes a result from; the job ended without a result; the result is none, or
+for another step or commit; the run of the agent hit a limit or failed (the states of section
+12.6); the answer has not the form; the change breaks a rule; the branch moved while the agent
+worked. A contributor retries, and the retry starts from the commit the branch then has.
+
+The template delivered for this is `abap-generate`: implementation by the agent, code review,
+deployment to the sandbox with the system's checks, approval in the pull request. A blocked
+review or system check returns the run to the implementation, with the findings; a commit a
+person adds is reviewed and checked and not rewritten by the agent, because the review is a
+stage of its own.
+
+**Checked on real systems (2026-12-06).** Requirement 3-107 of the test tenant asks for two new
+methods in an existing class. A contributor started the stage. The job ran on GitHub's runner
+(20 seconds for the agent, 4 turns, 0.05 US dollars with `claude-sonnet-5-5`); ECF committed the
+change of two files on `ecf/3-107-…` and opened pull request 9 of `consetto/test-repo`; the code
+review passed it with two notes; the sandbox check deployed the class to A4H, where it activated
+and its unit tests passed; the run then waited for the approval. A first attempt showed two
+faults, both corrected and covered by tests:
+
+- The review passed the change and listed a design nobody had asked for as not reviewed, which
+  counts as incomplete and sent the change back. The agent is no longer told of what the template
+  does not ask for, and the form says that only parts of the change belong under "not reviewed".
+- After ECF's commit of the second round, GitHub showed the old commit in the pull request for a
+  moment, and the review judged that one. ECF now waits for the pull request to show its commit.
+
+Not built: the design stage, which is to use the same mechanics (section 11, point 66); the
+report of the job with its identity token; a container image for the step; a self-hosted runner;
+offline checks of ECF's own beyond abaplint as a command for the agent (work package 8); the
+tool for an agent to try its change in the sandbox (D46); stopping the job at the provider when
+its run is cancelled, so that such a job runs to its end and its result is not read; storing the
+transcript in ECF, which stays with the run of the pipeline for 30 days; providers other than
+GitHub. A repository whose workflows live in another, private repository of the organisation
+cannot fetch the step program with the token of the job: the workflows and the step program are
+in the repository itself, or in one the job can read.
+
 ## 8. Cross-cutting concepts
 
 ### 8.1 Security architecture
@@ -1352,7 +1424,7 @@ Each package ends with something that runs and is tested.
 | 5 | Text step and visibility | Agent port, Messages adapter, requirement review, activity entry, link, tag | 3, 4 |
 | 6 | GitHub adapter, part one | App, tokens, reading files and revisions, branch, commit, pull request, approvals as gate decisions, check run, protection check, account mapping, reading at intervals, endpoint for webhooks | 1 |
 | 6a | AI code review | Review of the run's pull request in the backend, repository tools, comparison with the system, check and comment, return to the review on a new commit (section 7.10). Built on 2026-12-05 | 5, 6 |
-| 7 | Step runner and workflows | GitHub adapter, part two (dispatch, workflow runs, artifacts); step CLI, image, central workflow, job identity verification, agent step with patch output, patch policy and commit | 4, 6 |
+| 7 | Step runner and workflows | GitHub adapter, part two (dispatch, workflow runs, artifacts); step CLI, image, central workflow, job identity verification, agent step with patch output, patch policy and commit. Built on 2026-12-06 for the generation of code (section 7.12): adapter, step program, the two workflows, rules for a change, commit and pull request. Open: the design stage, the image, the report with the job identity token | 4, 6 |
 | 8 | ABAP offline | abaplint, transpiled unit tests, common finding format | 7 |
 | 9 | ABAP system | abapGit translator, deploy through ARC-1, activation, ATC, ABAP Unit, transport request. The step that deploys in a run, with the manifest, was built on 2026-12-05 (section 7.11) | 4; 6 for revisions from git |
 | 10 | UI | Work list, run view, diff view with findings | 4, 6 |
@@ -1501,6 +1573,19 @@ Settled while building the deployment step:
 | 60 | **How the agent gets the model key** (spike SP-4; confirmed on 2026-12-06). A command that can read the key could write it into the change, and ECF would commit it. The agent product's option that removes credentials from commands let commands write outside the working copy. | The key is not in the environment. The agent product fetches it through a helper from a file, and the sandbox hides that file's folder from commands. The product's option is not used. Its setting that removes single named variables from commands is tried when the step is built, as a second layer. |
 | 61 | **Which commands the agent may run** (spike SP-4; confirmed on 2026-12-06). The design had a fixed list of check commands. With a list of one command the same change took twice the turns and the cost; with the sandbox working, the list protects nothing the sandbox leaves open, and it is a second layer if the sandbox has a hole. | Commands are free inside the sandbox by default. A step in a template may name a list of commands; then the agent runs only these and commands that only read. |
 | 62 | **Work of a run that hit a limit** (spike SP-4; confirmed on 2026-12-06). A run at its turn, cost or time limit can leave a change in the working copy, without the check run and without a result. | The step fails with the limit as its reason and the cost recorded. The partial patch is kept with the step's record as evidence and is not committed. A retry starts fresh; continuing the earlier session is a later optimisation. |
+| 63 | **How the result of a job comes back** (confirmed on 2026-12-06). The design has the job report to ECF with its identity token. The backend of the first installations runs where a runner cannot reach it. | ECF reads the run of the pipeline it started, at intervals, and fetches the result the job stored. It takes a result only from that run, and only when the run called the agent workflow at a commit the caller pinned. The report by the job follows when ECF has a public address; deploying the backend to BTP for it was offered and set aside, because it would put the path from BTP to the SAP system in front of the work that needs A4H. |
+| 64 | **Where the job runs first** (confirmed on 2026-12-06). | On GitHub's own runners. A runner of the customer follows; that a job's network reaches the model endpoint only cannot be enforced on GitHub's runners and stays a requirement for the customer's own. |
+| 65 | **Where the step's code lives** (confirmed on 2026-12-06). The requirements ask for one container image (GIT-05). | No image yet. The pinned workflow installs a pinned version of the agent product and runs a step program that lies beside the workflow, at the commit of the workflow. The image follows when the steps are stable. |
+| 66 | **What is generated first** (confirmed on 2026-12-06). M1 has two generating stages, the design and the code. | The code, from the requirement and its review. The design stage reuses the same mechanics afterwards. |
+| 67 | **Checks while the agent works** (confirmed on 2026-12-06). | abaplint in the job, with the configuration of the protected branch, as the first offline check. What the system says comes through the outer loop: when the review or the system check blocks, the run returns to the generation, and the next job gets the findings. |
+| 68 | **Branch, commit and pull request** (confirmed on 2026-12-06). | One branch per work item, `ecf/<display id>-<short title>`. Commits by the App, with labelled lines for the work item and the run. A pull request against the governing branch, opened by ECF and attached to the run. A change is refused as a whole when it touches governing files or leaves the folders of development objects. |
+| 69 | **Who answers for generated code, for now** (confirmed on 2026-12-06). | A contributor starts the generating stage by hand and is the accountable person. Matching the assignee of Cloud ALM to a person of ECF comes with sign-in. |
+
+Chosen while building the generating step, within these points and for the product owner to
+see: the change travels from the job as the changed files with their whole content, and ECF
+commits these files, where the design spoke of a patch that ECF applies (the patch is kept as
+evidence); the task travels to the job as an input of the pipeline, where everyone who can read
+the runs of the pipeline can read the requirement.
 
 Not built with the deployment step: reading the transport request of a feature from Cloud ALM;
 writing the number of the request to the work item in Cloud ALM (DEP-07); restoring a system

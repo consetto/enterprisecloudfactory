@@ -11,6 +11,7 @@ import { recordAuditEvent } from '../audit/audit-store.ts';
 import { attachPullRequest, readPullRequests } from '../git/pull-requests.ts';
 import { GitError } from '../git/repositories.ts';
 import { gitProvider, workItemPort } from '../ports.ts';
+import { readRunnerJobs } from '../runner/generation.ts';
 import { templateOfRevision } from '../templates/templates.ts';
 import { runStep } from './steps.ts';
 import { applyRunEvent, type RunRow } from './store.ts';
@@ -165,6 +166,20 @@ export class RunTasks extends cds.ApplicationService {
       } catch (error) {
         // Nothing is thrown at the queue: the next reading tries again.
         LOG.error('reading pull requests failed', error);
+      }
+    });
+
+    this.on('readRunnerJobs', async () => {
+      const provider = gitProvider();
+      if (!provider) return;
+      try {
+        const result = await readRunnerJobs(provider);
+        if (result.taken > 0 || result.failed > 0 || result.abandoned > 0) {
+          LOG.info('read agent jobs', result);
+        }
+      } catch (error) {
+        // Nothing is thrown at the queue: the next reading tries again.
+        LOG.error('reading agent jobs failed', error);
       }
     });
     return super.init();

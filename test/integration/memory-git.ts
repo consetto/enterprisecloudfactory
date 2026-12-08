@@ -6,8 +6,10 @@ import type {
   BranchProtection,
   ChangedFile,
   CheckReport,
+  FileChange,
   GitProviderPort,
   GitRepository,
+  PipelineRun,
   PullRequest,
   Review,
 } from '@ecf/core';
@@ -31,6 +33,8 @@ export class MemoryGit implements GitProviderPort {
   reviews = new Map<number, Review[]>();
   checks: CheckReport[] = [];
   comments = new Map<string, { number: number; body: string }>();
+  /** The pull requests ECF opened, with what it wrote into them. */
+  opened: { number: number; body: string }[] = [];
   commentFailure: Error | undefined;
   protection: BranchProtection = {
     known: true,
@@ -39,6 +43,49 @@ export class MemoryGit implements GitProviderPort {
     dismissesStaleApprovals: true,
     requiredChecks: [],
   };
+
+  /** The branches that exist, beside the governing ones, which point to the base. */
+  branches = new Map<string, string>();
+  /** What ECF committed, in order. */
+  commits: {
+    branch: string;
+    commit: string;
+    expectedHead: string;
+    message: string;
+    changes: readonly FileChange[];
+  }[] = [];
+  /** Makes the next commit fail as if the branch had moved, once. */
+  moved = false;
+  /** The pipelines ECF started, by the id of their run. */
+  pipelines = new Map<
+    string,
+    {
+      pipeline: string;
+      branch: string;
+      inputs: Readonly<Record<string, string>>;
+      run: PipelineRun;
+      files: Map<string, Uint8Array> | null;
+    }
+  >();
+  /** Makes starting a pipeline fail, once. */
+  startRefusal: string | undefined;
+
+  /** Ends a run of a pipeline, with the files it stored. */
+  finish(
+    id: string,
+    files: Record<string, string> | null,
+    change: Partial<PipelineRun> = {},
+  ): void {
+    const started = this.pipelines.get(id);
+    if (!started) throw new Error(`No pipeline run ${id} was started.`);
+    started.run = { ...started.run, state: 'ended', conclusion: 'succeeded', ...change };
+    started.files =
+      files === null
+        ? null
+        : new Map(
+            Object.entries(files).map(([name, text]) => [name, new TextEncoder().encode(text)]),
+          );
+  }
 
   /** Puts a revision in, and points the pull request to it. */
   push(
@@ -76,7 +123,88 @@ export class MemoryGit implements GitProviderPort {
         url: `https://git.example.com/${name}`,
       }),
       protection: async () => this.protection,
-      branchHead: async () => BASE,
+      branchHead: async (branch) =>
+        this.branches.get(branch) ?? (branch.startsWith('ecf/') ? null : BASE),
+      createBranch: async (branch, commit) => {
+        if (this.branches.has(branch)) return { ok: false, message: 'Reference already exists' };
+        this.branches.set(branch, commit);
+        return { ok: true };
+      },
+      commit: async (input) => {
+        const head = this.branches.get(input.branch);
+        if (this.moved || head !== input.expectedHead) {
+          this.moved = false;
+          return { ok: false, reason: 'head-moved', message: 'Update is not a fast forward' };
+        }
+        const files = { ...(this.revisions.get(head) ?? {}) };
+        for (const change of input.changes) {
+          if (change.content === null) delete files[change.path];
+          else files[change.path] = change.content;
+        }
+        const commit = (this.commits.length + 1).toString(16).padStart(40, 'c');
+        this.revisions.set(commit, files);
+        this.branches.set(input.branch, commit);
+        this.commits.push({ ...input, commit });
+        for (const pull of this.pulls.values()) {
+          if (pull.head.branch === input.branch && pull.state === 'open') {
+            this.pulls.set(pull.number, { ...pull, head: { branch: input.branch, commit } });
+          }
+        }
+        return { ok: true, commit };
+      },
+      openPullRequest: async (input) => {
+        const number = 500 + this.pulls.size;
+        const pull: PullRequest = {
+          number,
+          title: input.title,
+          state: 'open',
+          draft: false,
+          head: { branch: input.head, commit: this.branches.get(input.head) ?? BASE },
+          base: { branch: input.base },
+          author: { id: '900', login: 'ecf[bot]', kind: 'program' },
+          mergedAt: null,
+          url: `https://git.example.com/${REPOSITORY}/pull/${number}`,
+        };
+        this.pulls.set(number, pull);
+        this.opened.push({ number, body: input.body });
+        return pull;
+      },
+      pullRequestsOf: async (branch) =>
+        [...this.pulls.values()].filter((pull) => pull.head.branch === branch),
+      startPipeline: async (input) => {
+        if (this.startRefusal !== undefined) {
+          const message = this.startRefusal;
+          this.startRefusal = undefined;
+          return { ok: false, message };
+        }
+        const id = String(7000 + this.pipelines.size);
+        const url = `https://git.example.com/${REPOSITORY}/runs/${id}`;
+        this.pipelines.set(id, {
+          ...input,
+          files: null,
+          run: {
+            id,
+            state: 'running',
+            conclusion: null,
+            event: 'workflow_dispatch',
+            pipeline: `.github/workflows/${input.pipeline}`,
+            branch: input.branch,
+            commit: BASE,
+            called: [
+              {
+                pipeline: `${REPOSITORY}/.github/workflows/ecf-agent.yml`,
+                commit: 'f'.repeat(40),
+                pinned: true,
+              },
+            ],
+            startedBy: { id: '900', login: 'ecf[bot]', kind: 'program' },
+            url,
+          },
+        });
+        return { ok: true, id, url };
+      },
+      pipelineRun: async (id) => this.pipelines.get(id)?.run ?? null,
+      pipelineFiles: async (id) => this.pipelines.get(id)?.files ?? null,
       file: async (commit, path) => this.revisions.get(commit)?.[path] ?? null,
       files: async (commit, options) => {
         const files = this.revisions.get(commit);

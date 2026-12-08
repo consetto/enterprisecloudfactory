@@ -131,6 +131,12 @@ export interface AgentStep extends StepBase {
   readonly blocking?: readonly Severity[];
   /** Where the result is shown to people. */
   readonly publish?: Publish;
+  /**
+   * For an agent in the runner: the commands it may run, beside commands that only read. Without
+   * it the agent runs any command, inside its sandbox, which lets a command write into the
+   * working copy only and gives it no network (point 61 of the confirmed points).
+   */
+  readonly commands?: readonly string[];
   /** Where the artifact the agent writes is kept (TPL-09). */
   readonly artifact?: { readonly store: 'git'; readonly path: string };
 }
@@ -325,6 +331,10 @@ export const RESULT_DEFINITIONS: Readonly<Record<string, ResultDefinition>> = {
   'code-review': {
     outputs: { verdict: { type: 'enum', values: CODE_VERDICTS } },
     checks: true,
+  },
+  /** A change an agent generated and ECF committed: the commit, and how many files it touches. */
+  'code-change': {
+    outputs: { commit: { type: 'string' }, files: { type: 'number' } },
   },
 };
 

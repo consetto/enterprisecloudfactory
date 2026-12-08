@@ -14,7 +14,7 @@
   "scripts": {
     "lint": "biome check .",
     "format": "biome check --write .",
-    "typecheck": "tsc -p packages/core/tsconfig.test.json && tsc -p packages/template-schema/tsconfig.test.json && tsc -p packages/adapter-cloud-alm/tsconfig.test.json && tsc -p packages/adapter-claude/tsconfig.test.json && tsc -p packages/adapter-arc1/tsconfig.test.json && tsc -p packages/adapter-github/tsconfig.test.json && tsc -p packages/abapgit/tsconfig.test.json && tsc -p packages/abap-deploy/tsconfig.test.json && tsc -p tsconfig.json",
+    "typecheck": "tsc -p packages/core/tsconfig.test.json && tsc -p packages/template-schema/tsconfig.test.json && tsc -p packages/adapter-cloud-alm/tsconfig.test.json && tsc -p packages/adapter-claude/tsconfig.test.json && tsc -p packages/adapter-arc1/tsconfig.test.json && tsc -p packages/adapter-github/tsconfig.test.json && tsc -p packages/abapgit/tsconfig.test.json && tsc -p packages/abap-deploy/tsconfig.test.json && tsc -p packages/step-runner/tsconfig.test.json && tsc -p tsconfig.json",
     "test": "vitest run --project unit",
     "check": "npm run lint && npm run typecheck && npm run test && npm run test:integration",
     "start": "cds-serve",
@@ -44,6 +44,7 @@
     "@ecf/adapter-cloud-alm": "*",
     "@ecf/adapter-github": "*",
     "@ecf/core": "*",
+    "@ecf/step-runner": "*",
     "@ecf/template-schema": "*",
     "@sap/xssec": "^4.16.0",
     "yaml": "^2.9.1"

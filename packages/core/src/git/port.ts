@@ -166,6 +166,38 @@ export type BranchProtection =
     }
   | { readonly known: false; readonly reason: string };
 
+/** A run of a pipeline of the provider that ECF started (TPL-13, STEP-02). */
+export interface PipelineRun {
+  readonly id: string;
+  readonly state: 'waiting' | 'running' | 'ended';
+  /** How it ended; nothing while it has not. `other` covers what a provider may add. */
+  readonly conclusion: 'succeeded' | 'failed' | 'cancelled' | 'timed-out' | 'other' | null;
+  /** What started it, in the provider's word, such as `workflow_dispatch`. */
+  readonly event: string;
+  /** The file of the pipeline, as a path in the repository. */
+  readonly pipeline: string;
+  /** The branch whose version of the pipeline ran, and its commit. */
+  readonly branch: string;
+  readonly commit: string;
+  /**
+   * The pipelines this one called, as the provider recorded them: each with the repository and
+   * path of its file, and the commit of that file that ran. `pinned` says that the caller named
+   * that commit itself, and not a branch or a tag that can move.
+   */
+  readonly called: readonly {
+    readonly pipeline: string;
+    readonly commit: string;
+    readonly pinned: boolean;
+  }[];
+  readonly startedBy: GitAccount;
+  /** The address of the run for people. */
+  readonly url: string;
+}
+
+export type PipelineStart =
+  | { readonly ok: true; readonly id: string; readonly url: string }
+  | { readonly ok: false; readonly message: string };
+
 /** One repository, as ECF may work with it. */
 export interface GitRepository {
   /** The name as the provider writes it, for example `consetto/test-repo`. */
@@ -239,6 +271,32 @@ export interface GitRepository {
   statuses(commit: string): Promise<readonly CommitStatus[]>;
 
   protection(branch: string): Promise<BranchProtection>;
+
+  /**
+   * Starts a pipeline of the repository on a branch, with inputs. The provider runs the version
+   * of the pipeline that branch holds.
+   *
+   * @param input.pipeline The file name of the pipeline, such as `ecf-agent-dispatch.yml`.
+   */
+  startPipeline(input: {
+    readonly pipeline: string;
+    readonly branch: string;
+    readonly inputs: Readonly<Record<string, string>>;
+  }): Promise<PipelineStart>;
+  /** A run of a pipeline, or nothing when the repository has no such run. */
+  pipelineRun(id: string): Promise<PipelineRun | null>;
+  /**
+   * The files a run stored under a name, by path. Nothing when the run stored nothing under
+   * that name. The adapter checks what it fetched against the digest the provider keeps.
+   *
+   * @param limit The most bytes the files may hold together; more is refused.
+   * @throws When what was fetched does not match its digest, or is larger than the limit.
+   */
+  pipelineFiles(
+    id: string,
+    name: string,
+    limit: number,
+  ): Promise<ReadonlyMap<string, Uint8Array> | null>;
 }
 
 /** Something that happened at the provider and that ECF was told about (GIT-07). */

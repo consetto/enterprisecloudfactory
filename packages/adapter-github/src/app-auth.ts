@@ -24,6 +24,8 @@ export const SCOPES = {
   checks: { checks: 'write', statuses: 'write', metadata: 'read' },
   /** How a branch is protected. */
   settings: { administration: 'read', metadata: 'read' },
+  /** Starting a workflow, reading its run and what it stored. */
+  pipelines: { actions: 'write', metadata: 'read' },
 } as const satisfies Record<string, Record<string, 'read' | 'write'>>;
 
 export type Scope = keyof typeof SCOPES;

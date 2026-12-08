@@ -159,11 +159,18 @@ export function validateTemplate(
         if (
           step.limits?.turns !== undefined &&
           step.sapSystem === undefined &&
-          step.result !== 'code-review'
+          step.result !== 'code-review' &&
+          step.runs !== 'runner'
         ) {
           problem(
             [...stepAt, 'limits', 'turns'],
             `Step "${step.id}" has no tools, so it takes one request and needs no limit for turns.`,
+          );
+        }
+        if (step.commands !== undefined && step.runs !== 'runner') {
+          problem(
+            [...stepAt, 'commands'],
+            `Step "${step.id}" runs in the backend, where an agent runs no commands.`,
           );
         }
         if (step.limits?.time === undefined || step.limits.cost === undefined) {
@@ -276,8 +283,11 @@ export function validateTemplate(
           );
         } else {
           // A run that returns passes the stages in between again, in the same order. What holds
-          // for a stage on the way down therefore holds in every round.
-          returnedTo.add(gate.onReject.returnTo);
+          // for a stage on the way down therefore holds in every round, and each of them is
+          // entered more than once.
+          for (const between of template.stages.slice(target, index + 1)) {
+            returnedTo.add(between.id);
+          }
         }
       }
     }

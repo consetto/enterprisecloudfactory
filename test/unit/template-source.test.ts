@@ -84,7 +84,13 @@ describe('the templates delivered with ECF', () => {
   it('are valid, with every file they refer to', async () => {
     const source = new FolderTemplates(join(ROOT, 'templates'));
     const names = await source.list();
-    expect(names).toEqual(['abap-change', 'approval-only', 'code-review', 'requirement-review']);
+    expect(names).toEqual([
+      'abap-change',
+      'abap-generate',
+      'approval-only',
+      'code-review',
+      'requirement-review',
+    ]);
     for (const name of names) {
       const loaded = await source.load(name);
       const read = readTemplate(loaded?.text as string);

@@ -60,6 +60,10 @@ service RunService {
   @readonly
   entity PullRequests as projection on ecf.RunPullRequests;
 
+  /** The jobs agents worked in for a run, in the pipeline of the git provider. */
+  @readonly
+  entity RunnerJobs as projection on ecf.RunnerJobs excluding { task };
+
   /** Every deployment of a run to an SAP system, with what the system checks found. */
   @readonly
   entity Deployments as projection on ecf.Deployments;
@@ -123,4 +127,7 @@ service RunTasks {
 
   /** The scheduled reading of the pull requests of the runs that live. */
   event readPullRequests {}
+
+  /** The scheduled reading of the jobs agents work in, in the pipelines of the git provider. */
+  event readRunnerJobs {}
 }

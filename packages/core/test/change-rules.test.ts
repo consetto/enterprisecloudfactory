@@ -1,0 +1,97 @@
+import { describe, expect, it } from 'vitest';
+import { isGoverningPath, judgeChange } from '../src/index.ts';
+
+const change = (...paths: string[]) => paths.map((path) => ({ path, content: 'x' }));
+const judge = (changes: { path: string; content: string | null }[], more = {}) =>
+  judgeChange({ changes, binary: [], folders: ['src/'], ...more });
+
+describe('the rules a change of an agent passes before ECF commits it', () => {
+  it('lets through files of development objects, written or removed', () => {
+    expect(
+      judge([
+        { path: 'src/zcl_tax.clas.abap', content: 'CLASS zcl_tax DEFINITION.' },
+        { path: 'src/util/zcl_old.clas.abap', content: null },
+      ]),
+    ).toEqual([]);
+  });
+
+  it('refuses a change that touches files that govern the process', () => {
+    const problems = judge(
+      change(
+        'src/zcl_tax.clas.abap',
+        '.github/workflows/ecf-agent.yml',
+        '.ecf/manifest.yaml',
+        '.abapgit.xml',
+        'abaplint.json',
+        'src/CLAUDE.md',
+        'src/.claude/settings.json',
+      ),
+    );
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain('govern the process');
+    expect(problems[0]).toContain('.github/workflows/ecf-agent.yml');
+    expect(problems[0]).toContain('src/CLAUDE.md and 1 more');
+  });
+
+  it('knows governing files by folder and by name, whatever their case', () => {
+    for (const path of [
+      '.GitHub/workflows/x.yml',
+      '.ecf/templates/a/template.yaml',
+      'docs/AGENTS.md',
+      'src/abaplint.jsonc',
+      '.mcp.json',
+      'Jenkinsfile',
+      '.gitattributes',
+    ]) {
+      expect(isGoverningPath(path), path).toBe(true);
+    }
+    for (const path of ['src/zcl_github.clas.abap', 'src/ecf/zcl_a.clas.abap', 'src/claude.txt']) {
+      expect(isGoverningPath(path), path).toBe(false);
+    }
+  });
+
+  it('refuses files outside the folders that hold development objects', () => {
+    expect(judge(change('src/zcl_a.clas.abap', 'README.md', 'srcx/zcl_b.clas.abap'))).toEqual([
+      'The change touches files outside the folders of the repository that hold development objects (src/): README.md, srcx/zcl_b.clas.abap.',
+    ]);
+  });
+
+  it('refuses paths that are no paths of a repository', () => {
+    for (const path of ['../outside', '/etc/passwd', 'src/../.github/x', 'src\\a', 'src//a', '']) {
+      expect(judge(change(path)).join(' '), path).toContain('no paths of a repository');
+    }
+  });
+
+  it('refuses binary files, an empty change, and a file named twice', () => {
+    expect(judgeChange({ changes: [], binary: [], folders: ['src/'] })).toEqual([
+      'The change is empty: the agent changed no file.',
+    ]);
+    expect(
+      judgeChange({ changes: change('src/a.abap'), binary: ['src/logo.png'], folders: ['src/'] }),
+    ).toEqual([
+      'The change holds files that are no text, which ECF does not commit: src/logo.png.',
+    ]);
+    expect(judge(change('src/a.abap', 'src/a.abap')).join(' ')).toContain('twice');
+  });
+
+  it('holds limits for the number of files and their size', () => {
+    const many = change(...Array.from({ length: 4 }, (_, index) => `src/f${index}.abap`));
+    expect(judge(many, { limits: { files: 3, bytes: 1000 } })).toEqual([
+      'The change touches 4 files; 3 are the limit.',
+    ]);
+    expect(
+      judge([{ path: 'src/a.abap', content: 'ä'.repeat(600) }], {
+        limits: { files: 3, bytes: 1000 },
+      }),
+    ).toEqual(['The change holds 1200 bytes; 1000 are the limit.']);
+  });
+
+  it('names every broken rule at once, and only some of many paths', () => {
+    const problems = judge([
+      ...change(...Array.from({ length: 8 }, (_, index) => `docs/f${index}.md`)),
+      ...change('.ecf/manifest.yaml'),
+    ]);
+    expect(problems).toHaveLength(2);
+    expect(problems[1]).toContain('docs/f4.md and 3 more');
+  });
+});

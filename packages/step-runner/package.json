@@ -1,0 +1,11 @@
+{
+  "name": "@ecf/step-runner",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The program that carries out an agent step in a CI job: starts the agent product inside its sandbox and returns the change, a result and the transcript. Depends on nothing but Node, because it is copied beside the pinned workflow.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/contract.ts"
+  }
+}

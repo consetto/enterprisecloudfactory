@@ -1,5 +1,11 @@
 export { isRole, ROLE_NAMES, ROLES, type Role } from './access/roles.ts';
 export {
+  CODE_CHANGE_SCHEMA,
+  type CodeChange,
+  OBJECT_CHANGES,
+  readCodeChange,
+} from './agents/code-change.ts';
+export {
   CODE_REVIEW_SCHEMA,
   CODE_SEVERITIES,
   CODE_TOPICS,
@@ -70,6 +76,13 @@ export {
   type MappedAccount,
   type PullRequestVerdict,
 } from './git/approval.ts';
+export {
+  type ChangeLimits,
+  type ChangeToJudge,
+  DEFAULT_CHANGE_LIMITS,
+  isGoverningPath,
+  judgeChange,
+} from './git/change-rules.ts';
 export type {
   BranchProtection,
   ChangedFile,
@@ -87,11 +100,21 @@ export type {
   GitOutcome,
   GitProviderPort,
   GitRepository,
+  PipelineRun,
+  PipelineStart,
   PullRequest,
   RepositoryInfo,
   Review,
   RevisionFiles,
 } from './git/port.ts';
+export {
+  type CommitWords,
+  commitMessage,
+  type PullRequestWords,
+  pullRequestBody,
+  pullRequestTitle,
+  workBranch,
+} from './git/work-branch.ts';
 export {
   currentStep,
   type Decided,

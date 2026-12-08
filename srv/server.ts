@@ -27,6 +27,7 @@ import {
   workItemPort,
 } from './ports.ts';
 import { readinessHandler } from './readiness.ts';
+import { GenerationExecutor } from './runner/generation.ts';
 import { unsafeSignIn } from './start-up-checks.ts';
 import { configuredDeploymentTargets, configuredSystems } from './systems/connection.ts';
 import { SystemCheckExecutor } from './systems/system-check.ts';
@@ -40,7 +41,7 @@ if (refusal !== undefined) throw new Error(refusal);
 interface Settings {
   audit?: { verifyEvery?: string | false };
   cloudAlm?: { readEvery?: string | false };
-  git?: { readEvery?: string | false };
+  git?: { readEvery?: string | false; readJobsEvery?: string | false };
   runs?: { sweepEvery?: string | false };
   templates?: { folder?: string };
 }
@@ -171,9 +172,17 @@ cds.once('served', async () => {
   // How often the pull requests are read that runs wait for (GIT-07). `false` switches it off.
   const every = settings().git?.readEvery ?? '1min';
   LOG.info('ECF works with repositories as an App', { provider: provider.label, readEvery: every });
-  if (every === false) return;
+  // Agents that generate work in jobs of the provider's pipeline (architecture, section 7.4).
+  if (!stepExecutor('agent:runner')) setStepExecutor('agent:runner', new GenerationExecutor());
   const tasks = await cds.connect.to('RunTasks');
-  await tasks.schedule('readPullRequests', {}).every(every).as('ecf-pull-request-reading');
+  if (every !== false) {
+    await tasks.schedule('readPullRequests', {}).every(every).as('ecf-pull-request-reading');
+  }
+  // How often the jobs of agents are read. A job takes minutes; its result is not urgent.
+  const jobsEvery = settings().git?.readJobsEvery ?? '20s';
+  if (jobsEvery !== false) {
+    await tasks.schedule('readRunnerJobs', {}).every(jobsEvery).as('ecf-runner-job-reading');
+  }
 });
 
 export default cds.server;

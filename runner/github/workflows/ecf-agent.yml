@@ -1,0 +1,109 @@
+# Enterprise Cloud Factory: the job in which an AI agent generates a change.
+#
+# Called by ecf-agent-dispatch.yml, which pins this file by its commit. The job checks out three
+# things into folders of their own: the step program at the commit of this file, the commit the
+# agent works on, as data, and the governing files of the protected branch. It then runs the step
+# program, which starts the agent inside its sandbox, and stores the result for ECF to fetch.
+#
+# The job writes nothing to the repository: its token only reads. The agent gets the model key
+# and nothing else.
+name: ecf-agent
+on:
+  workflow_call:
+    inputs:
+      task:
+        description: The task, as ECF packed it
+        required: true
+        type: string
+      head_sha:
+        description: The commit the agent works on
+        required: true
+        type: string
+      governing_sha:
+        description: The commit of the protected branch the governing files are read from
+        required: true
+        type: string
+      key:
+        description: The attempt of the step of the run this job is for
+        required: true
+        type: string
+    secrets:
+      ANTHROPIC_API_KEY:
+        required: true
+      ANTHROPIC_WORKSPACE_ID:
+        required: false
+permissions: {}
+env:
+  # The agent product and the offline check, pinned. A change here is a new commit of this file,
+  # which the caller has to pin anew.
+  AGENT_VERSION: "2.1.337"
+  ABAPLINT_VERSION: "2.120.135"
+jobs:
+  agent:
+    # A machine that is created for this job and destroyed after it. The agent's sandbox does not
+    # start in an ordinary container, so the job runs on the machine itself.
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: The step program, at the commit of this workflow
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: runner
+          sparse-checkout: .github/ecf
+          persist-credentials: false
+      - name: The commit to work on, as data
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.head_sha }}
+          path: work
+          persist-credentials: false
+      - name: The governing files, from the protected branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.governing_sha }}
+          path: governing
+          sparse-checkout: |
+            .ecf
+            abaplint.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: What the agent's sandbox needs
+        # Ubuntu confines the sandbox tool with a profile that takes every capability from what
+        # runs inside it. The agent's sandbox creates a second user namespace there, which is
+        # then refused, and every command of the agent fails. Both changes are needed, and both
+        # are gone with the machine.
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap socat >/dev/null
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          if [ -e /etc/apparmor.d/bwrap-userns-restrict ]; then sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict; fi
+      - name: Agent product and offline check, pinned
+        run: |
+          npm install -g --no-fund --no-audit --allow-scripts=@anthropic-ai/claude-code "@anthropic-ai/claude-code@$AGENT_VERSION" "@abaplint/cli@$ABAPLINT_VERSION" 2>&1 | tail -2
+          claude --version
+      - name: Agent
+        env:
+          ECF_TASK: ${{ inputs.task }}
+          ECF_HEAD: ${{ inputs.head_sha }}
+          ECF_WORK: ${{ github.workspace }}/work
+          ECF_GOVERNING: ${{ github.workspace }}/governing
+          ECF_JOB: ${{ runner.temp }}/ecf
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_WORKSPACE_ID: ${{ secrets.ANTHROPIC_WORKSPACE_ID }}
+        run: |
+          mkdir -p "$ECF_JOB"
+          node runner/.github/ecf/main.ts
+      - name: Store the result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ecf-result
+          path: ${{ runner.temp }}/ecf/out
+          if-no-files-found: ignore
+          retention-days: 30
