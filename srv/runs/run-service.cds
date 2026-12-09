@@ -19,7 +19,66 @@ service RunService {
   @readonly
   entity Runs       as
     projection on ecf.Runs {
-      *
+      *,
+      /** What the run waits for from a person, in words, or nothing. */
+      case status
+        when 'awaiting-start'    then 'Start the stage'
+        when 'awaiting-decision' then 'Approve'
+        when 'awaiting-change'   then 'Push a commit'
+        when 'failed'            then 'Repair the failed step'
+        when 'paused'            then 'Resume the run'
+      end                               as asked       : String(40),
+      /** The status in words. */
+      case status
+        when 'awaiting-start'    then 'Waits to be started'
+        when 'awaiting-step'     then 'Working'
+        when 'running'           then 'Working'
+        when 'awaiting-decision' then 'Waits for approval'
+        when 'awaiting-change'   then 'Waits for a commit'
+        when 'failed'            then 'Failed'
+        when 'paused'            then 'Paused'
+        when 'completed'         then 'Completed'
+        when 'stopped'           then 'Stopped'
+        else status
+      end                               as statusText  : String(40),
+      /** The role of the people who can do that. */
+      case status
+        when 'awaiting-decision' then 'Approver'
+        when 'awaiting-start'    then 'Contributor'
+        when 'awaiting-change'   then 'Contributor'
+        when 'failed'            then 'Contributor'
+        when 'paused'            then 'Contributor'
+      end                               as askedOf     : String(20),
+      case
+        when status in ('awaiting-start', 'awaiting-decision', 'awaiting-change', 'failed', 'paused')
+        then true else false
+      end                               as waiting     : Boolean,
+      /**
+       * Whether the run waits for the person who asks: they are accountable for its stage, or
+       * hold the role that can act. A filter on it is answered for the signed-in user.
+       */
+      false                             as forMe       : Boolean,
+      coalesce(changedAt, startedAt)    as since       : Timestamp,
+      /** 1 red, 2 amber, 3 green, 0 none: how the status is coloured. */
+      case
+        when status = 'failed' or overdue = true then 1
+        when status in ('awaiting-start', 'awaiting-decision', 'awaiting-change', 'paused') then 2
+        when status = 'completed' then 3
+        else 0
+      end                               as statusColour : Integer,
+      // Filled for each read, not kept in the database.
+      virtual null                      as title       : String(600),
+      virtual null                      as detail      : String(1000),
+      virtual null                      as workItemUrl : String(500),
+      virtual null                      as dueAt       : Timestamp,
+      virtual null                      as canPause    : Boolean,
+      virtual null                      as canResume   : Boolean,
+      virtual null                      as canCancel   : Boolean,
+      virtual null                      as canRetry    : Boolean,
+      virtual null                      as canStartStage : Boolean,
+      virtual null                      as canAttach   : Boolean,
+      virtual null                      as canName     : Boolean,
+      virtual null                      as hasChange   : Boolean
     }
     excluding {
       state,
@@ -61,6 +120,11 @@ service RunService {
        */
       @requires: 'Contributor'
       action nameFeature(feature : String(40) not null) returns Runs;
+      /**
+       * The change of the run for the diff view: the files of its pull request at the reviewed
+       * commit, each before and after, and what the checks and the review found, as JSON.
+       */
+      function change() returns LargeString;
     };
 
   /** The pull request of each run, as ECF read it last, and the commit its review judged. */
@@ -125,6 +189,31 @@ service RunService {
    */
   @requires: 'Contributor'
   action start(kind : String(10) not null, workItem : String(36) not null) returns Runs;
+
+  /** The projects of the installation, by name, for the lists of runs. */
+  @readonly
+  entity Projects   as
+    projection on ecf.Projects {
+      key ID,
+          name
+    };
+
+  /** The work items ECF has read, to choose one to start a run for. */
+  @readonly
+  entity WorkItems  as
+    projection on ecf.WorkItemStates {
+      key kind,
+      key ID,
+          displayId,
+          type,
+          project.name as project
+    };
+
+  /** Who is signed in, and with which roles of ECF: the UI shows it and nothing depends on it. */
+  function me() returns {
+    id    : String(255);
+    roles : many String(20);
+  };
 }
 
 /**

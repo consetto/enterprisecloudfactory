@@ -321,10 +321,22 @@ entity Runs {
       events      : Integer     not null default 0;
       /** Template and work item while the run is active, empty afterwards (RUN-01). */
       activeKey   : String(120);
+      /** When the run last moved. What a run waits for, it waits for since then. */
+      changedAt   : Timestamp;
+      /** The person accountable for the stage the run is in (GOV-04). Personal data. */
+      accountable : String(255);
       stages      : Composition of many StageInstances on stages.run = $self;
       steps       : Composition of many StepExecutions on steps.run = $self;
       history     : Composition of many RunEvents on history.run = $self;
       decisions   : Composition of many Decisions on decisions.run = $self;
+      // What else belongs to a run, for the views that show it.
+      pullRequest      : Association to one RunPullRequests on pullRequest.run = $self;
+      pastPullRequests : Association to many RunPullRequestsPast on pastPullRequests.run = $self;
+      feature          : Association to one RunFeatures on feature.run = $self;
+      jobs             : Association to many RunnerJobs on jobs.run = $self;
+      agentCalls       : Association to many AgentInvocations on agentCalls.run = $self;
+      artifacts        : Association to many Artifacts on artifacts.run = $self;
+      deployments      : Association to many Deployments on deployments.run = $self;
 }
 
 /** One passage of a run through a stage. A stage a run returns to has one row per round. */

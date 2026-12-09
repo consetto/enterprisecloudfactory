@@ -50,6 +50,7 @@ import { mappedFolders } from '../git/folders.ts';
 import { gitProvider } from '../ports.ts';
 import { type RunnerSettings, runnerSettings } from '../runner/settings.ts';
 import { NO_PULL_REQUEST } from '../systems/system-check.ts';
+import { placeOfFinding } from '../ui/links.ts';
 import { lintInThread } from './lint.ts';
 
 export const OFFLINE_CHECK = 'offline-check';
@@ -164,9 +165,7 @@ export function renderOfflineCheck(record: OfflineCheckRecord, runUrl?: string |
     out.push('', '**Findings**', '');
     for (const finding of record.findings.slice(0, 100)) {
       const place =
-        finding.path === null
-          ? ''
-          : ` \`${finding.path}${finding.line === null ? '' : `:${finding.line}`}\``;
+        finding.path === null ? '' : ` ${placeOfFinding(runUrl, finding.path, finding.line)}`;
       out.push(
         `- ${finding.severity}, ${plainMarkdown(finding.check)}${finding.rule ? ` (${plainMarkdown(finding.rule)})` : ''}${place}: ${plainMarkdown(finding.message)}`,
       );

@@ -1,0 +1,85 @@
+html,
+body {
+  height: 100%;
+}
+
+.ecfLogo {
+  height: 1.75rem;
+  width: 1.75rem;
+  margin: 0 0.5rem 0 0.25rem;
+}
+
+.ecfUser {
+  margin: 0 0.5rem;
+}
+
+/* The diff view */
+.ecfDiffHost {
+  height: 100%;
+  min-height: 20rem;
+}
+
+.ecfDiffPane {
+  height: 100%;
+}
+
+.ecfFindingError {
+  background: rgba(187, 0, 0, 0.14);
+}
+
+.ecfFindingWarning {
+  background: rgba(233, 115, 12, 0.16);
+}
+
+.ecfFindingInfo {
+  background: rgba(10, 110, 209, 0.12);
+}
+
+/* The mark of a finding in the margin: a dot the editor's own sizes do not reach. */
+.ecfGlyphError::before,
+.ecfGlyphWarning::before,
+.ecfGlyphInfo::before {
+  content: "";
+  display: block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  margin: 5px 0 0 4px;
+}
+
+.ecfGlyphError::before {
+  background: #bb0000;
+}
+
+.ecfGlyphWarning::before {
+  background: #e9730c;
+}
+
+.ecfGlyphInfo::before {
+  background: #0a6ed1;
+}
+
+.ecfZone {
+  font-family: var(--sapFontFamily, sans-serif);
+  font-size: 0.8125rem;
+  line-height: 1.35;
+  padding: 2px 12px;
+  border-left: 3px solid #bb0000;
+  background: var(--sapList_Background, #fff);
+  color: var(--sapTextColor, #1d2d3e);
+  box-sizing: border-box;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ecfZoneWarning {
+  border-left-color: #e9730c;
+}
+
+.ecfZoneInfo {
+  border-left-color: #0a6ed1;
+}
+
+.ecfZoneEarlier {
+  opacity: 0.7;
+}

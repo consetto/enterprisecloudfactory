@@ -1,0 +1,19 @@
+{
+  "name": "@ecf/ui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "The web UI of Enterprise Cloud Factory: Fiori elements for OData V4, in TypeScript",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@babel/core": "7.29.17",
+    "@babel/preset-typescript": "7.29.17",
+    "@sapui5/types": "1.148.13",
+    "babel-preset-transform-ui5": "7.11.1",
+    "esbuild": "0.25.12",
+    "monaco-editor": "0.58.0"
+  }
+}

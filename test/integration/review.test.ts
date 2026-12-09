@@ -1053,9 +1053,14 @@ describe('the address of a run (VIS-18)', () => {
     const options = { maxRedirects: 0, validateStatus: () => true };
     const found = await GET(`/runs/${id}`, options);
     expect(found.status).toBe(302);
-    expect(found.headers.location).toBe(
-      `/odata/v4/run/Runs(${id})?$expand=stages,steps,history,decisions`,
+    expect(found.headers.location).toBe(`/ui/index.html#/Runs(${id})`);
+    // With a file, and a line, it leads to that place in the change of the run (UI-17).
+    const place = await GET(`/runs/${id}?path=src/zcl_tax.clas.abap&line=12`, options);
+    expect(place.headers.location).toBe(
+      `/ui/index.html#/Runs(${id})/change?path=src%2Fzcl_tax.clas.abap&line=12`,
     );
+    const odd = await GET(`/runs/${id}?path=src/a.abap&line=1)%20or%201=1`, options);
+    expect(odd.headers.location).toBe(`/ui/index.html#/Runs(${id})/change?path=src%2Fa.abap`);
     for (const path of ['/runs/1', '/runs/..%2Fadmin', `/runs/${id})/cancel(`]) {
       expect((await GET(path, options)).status, path).toBe(404);
     }

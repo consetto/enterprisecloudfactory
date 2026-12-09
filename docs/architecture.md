@@ -209,7 +209,7 @@ Biome, Vitest, npm lock file):
 | --- | --- |
 | `srv/` | CAP services, handlers, inbound adapters |
 | `db/` | Domain model in CDS |
-| `app/` | Fiori UI |
+| `app/ecf/` | The UI: Fiori elements in TypeScript, the page for the diff, the entry of the editor, and its build (section 7.16). `app/index.cds` adds how the services are shown |
 | `packages/core/` | Core domain as plain TypeScript, no CAP imports |
 | `packages/adapter-*/` | One package per outbound adapter: `adapter-cloud-alm`, `adapter-claude`, `adapter-arc1` |
 | `packages/abapgit/` | Reads repositories in abapGit format and translates their objects into what is written (section 10.3) |
@@ -1183,6 +1183,57 @@ job; stopping the job at the provider when its run is cancelled. What the librar
 stays unchecked without a system, which the result shows test by test; the system's checks after
 the approval, and before it where a project has a sandbox, close that gap.
 
+### 7.16 The UI of the first milestone
+
+Built on 2026-12-09 (section 11, points 86 to 94; requirements D55, UI-05 to UI-08, UI-10, UI-12,
+UI-17). One application, `app/ecf`: Fiori elements for OData V4 on the run service, in
+TypeScript, with one page of ECF's own for the diff.
+
+| Part | As built |
+| --- | --- |
+| Frame | The mark and the name of ECF, the two entries "My work" and "Runs", who is signed in, and "About", which says what ECF is and that it is no SAP product. The light or the dark Horizon theme, as the browser says. |
+| My work | A list report on the runs with two views: "For me" and "All waiting". A run waits for a person when a stage is to be started, a gate waits for an approval, a commit is awaited after a block, a step failed, or the run is paused. The list says what is asked, the detail of it (why a step failed, how far the approval of the pull request is), since when, and until when. |
+| For me | The run waits for the person who asks when they hold the role that can act (a contributor starts, repairs and resumes; an approver approves) or are accountable for its stage. The backend answers a filter on that for the signed-in person. |
+| Runs | A list report on all runs with filters for status, template and project, and "Start a run" with a value help over the work items ECF has read. |
+| Page of a run | An object page: what the run is at and waits for, its template, project and times, links to the work item in Cloud ALM and to the pull request, and sections for steps, stages, results, AI agents with their cost, jobs of the pipeline with links to their runs, deployments, earlier pull requests, decisions and the history. A result opens on a page of its own with its content. |
+| Actions | The actions of the run service as buttons in the header. A button is there only when the action is possible in the state of the run and for the role of the person; the backend says so with each run it returns, and refuses the action anyway when it is called without the right. |
+| Staying current | The page of a run reads again every 15 seconds while the run has not ended, the page is in front and no dialog is open. |
+| The change | A page of ECF's own with the editor of spike SP-5. At the left the files of the pull request, those with findings first; at the right the file before and after, side by side or unified; a file that is new or gone in one column. Findings of the offline check, the AI review and the system check lie at their lines: a mark in the margin, a tint, the text in a row under the line. Findings without a place are listed beside the files. "Next finding" and "Previous finding" go through all files. |
+| Where the change comes from | `Runs(<id>)/change()` reads the pull request of the run, or the last one it had, at the commit the checks judged, against the commit it left its target at, from the git provider at that moment. ECF keeps no copy of code. Findings are those of the latest record of each kind about that commit; where a record is about another commit, the page says so. |
+| Addresses | `/runs/<id>` leads to the page of the run; with `path`, and `line`, to that place in the change. The offline check and the system check write each finding in the pull request as a link to its line. |
+
+**What the backend adds for it.** The run has two new columns, when it last moved and who is
+accountable for its stage. The view of the run service adds what is asked and of which role, the
+status in words and its colour. Per read, the backend fills in what the database does not hold:
+the title of the work item, its address in Cloud ALM, the detail of what is asked, the time
+limit, and what the person may do. `ecf.cloudAlm.links.task` and `.feature` name the address of a
+work item where the default does not fit.
+
+**How it is built and served.** `npm run ui:build` writes `app/ecf/dist`: the TypeScript as UI5
+modules (Babel with the UI5 preset), one bundle of the component so that the page asks for few
+files, and the editor with its worker as browser modules (esbuild). UI5 itself comes from SAP's
+delivery network at a pinned long-term version. Where `app/ecf/dist` lies beside the backend, the
+backend serves it under `/ui` with the content security policy of section 12.7; on BTP the
+application router is to serve the same files under the same policy (package 11).
+
+**Tests.** Integration tests cover what the backend adds. Four tests drive the UI in Chrome
+against the backend with stand-ins (`npm run test:ui`): the work list by role, an action on the
+page of a run, the change with a finding at its line, and that the policy refuses nothing. They
+are not part of `npm run check`: they need Chrome and SAP's delivery network.
+
+**Looked at with real data (2026-12-09).** Against the development database with the runs of
+the earlier tests: both lists, the page of run 3-111 with its five steps, pausing and resuming a
+waiting run, the value help with the 148 work items, and the change of pull request 18, read from
+GitHub, with the two findings of the AI review at line 32.
+
+Not built: the home page with tiles, the project selector in the header and saved views (UI-03);
+sign-in through the application router (point 92); titles of work items in the value help and in
+searches, since ECF keeps them inside the fields it read; the review view for requirement and
+design (UI-09); ordering by relevance and summaries in the change (UI-11); the comparison of two
+iterations (UI-13); translations; a link from a finding of the AI review in the pull request to
+its line. The product owner confirmed on 2026-12-09 that the default address opens a
+requirement in Cloud ALM; the default address of a feature is not verified.
+
 ## 8. Cross-cutting concepts
 
 ### 8.1 Security architecture
@@ -1572,7 +1623,7 @@ Each package ends with something that runs and is tested.
 | 7 | Step runner and workflows | GitHub adapter, part two (dispatch, workflow runs, artifacts); step CLI, image, central workflow, job identity verification, agent step with patch output, patch policy and commit. Built on 2026-12-06 for the generation of code (section 7.12): adapter, step program, the two workflows, rules for a change, commit and pull request. The design stage was built on 2026-12-08, in the backend (section 7.13). Open: the image, the report with the job identity token | 4, 6 |
 | 8 | ABAP offline | abaplint, transpiled unit tests, common finding format. Built on 2026-12-09 (section 7.15): abaplint in the backend, the unit tests in a job of the pipeline. Open: the ABAP cleaner, a standard export | 7 |
 | 9 | ABAP system | abapGit translator, deploy through ARC-1, activation, ATC, ABAP Unit, transport request. The step that deploys in a run, with the manifest, was built on 2026-12-05 (section 7.11) | 4; 6 for revisions from git |
-| 10 | UI | Work list, run view, diff view with findings | 4, 6 |
+| 10 | UI | Work list, run view, diff view with findings. Built on 2026-12-09 (section 7.16), after spike SP-5 (section 12.7). Open: sign-in through the application router, the UI5 tooling for deployment | 4, 6 |
 | 11 | Hardening and end to end | Security tests, end-to-end run, installation guide | all |
 
 The order after part one of the GitHub adapter is the code review (6a, built), then the deployment
@@ -1741,12 +1792,28 @@ Settled while building the deployment step:
 | 83 | **When the checks run** (confirmed on 2026-12-09). | For code of an agent right after the generation and before the AI review: blocked code goes back to the agent, and no review is paid for. For a pull request of a person before the AI review, and the run waits for a commit. The check in the pull request is named "ECF offline check". |
 | 84 | **One finding format** (confirmed on 2026-12-09). | The format of the system's checks, with the rule added, for all checks. An export in a standard format follows later. |
 | 85 | **ABAP cleaner** (confirmed on 2026-12-09). TEC-01 names it among the offline tools. | It waits. |
+| 86 | **Spike SP-5 before the views** (confirmed on 2026-12-09). | Run first; result in section 12.7. |
+| 87 | **The editor of the diff view** (confirmed on 2026-12-09). D37 asks for an existing open-source editor with a diff view and ABAP highlighting. | Monaco. CDS highlighting follows in release 1, as UI-10 allows; the spike showed that a small grammar of ECF's own is enough. |
+| 88 | **What the work list shows** (confirmed on 2026-12-09). UI-07 speaks of runs waiting for the decision of the signed-in user. | Every way a run waits for a person: a stage to start, a pull request to approve, a commit after a block, a failed step, a feature or a transport request to name; each with what is asked and since when. "Mine" is what I am accountable for or what my role may do; a switch shows all waiting runs of my projects. An approval links to the pull request. |
+| 89 | **Actions in the run view** (confirmed on 2026-12-09). | The actions the backend has, as buttons by role and by the state of the run: start a run, start a stage, retry, pause, resume, cancel, attach a pull request, name a feature, name a transport request. No new actions. |
+| 90 | **How the run view stays current** (confirmed on 2026-12-09). | It reads again every 15 seconds while the run is active. No push connection. |
+| 91 | **Navigation and look in the first milestone** (confirmed on 2026-12-09). UI-03, the home page with tiles and the project selector in the header, is release 1. | One application with two entries, "My work" as the start page and "Runs", and a filter for the project in the lists. Horizon, light or dark as the browser says. The logo of ECF, and a text that says it is no SAP product. |
+| 92 | **Sign-in while building** (confirmed on 2026-12-09). | The UI is built and tested locally with the users of the configuration file. The application router and XSUAA come with the deployment, in package 11. |
+| 93 | **Links into the UI** (confirmed on 2026-12-09). ECF already writes `/runs/<id>` into checks and into Cloud ALM (UI-17). | That address stays: the backend redirects it to the page of the run. A finding links to its line in the diff view. |
+| 94 | **Smaller points of the UI** (confirmed on 2026-12-09). | Texts in English, kept in text files so that translations can follow. UI5 from SAP's delivery network at a pinned long-term version. The diff view shows the pull request of the run at its reviewed commit against its base, side by side, with the findings of the offline check, the AI review and the system check. A few automated tests in a real browser against the local backend. |
 
 Chosen while building the generating step, within these points and for the product owner to
 see: the change travels from the job as the changed files with their whole content, and ECF
 commits these files, where the design spoke of a patch that ECF applies (the patch is kept as
 evidence); the task travels to the job as an input of the pipeline, where everyone who can read
 the runs of the pipeline can read the requirement.
+
+Chosen while building the UI, within these points and for the product owner to see: the UI is
+transpiled by a small build script with Babel and esbuild instead of the UI5 tooling, which
+comes with the deployment (package 11); the backend serves the built UI itself under `/ui`
+where it lies beside it; a run got two columns and the run service one function that reads the
+change from the git provider; findings in the pull request link to their line for the offline
+check and the system check, not yet for the AI review.
 
 Not built with the deployment step: reading the transport request of a feature from Cloud ALM;
 writing the number of the request to the work item in Cloud ALM (DEP-07); restoring a system
@@ -1766,7 +1833,7 @@ values.
 | SP-2 | abapGit translator. **Run on 2026-11-28, result in section 10.3:** feasible for domains, data elements, tables and structures, with a transportable package and a transport request. Remaining: table features the sample lacked (foreign keys, reference fields, includes, indexes, further languages) and the comparison with files written by abapGit itself. | Package 9, no longer blocking its start |
 | SP-3 | GitHub trust chain. **Run on 2026-11-28 on GitHub-hosted runners, result in section 12.1:** dispatch, pinned step workflow, job identity token and the refusal of workflow-file pushes behave as designed. Remaining: runner groups restricted to the pinned workflow, the token on a self-hosted runner, rulesets, and whether an App's review counts towards required approvals; these need a paid GitHub plan and a registered App. | Package 7, no longer blocking its start |
 | SP-4 | Agent in the runner: the sandbox inside a container on a single-use runner; role files from outside the working copy; patch as output; behaviour at the turn and cost limits; names of the error states in the result. **Run on 2026-12-06 on GitHub-hosted runners, result in section 12.6:** the agent works without a person, steered only from outside the working copy, and returns a patch; the sandbox needs two changes to the runner's machine and does not start in an ordinary container; the option that hides the model key from commands lets them write outside the working copy, so the key is handed over another way. Remaining: a self-hosted runner, a container, a change large enough to reach real limits, and whether generated code activates in an SAP system. | Package 7, no longer blocking its start |
-| SP-5 | Diff view: the editor inside a Fiori elements custom page behind the application router's content security policy, with its workers served from the same origin; CDS highlighting. | Package 10 |
+| SP-5 | Diff view: the editor inside a Fiori elements custom page behind the application router's content security policy, with its workers served from the same origin; CDS highlighting. **Run on 2026-12-09, result in section 12.7:** Monaco works there, when ECF names its worker file and the policy allows inline styles; CDS is highlighted by a small grammar of ECF's own. Remaining: the real application router on BTP, other browsers, very large files. | Package 10, no longer blocking |
 | SP-6 | Raw request body for webhook signatures inside CAP, body size limits, and rate limiting at application level. **Answered while building on 2026-12-04, section 7.9:** a route registered before CAP's own handling reads the bytes from the request itself; size and rate are limited there. | Package 6, no longer blocking |
 | SP-7 | Transport state through ARC-1 (requirements S9) and how a custom field shows in the Cloud ALM UI (requirements S10). | After M1 |
 
@@ -2137,6 +2204,35 @@ large enough to reach a real limit; a result that does not fit the form; resumin
 session; limiting the network of the agent's own process, which talks to the model endpoint and
 is not in the sandbox; the product's own setting for removing single variables from commands
 (`sandbox.credentials`); whether generated code activates and passes its tests in an SAP system.
+
+### 12.7 Result of spike SP-5
+
+Run on 2026-12-09 in `spikes/sp5-diff-view`, in Chrome, against the backend with its real runs.
+A stand-in for the application router served a Fiori elements application (SAPUI5 1.148, the
+long-term version) and set this policy on every answer:
+
+```
+default-src 'self'; script-src 'self' https://ui5.sap.com;
+style-src 'self' https://ui5.sap.com 'unsafe-inline';
+font-src 'self' https://ui5.sap.com data:; img-src 'self' https://ui5.sap.com data:;
+connect-src 'self' https://ui5.sap.com; worker-src 'self';
+object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
+```
+
+| Question | Result |
+| --- | --- |
+| Fiori elements under the policy | A list report on the runs and a custom page work; nothing was refused. No `unsafe-eval` is needed. |
+| The editor | Monaco 0.58.0 (MIT), built with esbuild into modules the page loads from its own origin, and only when a diff is opened. It shows ABAP side by side and unified, and computes the diff in its worker. |
+| The worker | Left to itself, the editor starts its worker from a `blob:` address, which the policy refuses; no diff appears then. ECF therefore tells the editor to start the worker from a file of the same origin, which works with `worker-src 'self'`. |
+| Styles | The editor writes style elements and style attributes. Without `'unsafe-inline'` for styles it loses its colours. UI5 was refused nothing on these pages either way. |
+| Findings at lines | A mark in the margin with the text on hover, a tint on the line, the text in a row under the line, and a mark in the overview. |
+| Themes | The editor follows the light and the dark Horizon theme with its own two themes. |
+| CDS | The editor brings no grammar for CDS. One of about twenty lines highlights annotations, keywords, comments and strings. |
+| Keyboard | The editor's accessible diff viewer opens with F7. A full assessment of accessibility was not made (requirements S6). |
+| Size | What ECF needs of the editor: 4.0 MB in 11 files, 1.1 MB compressed. The whole editor: 5.3 MB. Locally the editor was ready 100 to 180 ms after the page asked for it. |
+
+Fiori elements navigates from a row of the list to the address `Runs(<key>)`; a custom page that
+is to open from the list takes that address.
 
 ## 13. Risks of the design
 

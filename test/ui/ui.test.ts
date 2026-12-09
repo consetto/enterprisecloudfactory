@@ -1,0 +1,241 @@
+import type { WorkItem } from '@ecf/core';
+import { type Browser, type BrowserContext, chromium, type Page } from 'playwright-core';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  setGitProvider,
+  setStepExecutor,
+  setTemplateSource,
+  setWorkItemPort,
+} from '../../srv/ports.ts';
+import { readAllProjects } from '../../srv/reading/reader.ts';
+import { handleTransitions } from '../../srv/runs/transitions.ts';
+import { NO_PULL_REQUEST } from '../../srv/systems/system-check.ts';
+import { FakeWorkItems } from '../integration/fake-work-items.ts';
+import { commitOf, MemoryGit, REPOSITORY } from '../integration/memory-git.ts';
+import { MemoryTemplates, StandIn, until } from '../integration/stand-ins.ts';
+import { as, backend } from '../integration/support.ts';
+
+/**
+ * The UI in a real browser, against the backend with stand-ins for Cloud ALM, the git provider
+ * and the agents: what a person sees and can do, and that the content security policy refuses
+ * nothing the UI needs.
+ */
+const CLASS = 'src/zcl_tax.clas.abap';
+const BEFORE = 'CLASS zcl_tax DEFINITION PUBLIC.\nENDCLASS.\n';
+const AFTER = 'CLASS zcl_tax DEFINITION PUBLIC.\n  PUBLIC SECTION.\n    METHODS net.\nENDCLASS.\n';
+const TEMPLATE = `schema: ecf/template/v1
+id: views
+name: Views
+start:
+  workItem: requirement
+  when: { field: tags, becomes: ecf-views }
+stages:
+  - id: review
+    maxRounds: 3
+    steps:
+      - id: look
+        type: agent
+        mode: review
+        runs: backend
+        role: roles/reviewer.md
+        result: code-review
+        limits: { time: 10m, cost: 1.00 }
+    gate:
+      onReject: { returnTo: review, after: commit }
+  - id: approval
+    gate:
+      approval: { channel: pull-request, by: Approver }
+`;
+
+const port = new FakeWorkItems();
+const git = new MemoryGit({ [CLASS]: BEFORE });
+const templates = new MemoryTemplates();
+const reviewer = new StandIn();
+setWorkItemPort(port);
+setTemplateSource(templates);
+setGitProvider(git);
+const { test, sql } = backend();
+const { POST, GET } = test;
+const RUNS = '/odata/v4/run';
+
+interface Run {
+  ID: string;
+  status: string;
+}
+let counter = 0;
+async function run(title: string, checks: 'passed' | 'fail'): Promise<Run> {
+  counter += 1;
+  const projectId = `00000000-0000-0000-0014-${String(counter).padStart(12, '0')}`;
+  port.projects.set(projectId, { id: projectId, name: `Project ${counter}` });
+  await POST('/odata/v4/admin/connectProject', { projectId }, as('administrator'));
+  await POST(
+    `/odata/v4/admin/Projects('${projectId}')/connectRepository`,
+    { repository: REPOSITORY },
+    as('administrator'),
+  );
+  templates.put('views', TEMPLATE, { 'roles/reviewer.md': 'You review.' });
+  const item: WorkItem = {
+    kind: 'task',
+    id: `${projectId.slice(0, 24)}${String(counter).padStart(4, '0')}${projectId.slice(28)}`,
+    projectId,
+    type: 'CALMREQU',
+    displayId: `14-${counter}`,
+    changedAt: `2026-12-09T10:00:0${counter}.000000Z`,
+    fields: { title, status: 'CIPREQUINP', tags: [] },
+  };
+  port.put(item);
+  await readAllProjects(port);
+  await POST(
+    '/odata/v4/template/activate',
+    { project: projectId, template: 'views' },
+    as('process-owner'),
+  );
+  port.put({
+    ...item,
+    fields: { ...item.fields, tags: ['ecf-views'] },
+    changedAt: `2026-12-09T11:00:0${counter}.000000Z`,
+  });
+  reviewer.answers.set('look', async (request) => {
+    const linked = await sql(
+      `SELECT 1 FROM ecf_RunPullRequests WHERE run_ID = '${request.run.id}'`,
+    );
+    if (linked.rows.length === 0) return { outcome: 'failed', reason: NO_PULL_REQUEST };
+    if (checks === 'fail') return { outcome: 'failed', reason: 'The model did not answer.' };
+    const content = JSON.stringify({
+      commit: commitOf(1),
+      outcome: 'passed',
+      review: {
+        findings: [
+          {
+            severity: 'warning',
+            topic: 'correctness',
+            path: CLASS,
+            line: 3,
+            title: 'No range check',
+            detail: 'NET accepts every rate.',
+            suggestion: null,
+          },
+        ],
+      },
+    }).replaceAll("'", "''");
+    await sql(
+      `INSERT INTO ecf_Artifacts (ID, run_ID, stage, round, step, kind, content, hash, aiGenerated, createdAt) VALUES (gen_random_uuid(), '${request.run.id}', 'review', ${request.round}, 'look', 'code-review', '${content}', 'x', true, now())`,
+    );
+    return { outcome: 'succeeded', checks: 'passed' };
+  });
+  await readAllProjects(port);
+  await handleTransitions(port);
+  const found = (status: string) =>
+    until(async () => {
+      const { data } = await GET(`${RUNS}/Runs?$filter=workItem eq '${item.id}'`, as('viewer'));
+      const [row] = data.value as Run[];
+      return row?.status === status && row;
+    }, `a run of ${item.displayId} that is ${status}`);
+  const waiting = await found('failed');
+  git.push(500 + counter, commitOf(1), { [CLASS]: AFTER });
+  await POST(
+    `${RUNS}/Runs(${waiting.ID})/attachPullRequest`,
+    { number: 500 + counter },
+    as('contributor'),
+  );
+  const reached = await found(checks === 'passed' ? 'awaiting-decision' : 'failed');
+  if (checks === 'fail') {
+    await until(async () => {
+      const failed = await sql(
+        `SELECT 1 FROM ecf_StepExecutions WHERE run_ID = '${reached.ID}' AND state = 'failed'`,
+      );
+      return failed.rows.length === 2;
+    }, 'the second failure of the step');
+  }
+  return reached;
+}
+
+let browser: Browser;
+let base: string;
+let approval: Run;
+let repair: Run;
+const refused: string[] = [];
+
+/** A window of the browser in which a test user is signed in. */
+async function signedIn(user: string): Promise<{ context: BrowserContext; page: Page }> {
+  const context = await browser.newContext({
+    httpCredentials: { username: user, password: '' },
+    viewport: { width: 1500, height: 900 },
+  });
+  const page = await context.newPage();
+  page.on('console', (message) => {
+    if (/Refused to|Content Security Policy/i.test(message.text())) refused.push(message.text());
+  });
+  return { context, page };
+}
+
+beforeAll(async () => {
+  git.revisions = new Map([['b'.repeat(40), { [CLASS]: BEFORE }]]);
+  setStepExecutor('agent:backend', reviewer);
+  approval = await run('Net amount of an invoice', 'passed');
+  repair = await run('Tax of an order', 'fail');
+  base = (test as unknown as { url: string }).url;
+  browser = await chromium.launch({ channel: 'chrome', headless: true });
+});
+
+afterAll(async () => {
+  await browser?.close();
+});
+
+describe('the UI of ECF in a browser', () => {
+  it('shows each person the runs that wait for them, and all that wait', async () => {
+    const approver = await signedIn('approver');
+    await approver.page.goto(`${base}/ui/`);
+    await approver.page.getByText('For me (1)').waitFor();
+    await approver.page.getByText('Net amount of an invoice').first().waitFor();
+    expect(await approver.page.getByText('Tax of an order').count()).toBe(0);
+    await approver.page.getByText('Signed in as approver').waitFor();
+    await approver.page.getByText('All waiting (2)').click();
+    await approver.page.getByText('Tax of an order').first().waitFor();
+    await approver.context.close();
+
+    const contributor = await signedIn('contributor');
+    await contributor.page.goto(`${base}/ui/`);
+    await contributor.page.getByText('For me (1)').waitFor();
+    await contributor.page.getByText('Tax of an order').first().waitFor();
+    await contributor.page.getByText('Repair the failed step').first().waitFor();
+    await contributor.context.close();
+  });
+
+  it('offers on the page of a run what the person may do now, and does it', async () => {
+    const { context, page } = await signedIn('contributor');
+    await page.goto(`${base}/runs/${repair.ID}`);
+    await page.getByText('The model did not answer.').first().waitFor();
+    await page.getByRole('button', { name: 'Run the step again' }).waitFor();
+    expect(await page.getByRole('button', { name: 'Resume' }).count()).toBe(0);
+    await page.getByRole('button', { name: 'Pause' }).click();
+    await page.getByRole('button', { name: 'Resume' }).waitFor();
+    await page.getByText('Paused').first().waitFor();
+    expect((await GET(`${RUNS}/Runs(${repair.ID})`, as('viewer'))).data.status).toBe('paused');
+    await context.close();
+
+    // A viewer reads the same page and is offered nothing to do.
+    const viewer = await signedIn('viewer');
+    await viewer.page.goto(`${base}/runs/${repair.ID}`);
+    await viewer.page.getByText('Tax of an order').filter({ visible: true }).first().waitFor();
+    await viewer.page.getByText('Paused').filter({ visible: true }).first().waitFor();
+    expect(await viewer.page.getByRole('button', { name: 'Resume' }).count()).toBe(0);
+    await viewer.context.close();
+  });
+
+  it('shows the change of a run with a finding at its line', async () => {
+    const { context, page } = await signedIn('viewer');
+    await page.goto(`${base}/runs/${approval.ID}?path=${encodeURIComponent(CLASS)}&line=3`);
+    await page.getByText('zcl_tax.clas.abap').first().waitFor();
+    await page.getByText('1 finding').waitFor();
+    await page.locator('.ecfZone').getByText('No range check').waitFor();
+    // The diff is there: the editor marks the lines that were added.
+    await page.locator('.monaco-diff-editor .line-insert').first().waitFor();
+    expect(await page.locator('.monaco-diff-editor').count()).toBe(1);
+    await context.close();
+  });
+
+  it('is refused nothing by the content security policy', () => {
+    expect([...new Set(refused.map((text) => text.slice(0, 300)))]).toEqual([]);
+  });
+});

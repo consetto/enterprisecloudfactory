@@ -52,6 +52,7 @@ import cds from '@sap/cds';
 import { recordAuditEvent } from '../audit/audit-store.ts';
 import { MANIFEST_PATH, readManifest, rootPackageIn } from '../git/manifest.ts';
 import { deploymentTarget, gitProvider, workItemPort } from '../ports.ts';
+import { placeOfFinding } from '../ui/links.ts';
 import { startImplementationOfRun } from '../workitems/feature.ts';
 
 const PROJECTS = 'ecf.Projects';
@@ -263,9 +264,7 @@ export function renderSystemCheck(record: SystemCheckRecord, runUrl?: string): s
     out.push('', '**Findings**', '');
     for (const finding of record.findings.slice(0, 40)) {
       const where =
-        finding.path === null
-          ? ''
-          : ` \`${finding.path.replaceAll('`', '')}${finding.line === null ? '' : `:${finding.line}`}\``;
+        finding.path === null ? '' : ` ${placeOfFinding(runUrl, finding.path, finding.line)}`;
       out.push(
         `- **${finding.severity}**, ${finding.check}${finding.object ? `, ${plainMarkdown(finding.object)}` : ''}${where}: ${plainMarkdown(finding.message).replace(/\s*\n\s*/g, ' ')}`,
       );

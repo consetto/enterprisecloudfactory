@@ -13,7 +13,8 @@ with its checks, the generation of code by an AI agent in a job of the repositor
 the draft of a technical design by an agent, approved as a pull request, and the checks that need
 no SAP system: abaplint, and the unit tests as far as they run without one. The template
 `abap-feature` joins them into one chain from requirement to code, with the feature in Cloud ALM
-the run works for. The user interface follows.
+the run works for. A web UI shows what waits for a person, each run with its steps and results,
+and the change of a run with the findings at their lines.
 
 - [Requirements](docs/requirements.md)
 - [Architecture and design of the first milestone](docs/architecture.md)
@@ -29,6 +30,13 @@ Node.js 24 or newer, and Docker for the local PostgreSQL.
 
     npm run db:deploy  # create or update the schema of the local database
     npm start          # the backend on http://localhost:4004
+
+    npm run ui:build   # the web UI, then on http://localhost:4004/ui/
+    npm run test:ui    # the UI in Chrome against the backend (needs Chrome and the internet)
+
+To look at the UI as one of the mocked users without the browser asking for a sign-in:
+
+    node dev/ui-as.mjs contributor 4010   # then http://localhost:4010/ui/
 
 The backend runs its TypeScript sources directly; there is no build step during development. In
 development and in tests, users are mocked: `viewer`, `contributor`, `approver`, `process-owner`,
@@ -225,6 +233,7 @@ deployed completely. Both answer without sign-in and without detail.
 | `packages/abap-deploy`       | Deployment of ABAP: plan, deployment, and the port to the system          |
 | `packages/abap-checks`       | Checks of ABAP that need no system: abaplint on the files of a commit     |
 | `packages/step-runner`       | The programs of the CI jobs: the agent step and the unit tests; only Node |
+| `app/ecf`                    | The web UI: Fiori elements for OData V4 in TypeScript, and the diff view  |
 | `runner`                     | What a repository needs for agent jobs: the workflows, per CI system      |
 | `db`                         | Data model in CDS, database deployment, PostgreSQL-specific objects       |
 | `srv`                        | Backend: CAP services and their handlers                                  |

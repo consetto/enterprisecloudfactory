@@ -416,6 +416,8 @@ export async function applyToLockedRun(
       overdue: state.overdue,
       state: canonicalJson(state as unknown as JsonValue),
       events: sequence,
+      changedAt: now,
+      accountable: state.accountable[state.stage] ?? null,
       ...(state.end
         ? {
             endedAt: now,
@@ -480,6 +482,7 @@ export async function createRun(
   };
   await cds.ql.INSERT.into(RUNS).entries({
     ...row,
+    changedAt: now,
     startedBy: actor.kind === 'person' ? actor.id : 'transition',
   });
   const applied = await applyToLockedRun(row, template, { event: { type: 'start' }, actor });

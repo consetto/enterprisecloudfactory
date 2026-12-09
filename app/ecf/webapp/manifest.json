@@ -1,0 +1,149 @@
+{
+  "_version": "1.60.0",
+  "sap.app": {
+    "id": "ecf.ui",
+    "type": "application",
+    "i18n": "i18n/i18n.properties",
+    "title": "{{appTitle}}",
+    "description": "{{appDescription}}",
+    "applicationVersion": { "version": "0.1.0" },
+    "dataSources": {
+      "run": {
+        "uri": "/odata/v4/run/",
+        "type": "OData",
+        "settings": { "odataVersion": "4.0" }
+      }
+    }
+  },
+  "sap.ui": {
+    "technology": "UI5",
+    "deviceTypes": { "desktop": true, "tablet": true, "phone": true }
+  },
+  "sap.ui5": {
+    "flexEnabled": false,
+    "dependencies": {
+      "minUI5Version": "1.148.0",
+      "libs": {
+        "sap.m": {},
+        "sap.ui.core": {},
+        "sap.ui.layout": {},
+        "sap.tnt": {},
+        "sap.fe.core": {},
+        "sap.fe.templates": {},
+        "sap.fe.macros": {}
+      }
+    },
+    "contentDensities": { "compact": true, "cozy": true },
+    "models": {
+      "i18n": {
+        "type": "sap.ui.model.resource.ResourceModel",
+        "settings": { "bundleName": "ecf.ui.i18n.i18n" }
+      },
+      "": {
+        "dataSource": "run",
+        "preload": true,
+        "settings": { "operationMode": "Server", "autoExpandSelect": true, "earlyRequests": true }
+      }
+    },
+    "extends": {
+      "extensions": {
+        "sap.ui.controllerExtensions": {
+          "sap.fe.templates.ObjectPage.ObjectPageController#ecf.ui::RunPage": {
+            "controllerName": "ecf.ui.ext.RunPage"
+          }
+        }
+      }
+    },
+    "routing": {
+      "config": {},
+      "routes": [
+        { "pattern": ":?query:", "name": "Work", "target": "Work" },
+        { "pattern": "Runs:?query:", "name": "RunsList", "target": "RunsList" },
+        { "pattern": "Runs({key}):?query:", "name": "RunPage", "target": "RunPage" },
+        { "pattern": "Runs({key})/change:?query:", "name": "RunChange", "target": "RunChange" },
+        {
+          "pattern": "Runs({key})/artifacts({key2}):?query:",
+          "name": "RunArtifact",
+          "target": "RunArtifact"
+        }
+      ],
+      "targets": {
+        "Work": {
+          "type": "Component",
+          "id": "Work",
+          "name": "sap.fe.templates.ListReport",
+          "options": {
+            "settings": {
+              "contextPath": "/Runs",
+              "initialLoad": "Enabled",
+              "variantManagement": "None",
+              "hideFilterBar": true,
+              "views": {
+                "paths": [
+                  {
+                    "key": "mine",
+                    "annotationPath": "com.sap.vocabularies.UI.v1.SelectionPresentationVariant#mine"
+                  },
+                  {
+                    "key": "waiting",
+                    "annotationPath": "com.sap.vocabularies.UI.v1.SelectionPresentationVariant#waiting"
+                  }
+                ],
+                "showCounts": true
+              },
+              "navigation": { "Runs": { "detail": { "route": "RunPage" } } }
+            }
+          }
+        },
+        "RunsList": {
+          "type": "Component",
+          "id": "RunsList",
+          "name": "sap.fe.templates.ListReport",
+          "options": {
+            "settings": {
+              "contextPath": "/Runs",
+              "initialLoad": "Enabled",
+              "variantManagement": "None",
+              "navigation": { "Runs": { "detail": { "route": "RunPage" } } }
+            }
+          }
+        },
+        "RunPage": {
+          "type": "Component",
+          "id": "RunPage",
+          "name": "sap.fe.templates.ObjectPage",
+          "options": {
+            "settings": {
+              "contextPath": "/Runs",
+              "navigation": { "artifacts": { "detail": { "route": "RunArtifact" } } },
+              "content": {
+                "header": {
+                  "actions": {
+                    "showChange": {
+                      "press": "ecf.ui.ext.RunActions.showChange",
+                      "text": "{i18n>showChange}",
+                      "enabled": "{hasChange}",
+                      "visible": true
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "RunArtifact": {
+          "type": "Component",
+          "id": "RunArtifact",
+          "name": "sap.fe.templates.ObjectPage",
+          "options": { "settings": { "contextPath": "/Runs/artifacts" } }
+        },
+        "RunChange": {
+          "type": "Component",
+          "id": "RunChange",
+          "name": "sap.fe.core.fpm",
+          "options": { "settings": { "viewName": "ecf.ui.ext.Change", "contextPath": "/Runs" } }
+        }
+      }
+    }
+  }
+}

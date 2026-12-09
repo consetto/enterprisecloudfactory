@@ -1,0 +1,75 @@
+<mvc:View
+  xmlns:mvc="sap.ui.core.mvc"
+  xmlns="sap.m"
+  xmlns:core="sap.ui.core"
+  xmlns:l="sap.ui.layout"
+  controllerName="ecf.ui.ext.Change"
+>
+  <Page id="page" title="{view>/title}" showNavButton="true" navButtonPress=".onBack" enableScrolling="false">
+    <headerContent>
+      <Link id="pull" text="{view>/pull}" href="{view>/url}" target="_blank" visible="{= !!${view>/url} }" />
+      <ToggleButton id="unified" text="{i18n>changeUnified}" press=".onUnified" />
+      <Button id="previous" text="{i18n>changePrevious}" press=".onPrevious" enabled="{= ${view>/placed} > 0 }" />
+      <Button id="next" text="{i18n>changeNext}" press=".onNext" enabled="{= ${view>/placed} > 0 }" />
+    </headerContent>
+    <subHeader>
+      <OverflowToolbar id="state" design="Info">
+        <Text id="stateText" text="{view>/state}" />
+      </OverflowToolbar>
+    </subHeader>
+    <content>
+      <l:Splitter id="split" height="100%">
+        <ScrollContainer id="side" height="100%" vertical="true" horizontal="false">
+          <layoutData>
+            <l:SplitterLayoutData size="21rem" minSize="160" />
+          </layoutData>
+          <List
+            id="notes"
+            items="{view>/notes}"
+            visible="{= ${view>/notes}.length > 0 }"
+            showSeparators="None"
+          >
+            <CustomListItem>
+              <MessageStrip text="{view>}" type="Warning" showIcon="true" class="sapUiTinyMargin" />
+            </CustomListItem>
+          </List>
+          <List
+            id="general"
+            headerText="{i18n>changeGeneral}"
+            items="{view>/general}"
+            visible="{= ${view>/general}.length > 0 }"
+          >
+            <FeedListItem
+              sender="{view>check}"
+              text="{view>message}"
+              info="{view>severity}"
+              showIcon="false"
+              senderActive="false"
+            />
+          </List>
+          <List
+            id="files"
+            headerText="{view>/filesTitle}"
+            mode="SingleSelectMaster"
+            items="{view>/files}"
+            selectionChange=".onFile"
+          >
+            <StandardListItem
+              title="{view>name}"
+              description="{view>folder}"
+              info="{view>info}"
+              infoState="{view>infoState}"
+              selected="{view>selected}"
+              wrapping="false"
+            />
+          </List>
+        </ScrollContainer>
+        <core:HTML
+          id="host"
+          content='&lt;div class="ecfDiffPane"&gt;&lt;div class="ecfDiffHost"&gt;&lt;/div&gt;&lt;/div&gt;'
+          afterRendering=".onHost"
+        />
+      </l:Splitter>
+    </content>
+  </Page>
+</mvc:View>

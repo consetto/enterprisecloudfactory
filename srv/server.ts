@@ -35,6 +35,7 @@ import { unsafeSignIn } from './start-up-checks.ts';
 import { configuredDeploymentTargets, configuredSystems } from './systems/connection.ts';
 import { SystemCheckExecutor } from './systems/system-check.ts';
 import { FolderTemplates } from './templates/source.ts';
+import { runAddress, serveUi } from './ui/static.ts';
 import { FeatureExecutor } from './workitems/feature.ts';
 
 const LOG = cds.log('ecf');
@@ -56,16 +57,18 @@ cds.on('bootstrap', (app) => {
   app.get('/ready', readinessHandler);
   // Where the git provider delivers its events. No sign-in: a delivery carries a signature.
   app.post('/webhooks/github', deliveryHandler);
-  // The permanent address of a run (VIS-18), which ECF writes to work items. Until the UI
-  // exists it leads to the run as the run service returns it; sign-in is asked for there.
+  // The permanent address of a run (VIS-18, UI-17), which ECF writes to work items and to pull
+  // requests. It leads to the page of the run in the UI; with `path`, and `line`, to that place
+  // in the change of the run.
   app.get('/runs/:id', (req, res) => {
     const id = String(req.params.id);
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
       res.sendStatus(404);
       return;
     }
-    res.redirect(302, `/odata/v4/run/Runs(${id})?$expand=stages,steps,history,decisions`);
+    res.redirect(302, runAddress(id, req.query.path, req.query.line));
   });
+  serveUi(app);
 });
 
 cds.once('served', async () => {

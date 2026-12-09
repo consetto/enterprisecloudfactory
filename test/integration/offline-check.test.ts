@@ -536,3 +536,22 @@ describe('the unit tests of a commit, without a system', () => {
     ]);
   });
 });
+
+describe('a finding in the pull request', () => {
+  it('links to its line in the diff view of the run, where the address of ECF is known', async () => {
+    setStepExecutor(
+      'check',
+      new CheckSteps(
+        new OfflineCheckExecutor({ publicUrl: 'https://ecf.example.com/' }),
+        new SystemCheckExecutor(),
+      ),
+    );
+    const at = await run(
+      base({ [CLASS]: source('    result = never_declared.') }),
+      'awaiting-change',
+    );
+    expect(git.checks[0]?.summary).toContain(
+      `[\`${CLASS}:9\`](https://ecf.example.com/runs/${at.run.ID}?path=${encodeURIComponent(CLASS)}&line=9)`,
+    );
+  });
+});

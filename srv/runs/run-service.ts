@@ -13,6 +13,8 @@ import { GitError } from '../git/repositories.ts';
 import { gitProvider, workItemPort } from '../ports.ts';
 import { readRunnerJobs } from '../runner/generation.ts';
 import { templateOfRevision } from '../templates/templates.ts';
+import { changeOfRun } from '../ui/change.ts';
+import { registerRunViews } from '../ui/run-views.ts';
 import { nameFeatureOfRun, SEVERAL_FEATURES } from '../workitems/feature.ts';
 import { runStep } from './steps.ts';
 import { applyRunEvent, type RunRow } from './store.ts';
@@ -23,7 +25,28 @@ const LOG = cds.log('runs');
 
 export class RunService extends cds.ApplicationService {
   override init() {
-    const answer = (ID: string) => cds.ql.SELECT.one.from('RunService.Runs').where({ ID });
+    // Read through the service, so that the answer holds what the views need of a run.
+    const answer = (ID: string) =>
+      this.run(cds.ql.SELECT.one.from('RunService.Runs').where({ ID }));
+    registerRunViews(this);
+
+    this.on('me', (req) => ({
+      id: req.user.id,
+      roles: [
+        'Viewer',
+        'Contributor',
+        'Approver',
+        'ProcessOwner',
+        'Administrator',
+        'Auditor',
+      ].filter((role) => req.user.is(role)),
+    }));
+
+    this.on('change', 'Runs', async (req) => {
+      const [{ ID }] = req.params as [{ ID: string }];
+      const change = await changeOfRun(gitProvider(), ID);
+      return JSON.stringify(change);
+    });
 
     /** Applies what a person asked for, and says why when it changes nothing. */
     const steer = async (req: cds.Request, event: RunEvent) => {
