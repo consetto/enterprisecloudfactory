@@ -1172,8 +1172,10 @@ unit test in the job ("Expected '5', got '50'"), shown at the line of the test m
 commit passed, with one test of an older class listed as not run ("Void type: INT4_TABLE"), and
 only then did the AI review run. Requirement 3-111 of the test tenant then ran through the
 template `abap-generate`: the agent's class and its tests passed the checks (28 tests passed, 2
-not run for the same missing type), the AI review followed, and the pull request waits for its
-approval. A job needed under half a minute, of which the tests took seconds.
+not run for the same missing type), and the AI review followed. After the approval and the merge
+of pull request 18, ECF deployed the class to the development role of A4H on transport request
+A4HK900185, where the syntax check and all its unit tests passed, also the one that could not
+run without a system. A job needed under half a minute, of which the tests took seconds.
 
 Not built: the ABAP cleaner (point 85); an export of the findings in a standard format such as
 SARIF (point 84); test coverage; unit tests for anything but classes; a container image for the
