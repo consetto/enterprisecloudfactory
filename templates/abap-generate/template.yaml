@@ -48,6 +48,18 @@ stages:
     # Entered once for every change of the agent, and again for a commit a person adds.
     maxRounds: 6
     steps:
+      # Checks that need no SAP system, before the AI review is paid for: abaplint in ECF itself,
+      # and the unit tests in a job of the pipeline, as far as they run without a system. Only
+      # findings in files of the change count. A unit test that needs a system is shown as not
+      # run; add "notRun: block" to make that stop the stage.
+      - id: offline
+        name: Checks without a system
+        type: check
+        checks: [abaplint, unit-tests]
+        target: offline
+        blocking: [error]
+        publish: { store: pull-request, as: [check] }
+        limits: { time: 20m }
       - id: code-review
         name: AI review of the change
         type: agent

@@ -20,7 +20,6 @@
  * the step, as evidence, and never committed.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { readRepository, SETTINGS_FILE } from '@ecf/abapgit';
 import {
   type AgentStep,
   CODE_CHANGE_SCHEMA,
@@ -29,7 +28,6 @@ import {
   canonicalJson,
   commitMessage,
   type GitProviderPort,
-  type GitRepository,
   type JsonValue,
   judgeChange,
   type PipelineRun,
@@ -62,6 +60,13 @@ import cds from '@sap/cds';
 import { pathOf, reviewText } from '../agents/code-review.ts';
 import { type DocumentRead, knowledgeDocuments } from '../agents/knowledge.ts';
 import { recordAuditEvent } from '../audit/audit-store.ts';
+import {
+  OFFLINE_CHECK,
+  type OfflineCheckRecord,
+  offlineCheckText,
+  takeUnitTests,
+} from '../checks/offline-check.ts';
+import { mappedFolders } from '../git/folders.ts';
 import { commitOnBranch, ownBranch, pullRequestOfRun } from '../git/own-changes.ts';
 import { gitProvider, workItemPort } from '../ports.ts';
 import { reportStepResult } from '../runs/steps.ts';
@@ -96,33 +101,14 @@ const LOG = cds.log('runner');
 
 const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
 
-export interface RunnerSettings {
-  /** The file of the pipeline ECF starts, on the default branch of the repository. */
-  readonly pipeline: string;
-  /** The file of the agent pipeline that pipeline calls, pinned by commit. */
-  readonly agentPipeline: string;
-  /** The commit of the agent pipeline this installation expects. Any pinned commit when not set. */
-  readonly commit?: string;
-  /** The model the agent is started with. */
-  readonly model: string;
-}
+import { type RunnerSettings, runnerSettings } from './settings.ts';
 
-/**
- * The settings of the installation under `ecf.runner`. The names of the pipelines are those of
- * the files ECF delivers for GitHub.
- */
-export function runnerSettings(): RunnerSettings {
-  const configured = (cds.env as { ecf?: { runner?: Partial<RunnerSettings> } }).ecf?.runner ?? {};
-  return {
-    pipeline: configured.pipeline ?? 'ecf-agent-dispatch.yml',
-    agentPipeline: configured.agentPipeline ?? 'ecf-agent.yml',
-    model: configured.model ?? 'claude-sonnet-5-5',
-    ...(configured.commit ? { commit: configured.commit } : {}),
-  };
-}
+export { type RunnerSettings, runnerSettings };
 
-interface JobRow {
+export interface JobRow {
   stepKey: string;
+  /** `agent`: an agent generates. `unit-tests`: the tests of a revision run without a system. */
+  kind: 'agent' | 'unit-tests';
   run_ID: string;
   stage: string;
   round: number;
@@ -308,6 +294,18 @@ export class GenerationExecutor implements StepExecutor {
         });
       }
     }
+    const offline = await latest(OFFLINE_CHECK);
+    if (offline && new Date(offline.createdAt).getTime() >= since) {
+      const record = JSON.parse(offline.content) as OfflineCheckRecord;
+      if (record.outcome !== 'passed') {
+        feedback += 1;
+        sections.push({
+          title: `To repair: what the checks without a system found about ${about(record.commit)}`,
+          text: offlineCheckText(record),
+          untrusted: true,
+        });
+      }
+    }
     const checked = await latest('system-check');
     if (checked && new Date(checked.createdAt).getTime() >= since) {
       const record = JSON.parse(checked.content) as SystemCheckRecord;
@@ -433,6 +431,7 @@ export class GenerationExecutor implements StepExecutor {
 
     const row = {
       stepKey: request.key,
+      kind: 'agent',
       run_ID: request.run.id,
       stage: request.stage,
       round: request.round,
@@ -498,7 +497,7 @@ export interface RunnerJobsRead {
 /** Why ECF takes no result from this run of a pipeline, or nothing. */
 function distrust(
   run: PipelineRun,
-  settings: RunnerSettings,
+  settings: { readonly pipeline: string; readonly agentPipeline: string; readonly commit?: string },
   defaultBranch: string,
 ): string | undefined {
   if (run.event !== 'workflow_dispatch') {
@@ -519,16 +518,6 @@ function distrust(
     return `it called ${settings.agentPipeline} at ${called.commit.slice(0, 10)}, and this installation expects ${settings.commit.slice(0, 10)}`;
   }
   return undefined;
-}
-
-/** The folders of the repository that hold development objects, by its governing files. */
-async function mappedFolders(repository: GitRepository, governing: string): Promise<string[]> {
-  const settings = await repository.file(governing, SETTINGS_FILE);
-  const read = readRepository(new Map(settings === null ? [] : [[SETTINGS_FILE, settings]]), {
-    rootPackage: 'X',
-  });
-  const folder = read.settings.startingFolder;
-  return folder === '' ? [] : [`${folder}/`];
 }
 
 /**
@@ -627,11 +616,20 @@ async function takeJob(
   if (run.state !== 'ended') return 'waiting';
 
   const where = run.url === '' ? '' : ` See ${run.url}`;
-  const doubt = distrust(run, settings, (await repository.info()).defaultBranch);
+  // Each kind of job has its pipeline, and the pipeline it calls pinned by commit.
+  const pipelines =
+    job.kind === 'unit-tests'
+      ? {
+          pipeline: settings.checkPipeline,
+          agentPipeline: settings.checkJobPipeline,
+          ...(settings.checkCommit ? { commit: settings.checkCommit } : {}),
+        }
+      : settings;
+  const doubt = distrust(run, pipelines, (await repository.info()).defaultBranch);
   if (doubt !== undefined) {
     return fail(`ECF takes no result from the run ${run.id} of the pipeline: ${doubt}.${where}`);
   }
-  const called = run.called.find((entry) => entry.pipeline.endsWith(`/${settings.agentPipeline}`));
+  const called = run.called.find((entry) => entry.pipeline.endsWith(`/${pipelines.agentPipeline}`));
 
   let files: ReadonlyMap<string, Uint8Array> | null;
   try {
@@ -642,7 +640,7 @@ async function takeJob(
   const bytes = files?.get(RESULT_FILE);
   if (!bytes) {
     return fail(
-      `The job ended as ${run.conclusion ?? 'unknown'} without a result: the agent was not started, or the job broke off.${where}`,
+      `The job ended as ${run.conclusion ?? 'unknown'} without a result: ${job.kind === 'unit-tests' ? 'the tests were not started' : 'the agent was not started'}, or the job broke off.${where}`,
     );
   }
   let parsed: unknown;
@@ -650,6 +648,14 @@ async function takeJob(
     parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   } catch {
     return fail(`The result of the job is not JSON.${where}`);
+  }
+  // The unit tests of a revision: the step that started the job finishes with what it returned.
+  if (job.kind === 'unit-tests') {
+    const taken = await takeUnitTests(provider, job, parsed);
+    if ('failed' in taken) return fail(`${taken.failed}${where}`);
+    await end('taken', null);
+    await reportStepResult(execution.ID, taken.result);
+    return 'taken';
   }
   const read = readStepRunResult(parsed);
   if ('fault' in read) return fail(`The result of the job is not a result: ${read.fault}${where}`);

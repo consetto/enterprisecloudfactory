@@ -8,6 +8,8 @@ import { configuredClaude, publicUrl } from './agents/claude.ts';
 import { CodeReviewExecutor } from './agents/code-review.ts';
 import { DesignExecutor } from './agents/design.ts';
 import { RequirementReviewExecutor } from './agents/requirement-review.ts';
+import { CheckSteps } from './checks/checks.ts';
+import { OfflineCheckExecutor } from './checks/offline-check.ts';
 import { configuredConnection, createWorkItemPort } from './cloud-alm/connection.ts';
 import { configuredGitHub, createGitProvider } from './git/connection.ts';
 import { deliveryHandler } from './git/deliveries.ts';
@@ -109,7 +111,11 @@ cds.once('served', async () => {
   // Deployment and system checks run in the backend, without an agent (D45).
   if (!stepExecutor('check')) {
     const url = publicUrl();
-    setStepExecutor('check', new SystemCheckExecutor(url === undefined ? {} : { publicUrl: url }));
+    const settings = url === undefined ? {} : { publicUrl: url };
+    setStepExecutor(
+      'check',
+      new CheckSteps(new OfflineCheckExecutor(settings), new SystemCheckExecutor(settings)),
+    );
   }
   // Agent steps in the backend need a key for the model. Without one they cannot run, and a
   // template that has one is refused when it is activated.

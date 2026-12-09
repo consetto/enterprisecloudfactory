@@ -182,12 +182,22 @@ export interface CheckStep extends StepBase {
    * contributor names it for the run. `ecf` when not set.
    */
   readonly transport?: 'ecf' | 'cloud-alm';
+  /**
+   * For checks without a system: `block` makes the step count as incomplete, which stops the
+   * stage, when something could not be checked there, such as a unit test that needs a system.
+   * Without it such a test is shown as not run and does not stop the stage; it is never shown
+   * as passed.
+   */
+  readonly notRun?: 'block';
   /** The check variant of the ATC. The default of the system when not set. */
   readonly atcVariant?: string;
   /** Where the result is shown to people: in the pull request of the run, as a check. */
   readonly publish?: Publish;
 }
 
+/** The checks ECF runs without a system, as a template names them. */
+export const OFFLINE_CHECKS = ['abaplint', 'unit-tests'] as const;
+export type OfflineCheck = (typeof OFFLINE_CHECKS)[number];
 /** The checks ECF runs in a system after a deployment, as a template names them. */
 export const SYSTEM_CHECKS = ['syntax', 'abap-unit', 'atc'] as const;
 export type SystemCheck = (typeof SYSTEM_CHECKS)[number];

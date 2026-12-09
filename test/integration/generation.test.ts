@@ -1,6 +1,8 @@
 import type { WorkItem } from '@ecf/core';
 import { decodeTask, RESULT_SCHEMA } from '@ecf/step-runner';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { CheckSteps } from '../../srv/checks/checks.ts';
+import { OfflineCheckExecutor } from '../../srv/checks/offline-check.ts';
 import {
   setGitProvider,
   setStepExecutor,
@@ -10,6 +12,7 @@ import {
 import { readAllProjects } from '../../srv/reading/reader.ts';
 import { GenerationExecutor, readRunnerJobs } from '../../srv/runner/generation.ts';
 import { handleTransitions } from '../../srv/runs/transitions.ts';
+import { SystemCheckExecutor } from '../../srv/systems/system-check.ts';
 import { FakeWorkItems } from './fake-work-items.ts';
 import { BASE, MemoryGit, REPOSITORY } from './memory-git.ts';
 import { MemoryTemplates, StandIn, until } from './stand-ins.ts';
@@ -95,7 +98,12 @@ interface Run {
 let counter = 0;
 /** A project with a repository and the template, and a run a contributor started. */
 async function started(
-  options: { templateMore?: string; description?: string; beforeStart?: () => void } = {},
+  options: {
+    templateMore?: string;
+    description?: string;
+    beforeStart?: () => void;
+    offline?: boolean;
+  } = {},
 ) {
   counter += 1;
   const projectId = `00000000-0000-0000-0009-${String(counter).padStart(12, '0')}`;
@@ -106,7 +114,18 @@ async function started(
     { repository: REPOSITORY },
     as('administrator'),
   );
-  templates.put('generate', template(options.templateMore), FILES);
+  // With `offline`, the review stage starts with the checks without a system.
+  const text = template(options.templateMore);
+  templates.put(
+    'generate',
+    options.offline
+      ? text.replace(
+          '    steps:\n      - id: code-review',
+          '    steps:\n      - id: offline\n        type: check\n        checks: [abaplint]\n        target: offline\n      - id: code-review',
+        )
+      : text,
+    FILES,
+  );
   const item: WorkItem = {
     kind: 'task',
     id: `${projectId.slice(0, 24)}${String(counter).padStart(4, '0')}${projectId.slice(28)}`,
@@ -412,6 +431,45 @@ describe('an agent that generates a change in a job of the pipeline', () => {
     expect(git.opened).toHaveLength(1);
     expect((await runOf(item, 'awaiting-decision')).stage).toBe('approval');
     expect(await artifacts(run.ID, 'code-change')).toHaveLength(2);
+  });
+
+  it('gets the change back with what the checks without a system found, before any AI review is paid for', async () => {
+    setStepExecutor('check', new CheckSteps(new OfflineCheckExecutor(), new SystemCheckExecutor()));
+    const { run, job, item } = await started({ offline: true });
+    const broken =
+      'CLASS zcl_tax DEFINITION PUBLIC.\n  PUBLIC SECTION.\n    METHODS net.\nENDCLASS.\nCLASS zcl_tax IMPLEMENTATION.\n  METHOD net.\n    WRITE never_declared.\n  ENDMETHOD.\nENDCLASS.\n';
+    git.finish(job.pipelinerun as string, {
+      'result.json': resultOf(job.pipelinerun as string, {
+        changes: [{ path: CLASS, content: broken }],
+      }),
+    });
+    await readRunnerJobs(git);
+
+    // abaplint blocked: the run is back at the agent, and the AI review was not asked.
+    const second = await jobOf(run.ID, 2);
+    const first = git.commits[0]?.commit as string;
+    expect(reviewer.requests.filter((request) => request.step.id === 'code-review')).toEqual([]);
+    const [record] = await artifacts(run.ID, 'offline-check');
+    expect(record).toMatchObject({ commit: first, outcome: 'blocked' });
+    const task = decodeTask(git.pipelines.get(second.pipelinerun as string)?.inputs.task as string);
+    expect(task.prompt).toContain(
+      `## To repair: what the checks without a system found about the commit ${first.slice(0, 10)}, which is what you find in the working copy`,
+    );
+    expect(task.prompt).toMatch(
+      /\[error\] abaplint \(check_syntax\) src\/zcl_tax\.clas\.abap, line 7: .*never_declared/,
+    );
+
+    git.finish(second.pipelinerun as string, {
+      'result.json': resultOf(second.pipelinerun as string, {
+        changes: [{ path: CLASS, content: broken.replace('    WRITE never_declared.\n', '') }],
+      }),
+    });
+    await readRunnerJobs(git);
+    expect((await runOf(item, 'awaiting-decision')).stage).toBe('approval');
+    expect((await artifacts(run.ID, 'offline-check'))[1]).toMatchObject({ outcome: 'passed' });
+    expect(reviewer.requests.filter((request) => request.step.id === 'code-review')).toHaveLength(
+      1,
+    );
   });
 
   it('starts on a fresh branch when the branch of the work item has no open pull request', async () => {

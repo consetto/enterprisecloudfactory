@@ -35,6 +35,7 @@ import {
 import {
   type CheckFinding,
   type CheckStep,
+  type Finding as CommonFinding,
   canonicalJson,
   type JsonValue,
   plainMarkdown,
@@ -72,17 +73,11 @@ const LOG = cds.log('systems');
 
 const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
 
-/** A finding of the deployment or of a check, in the common form (COD-05). */
-export interface SystemFinding {
-  readonly severity: Severity;
-  /** `deployment`, `syntax`, `unit-tests`, `atc` or `transport`. */
-  readonly check: string;
-  /** The object, as `TYPE NAME`; nothing for the deployment as a whole. */
-  readonly object: string | null;
-  readonly path: string | null;
-  readonly line: number | null;
-  readonly message: string;
-}
+/**
+ * A finding of the deployment or of a check, in the common form (COD-05). Its check is
+ * `deployment`, `syntax`, `unit-tests`, `atc` or `transport`.
+ */
+export type SystemFinding = CommonFinding;
 
 /** The result of the step as ECF keeps it. */
 export interface SystemCheckRecord {
@@ -310,12 +305,6 @@ export class SystemCheckExecutor implements StepExecutor {
   problems(step: Step, _stage: Stage): readonly string[] {
     if (step.type !== 'check') return [`Step "${step.id}" is no check step.`];
     const problems: string[] = [];
-    if (step.target === 'offline') {
-      problems.push(
-        `Step "${step.id}" checks offline in the CI runner, which this installation cannot do yet.`,
-      );
-      return problems;
-    }
     const unknown = step.checks.filter(
       (check) => !(SYSTEM_CHECKS as readonly string[]).includes(check),
     );

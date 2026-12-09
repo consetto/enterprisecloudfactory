@@ -78,6 +78,7 @@ export {
   verifyChain,
 } from './audit/chain.ts';
 export type { AuditEntry, AuditRecorder } from './audit/recorder.ts';
+export { type CheckOutcome, type Finding, outcomeOfFindings } from './checks/finding.ts';
 export {
   CLOSED_WITHOUT_MERGE,
   judgePullRequest,
@@ -166,6 +167,8 @@ export {
   findStep,
   type Gate,
   type NotificationStep,
+  OFFLINE_CHECKS,
+  type OfflineCheck,
   type OnReject,
   type OutputDefinition,
   type OutputValue,

@@ -1,7 +1,8 @@
-# Agent jobs on GitHub
+# Jobs on GitHub
 
 What a repository needs so that ECF can have an AI agent generate a change in a job of GitHub
-Actions (architecture, sections 7.4 and 7.12; spike SP-4, section 12.6).
+Actions (architecture, sections 7.4 and 7.12; spike SP-4, section 12.6), and run the unit tests
+of a commit without an SAP system (section 7.15).
 
 ## What is installed
 
@@ -11,7 +12,9 @@ On the **default branch** of the repository:
 | ------------------------------------------ | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `.github/workflows/ecf-agent.yml`          | `workflows/ecf-agent.yml`          | The job: three checkouts, what the sandbox needs, the pinned agent product, the step program, the stored result. |
 | `.github/workflows/ecf-agent-dispatch.yml` | `workflows/ecf-agent-dispatch.yml` | The caller ECF starts. It calls the job pinned by commit and hands the model key over by name.                   |
-| `.github/ecf/*.ts`                         | `packages/step-runner/src/*.ts`    | The step program. The job fetches it at the commit of `ecf-agent.yml`.                                           |
+| `.github/workflows/ecf-check.yml`          | `workflows/ecf-check.yml`          | The job of the unit tests: the commit as data, the pinned library and transpiler, the tests without network.     |
+| `.github/workflows/ecf-check-dispatch.yml` | `workflows/ecf-check-dispatch.yml` | The caller ECF starts for the unit tests. It calls that job pinned by commit and hands over no secret.           |
+| `.github/ecf/*.ts`                         | `packages/step-runner/src/*.ts`    | The step programs. Each job fetches them at the commit of its workflow.                                          |
 
 ## Steps
 
@@ -25,6 +28,9 @@ On the **default branch** of the repository:
 4. Give the GitHub App of ECF the repository permission "Actions: read and write". The App needs
    no permission for workflows: it starts them and never changes them.
 5. After every change to `ecf-agent.yml` or the step program, repeat step 2 with the new commit.
+6. For the unit tests, do steps 1, 2 and 5 with `ecf-check.yml` and `ecf-check-dispatch.yml`.
+   They need no secret. A template that names only `abaplint` among its checks without a system
+   needs neither file: abaplint runs in ECF.
 
 ## What the job relies on
 
@@ -51,7 +57,16 @@ The inputs of a workflow run are visible to everyone who can read the Actions of
 ECF sends the task as an input: the role, the requirement and the findings to repair. It never
 sends a secret.
 
-## The offline check
+## The unit tests without a system
+
+The job of `ecf-check.yml` holds no secret and its token only reads. It checks out the commit as
+data and the open-source library `open-abap-core` at a pinned commit, installs the abaplint
+transpiler in a pinned version, translates the classes, and runs each test method under
+`bwrap` without network and with nothing to write to. Tests that need what only an SAP system
+has are reported as not run, with the reason. The job runs on Linux; where `bwrap` is missing or
+cannot start, no test is run and the result says so.
+
+## The offline check of the agent
 
 The agent may call `ecf-check`. It runs abaplint with the `abaplint.json` of the governing
 branch of the project, read from the commit ECF names, not from the branch the agent works on.

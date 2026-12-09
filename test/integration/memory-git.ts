@@ -192,7 +192,8 @@ export class MemoryGit implements GitProviderPort {
             commit: BASE,
             called: [
               {
-                pipeline: `${REPOSITORY}/.github/workflows/ecf-agent.yml`,
+                // The caller is named `<job>-dispatch.yml` and calls `<job>.yml`.
+                pipeline: `${REPOSITORY}/.github/workflows/${input.pipeline.replace('-dispatch', '')}`,
                 commit: 'f'.repeat(40),
                 pinned: true,
               },

@@ -1,0 +1,34 @@
+# Enterprise Cloud Factory: starts the job that runs the unit tests of a commit without a system.
+#
+# ECF starts this workflow on the default branch, as its GitHub App, and reads its run. It calls
+# the check workflow pinned by commit: ECF takes a result only from a run that did so.
+#
+# Replace the commit after "@" below with the commit of ecf-check.yml you install, and again
+# whenever ecf-check.yml or the step program under .github/ecf changes.
+name: ecf-check-dispatch
+run-name: ECF unit tests ${{ inputs.key }}
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: The task, as ECF packed it
+        required: true
+        type: string
+      head_sha:
+        description: The commit to check
+        required: true
+        type: string
+      key:
+        description: The attempt of the step of the run this job is for
+        required: true
+        type: string
+permissions: {}
+jobs:
+  unit-tests:
+    uses: OWNER/REPOSITORY/.github/workflows/ecf-check.yml@COMMIT
+    permissions:
+      contents: read
+    with:
+      task: ${{ inputs.task }}
+      head_sha: ${{ inputs.head_sha }}
+      key: ${{ inputs.key }}

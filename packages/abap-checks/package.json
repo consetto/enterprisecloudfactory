@@ -1,0 +1,14 @@
+{
+  "name": "@ecf/abap-checks",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Checks of ABAP code that need no SAP system: abaplint on the files of a revision, in memory.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@abaplint/core": "2.120.135"
+  }
+}

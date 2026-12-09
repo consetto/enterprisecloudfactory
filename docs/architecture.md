@@ -191,7 +191,7 @@ a separate, repeatable action (STEP-03).
 | Step | Trust class | Needs | Produces |
 | --- | --- | --- | --- |
 | `checkout` | Trusted | Read token for one repository | Code of the head commit as data; governing files from the protected ref |
-| `offline-checks` | Trusted | Nothing | Findings in the common format; standard formats |
+| `offline-checks` | Untrusted | Nothing | The result of the unit tests. As built (section 7.15): abaplint runs in the backend, which executes nothing of the change; the unit tests run in a job that holds no secret |
 | `agent` | Untrusted | Model key | A patch, a structured result, a transcript |
 | `report` | Trusted | Job identity token | Upload of results to ECF |
 
@@ -1053,7 +1053,8 @@ covered by tests:
   moment, and the review judged that one. ECF now waits for the pull request to show its commit.
 
 Not built: the report of the job with its identity token; a container image for the step; a self-hosted runner;
-offline checks of ECF's own beyond abaplint as a command for the agent (work package 8); the
+the unit tests without a system as a command for the agent while it works (ECF runs them after
+the generation, section 7.15); the
 tool for an agent to try its change in the sandbox (D46); stopping the job at the provider when
 its run is cancelled, so that such a job runs to its end and its result is not read; storing the
 transcript in ECF, which stays with the run of the pipeline for 30 days; providers other than
@@ -1139,6 +1140,46 @@ Cloud ALM also allows and ECF does not follow yet (point 76); reading the transp
 the feature from Cloud ALM instead of having a contributor name it; any status after "in
 implementation", which belongs to deployment and tracking; user stories and library entries that
 follow from a design (SOL-06, release 1).
+
+### 7.15 Checks without a system
+
+Built on 2026-12-09 (section 11, points 78 to 85; requirements D54). A check step with the target
+`offline` runs the checks that need no SAP system: `abaplint`, and `unit-tests`. They are there
+for every project, also for one without a sandbox, and they come before anything is paid for and
+before anyone is asked: in the delivered templates they are the first step of the review stage.
+
+| Question | As built |
+| --- | --- |
+| Where does abaplint run? | In the backend, on a thread of its own with a limit for time and memory. It reads the files of the commit and executes nothing of them. The package `@ecf/abap-checks` wraps `@abaplint/core`. |
+| Where do the unit tests run? | In a job of the pipeline of the git provider, because they execute code of the change. ECF starts `ecf-check-dispatch.yml` on the default branch, which calls `ecf-check.yml` pinned by commit, and reads the run as for the agent job (section 7.12): only a run it started, with the pinned workflow, for this step and this commit. The job has no secret, a token that only reads, and runs the tests without network and without anything to write to. |
+| How do the tests run without a system? | The step program translates the classes with the abaplint transpiler onto the open-source library `open-abap-core`, both pinned, and runs each test method by itself with a program of its own, so that one test that cannot run stops no other. A failed assertion is a failed test. Anything else that goes wrong, such as a type or class the library does not have, makes the test "not run", with the reason. A test the job never reported is "not run" as well. |
+| What counts? | Of abaplint: findings in files the change touches, at their lines. What it finds in other files is a number in the result. Of the unit tests: every failed test of the revision, since a change can break the test of another class. The severities that block come from the template (`blocking`, by default errors). |
+| What could not be checked | A check that did not run at all, such as abaplint with a configuration it cannot read, makes the result incomplete, which stops the stage (COD-08). A single unit test that needs a system is listed as not run and does not stop the stage, unless the template says `notRun: block`. Neither is ever shown as passed. |
+| Which configuration? | `abaplint.json` of the governing branch, whatever the change makes of the file. A repository without one is checked with the configuration delivered with ECF (syntax and the rules that find real faults), and the result says so. |
+| The order | abaplint first. When it blocks, the unit tests are not started: code that does not parse is not worth a job. |
+| What people see | The check "ECF offline check" at the commit of the pull request, with the findings at their lines, the table of the checks, what was not run, and a link to the run. It says that no AI agent took part. |
+| What the run keeps | One record per commit (kind `offline-check`), in the finding format the system's checks use, with the rule added (`Finding` in the core). |
+| What follows | Passed: the next step, in the delivered templates the AI review. Blocked or incomplete: the gate of the stage returns the run. For code of an agent the run goes back to the generation, and the next job gets the findings under "To repair", without an AI review having been paid for. For a pull request of a person the run waits for a commit, and the commit sends it through the check again. |
+
+The job of a check is noted like the job of an agent (`RunnerJobs`, with its kind). The setting
+`ecf.runner` names the two workflow files and, optionally, the commit of the check workflow this
+installation expects.
+
+**Checked on real systems (2026-12-09).** On the test repository, with the unit-test workflow
+installed and pinned: a pull request by a person with a variable that is not declared was blocked
+by abaplint, at the line, and no job was started. Its second commit passed abaplint and failed a
+unit test in the job ("Expected '5', got '50'"), shown at the line of the test method. Its third
+commit passed, with one test of an older class listed as not run ("Void type: INT4_TABLE"), and
+only then did the AI review run. Requirement 3-111 of the test tenant then ran through the
+template `abap-generate`: the agent's class and its tests passed the checks (28 tests passed, 2
+not run for the same missing type), the AI review followed, and the pull request waits for its
+approval. A job needed under half a minute, of which the tests took seconds.
+
+Not built: the ABAP cleaner (point 85); an export of the findings in a standard format such as
+SARIF (point 84); test coverage; unit tests for anything but classes; a container image for the
+job; stopping the job at the provider when its run is cancelled. What the library does not have
+stays unchecked without a system, which the result shows test by test; the system's checks after
+the approval, and before it where a project has a sandbox, close that gap.
 
 ## 8. Cross-cutting concepts
 
@@ -1527,7 +1568,7 @@ Each package ends with something that runs and is tested.
 | 6 | GitHub adapter, part one | App, tokens, reading files and revisions, branch, commit, pull request, approvals as gate decisions, check run, protection check, account mapping, reading at intervals, endpoint for webhooks | 1 |
 | 6a | AI code review | Review of the run's pull request in the backend, repository tools, comparison with the system, check and comment, return to the review on a new commit (section 7.10). Built on 2026-12-05 | 5, 6 |
 | 7 | Step runner and workflows | GitHub adapter, part two (dispatch, workflow runs, artifacts); step CLI, image, central workflow, job identity verification, agent step with patch output, patch policy and commit. Built on 2026-12-06 for the generation of code (section 7.12): adapter, step program, the two workflows, rules for a change, commit and pull request. The design stage was built on 2026-12-08, in the backend (section 7.13). Open: the image, the report with the job identity token | 4, 6 |
-| 8 | ABAP offline | abaplint, transpiled unit tests, common finding format | 7 |
+| 8 | ABAP offline | abaplint, transpiled unit tests, common finding format. Built on 2026-12-09 (section 7.15): abaplint in the backend, the unit tests in a job of the pipeline. Open: the ABAP cleaner, a standard export | 7 |
 | 9 | ABAP system | abapGit translator, deploy through ARC-1, activation, ATC, ABAP Unit, transport request. The step that deploys in a run, with the manifest, was built on 2026-12-05 (section 7.11) | 4; 6 for revisions from git |
 | 10 | UI | Work list, run view, diff view with findings | 4, 6 |
 | 11 | Hardening and end to end | Security tests, end-to-end run, installation guide | all |
@@ -1690,6 +1731,14 @@ Settled while building the deployment step:
 | 75 | **The status of the feature** (decided by the product owner on 2026-12-08). Proposed was to change no status before deployment and tracking are built. | The feature switches at least to "in implementation" when code of the run is on a transport request. ECF sets it then, from a status before that, and moves it no further. |
 | 76 | **Requirements and features linked through user stories** (product owner, 2026-12-08). Cloud ALM also lets a feature be linked to a user story of a requirement instead of the requirement itself. | To be considered at some point, not necessarily for the first release. ECF reads the features linked to the requirement directly, and says so where it finds none. Reading the transport request of a feature from Cloud ALM also waits: A4H is not connected to Cloud ALM. |
 | 77 | **When code reaches the development system** (decided by the product owner on 2026-12-08). The delivered templates checked code in the sandbox before the approval and never brought it into the development system; a test variant brought code there before anyone had approved it, with the explicit setting of D34. | The default order is: the code is in git, people approve and merge its pull request, and then ECF brings the approved commit onto a transport request in the development system, also where a project has no sandbox. A sandbox check before the approval is an addition a project with a sandbox makes. No delivered template uses `unapproved: allow`. |
+| 78 | **Where abaplint runs** (confirmed on 2026-12-09). The design placed all offline checks in the runner (section 5.3). | In the backend. It reads the commit and executes nothing of it, so it needs no job; the result is there in seconds. |
+| 79 | **Where the unit tests run** (confirmed on 2026-12-09). | In a job of their own in the repository's pipeline, without a model key and without any secret, started and read like the agent job. They execute code of the change and therefore never run in the backend. |
+| 80 | **Tests that cannot run without a system** (confirmed on 2026-12-09). | The tests run one by one. A test that needs what only a system has is reported as "not run" with the reason and does not stop the stage by default; the template can make it stop. It is never shown as passed. |
+| 81 | **What counts of abaplint** (confirmed on 2026-12-09). | It checks the whole revision. Only findings in files the change touches count and are shown at their lines; the rest is a number. |
+| 82 | **Configuration and versions** (confirmed on 2026-12-09). | `abaplint.json` from the governing branch; without one, a configuration delivered with ECF, and the result says so. The library the unit tests run on is pinned to a commit, the transpiler to a version. |
+| 83 | **When the checks run** (confirmed on 2026-12-09). | For code of an agent right after the generation and before the AI review: blocked code goes back to the agent, and no review is paid for. For a pull request of a person before the AI review, and the run waits for a commit. The check in the pull request is named "ECF offline check". |
+| 84 | **One finding format** (confirmed on 2026-12-09). | The format of the system's checks, with the rule added, for all checks. An export in a standard format follows later. |
+| 85 | **ABAP cleaner** (confirmed on 2026-12-09). TEC-01 names it among the offline tools. | It waits. |
 
 Chosen while building the generating step, within these points and for the product owner to
 see: the change travels from the job as the changed files with their whole content, and ECF
@@ -1699,7 +1748,8 @@ the runs of the pipeline can read the requirement.
 
 Not built with the deployment step: reading the transport request of a feature from Cloud ALM;
 writing the number of the request to the work item in Cloud ALM (DEP-07); restoring a system
-(DEP-10); the tool for an agent to try its change (D46); offline checks.
+(DEP-10); the tool for an agent to try its change (D46). The offline checks followed on
+2026-12-09 (section 7.15).
 
 Not part of the code review step: the reader of the manifest, generation, the design stage, the
 evidence summary. Not built: overruling a single finding (point 39), findings as suggestions to

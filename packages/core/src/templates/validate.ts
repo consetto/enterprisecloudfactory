@@ -179,6 +179,12 @@ export function validateTemplate(
       if (step.type === 'check' && step.target === 'development') {
         checkDevelopmentTarget(step, stage, stepAt, approvedByPerson, problem, notices);
       }
+      if (step.type === 'check' && step.notRun !== undefined && step.target !== 'offline') {
+        problem(
+          [...stepAt, 'notRun'],
+          `Step "${step.id}" checks in a system, where a check that did not run always stops the stage; notRun is for checks without a system.`,
+        );
+      }
 
       for (const message of support?.stepProblems(step, stage) ?? []) {
         problem(stepAt, message);

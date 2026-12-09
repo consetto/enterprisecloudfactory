@@ -9,8 +9,9 @@ first milestone is under way. Built so far: the workspace and its quality gates,
 PostgreSQL, the audit record, the reading of work items from Cloud ALM, process templates with the
 engine that runs them, the review of a requirement by an AI agent, written back to Cloud ALM, the
 work with GitHub as an App, the AI review of a pull request, the deployment of ABAP to a system
-with its checks, the generation of code by an AI agent in a job of the repository's pipeline, and
-the draft of a technical design by an agent, approved as a pull request. The template
+with its checks, the generation of code by an AI agent in a job of the repository's pipeline,
+the draft of a technical design by an agent, approved as a pull request, and the checks that need
+no SAP system: abaplint, and the unit tests as far as they run without one. The template
 `abap-feature` joins them into one chain from requirement to code, with the feature in Cloud ALM
 the run works for. The user interface follows.
 
@@ -213,24 +214,25 @@ can be started by hand without inputs, they also start that workflow once and re
 `/health` says that the process lives, `/ready` that it can work: the database answers and is
 deployed completely. Both answer without sign-in and without detail.
 
-| Path                         | Content                                                                 |
-| ---------------------------- | ----------------------------------------------------------------------- |
-| `packages/core`              | Core domain in plain TypeScript, without CAP or vendor packages         |
-| `packages/template-schema`   | Published schema of process templates, and the reader of their files    |
-| `packages/adapter-cloud-alm` | Connection to SAP Cloud ALM, on the client shared with calmcp           |
-| `packages/adapter-claude`    | Connection to the Claude API, for agent steps that read and write text  |
-| `packages/adapter-arc1`      | Connection to ARC-1: agents read an SAP ABAP system, deployments write  |
-| `packages/abapgit`           | Reader of repositories in abapGit format, and what is written for them  |
-| `packages/abap-deploy`       | Deployment of ABAP: plan, deployment, and the port to the system        |
-| `packages/step-runner`       | The program that carries out an agent step in a CI job; needs only Node |
-| `runner`                     | What a repository needs for agent jobs: the workflows, per CI system    |
-| `db`                         | Data model in CDS, database deployment, PostgreSQL-specific objects     |
-| `srv`                        | Backend: CAP services and their handlers                                |
-| `templates`                  | Process templates delivered with ECF                                    |
-| `test`                       | Unit tests of the model and integration tests of the backend            |
-| `dev`                        | Local development environment, and the deployment from folders          |
-| `xs-security.json`           | Roles as XSUAA delivers them; kept equal to the core by a test          |
-| `spikes`                     | Throwaway code of the design spikes, kept as evidence                   |
-| `docs`                       | Requirements and architecture                                           |
+| Path                         | Content                                                                   |
+| ---------------------------- | ------------------------------------------------------------------------- |
+| `packages/core`              | Core domain in plain TypeScript, without CAP or vendor packages           |
+| `packages/template-schema`   | Published schema of process templates, and the reader of their files      |
+| `packages/adapter-cloud-alm` | Connection to SAP Cloud ALM, on the client shared with calmcp             |
+| `packages/adapter-claude`    | Connection to the Claude API, for agent steps that read and write text    |
+| `packages/adapter-arc1`      | Connection to ARC-1: agents read an SAP ABAP system, deployments write    |
+| `packages/abapgit`           | Reader of repositories in abapGit format, and what is written for them    |
+| `packages/abap-deploy`       | Deployment of ABAP: plan, deployment, and the port to the system          |
+| `packages/abap-checks`       | Checks of ABAP that need no system: abaplint on the files of a commit     |
+| `packages/step-runner`       | The programs of the CI jobs: the agent step and the unit tests; only Node |
+| `runner`                     | What a repository needs for agent jobs: the workflows, per CI system      |
+| `db`                         | Data model in CDS, database deployment, PostgreSQL-specific objects       |
+| `srv`                        | Backend: CAP services and their handlers                                  |
+| `templates`                  | Process templates delivered with ECF                                      |
+| `test`                       | Unit tests of the model and integration tests of the backend              |
+| `dev`                        | Local development environment, and the deployment from folders            |
+| `xs-security.json`           | Roles as XSUAA delivers them; kept equal to the core by a test            |
+| `spikes`                     | Throwaway code of the design spikes, kept as evidence                     |
+| `docs`                       | Requirements and architecture                                             |
 
 Licensed under Apache-2.0. Enterprise Cloud Factory is not an SAP product.

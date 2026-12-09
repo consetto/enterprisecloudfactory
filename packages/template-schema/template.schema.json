@@ -541,6 +541,10 @@
                 "description": "Where the transport request comes from. ecf: ECF creates one for the work item. cloud-alm: it is created in Cloud ALM for the feature and named for the run. ecf when not set.",
                 "enum": ["ecf", "cloud-alm"]
               },
+              "notRun": {
+                "description": "For checks without a system: block makes the step count as incomplete, which stops the stage, when something could not be checked there, such as a unit test that needs a system. Without it such a test is shown as not run and does not stop the stage.",
+                "enum": ["block"]
+              },
               "atcVariant": {
                 "description": "The check variant of the ATC. The default of the system when not set.",
                 "type": "string",

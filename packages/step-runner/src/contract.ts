@@ -245,3 +245,130 @@ export function readStepRunResult(value: unknown): { result: StepRunResult } | {
   })();
   return fault === undefined ? { result: value as StepRunResult } : { fault: `${fault}.` };
 }
+
+// --- Unit tests without a system ---------------------------------------------------------------
+
+export const CHECK_TASK_SCHEMA = 'ecf/check-task/v1';
+export const CHECK_RESULT_SCHEMA = 'ecf/check-result/v1';
+
+/** The most tests a result may hold. */
+export const MAX_UNIT_TESTS = 5000;
+
+/** What ECF asks of a job that runs the ABAP Unit tests of a revision without an SAP system. */
+export interface CheckTask {
+  readonly schema: typeof CHECK_TASK_SCHEMA;
+  /** Names the attempt of the step of the run this task is for. Returned with the result. */
+  readonly key: string;
+  /** The folder of the repository that holds the development objects, such as `src`. */
+  readonly folder: string;
+  readonly seconds: number;
+}
+
+export const TEST_STATES = ['passed', 'failed', 'not-run'] as const;
+
+/** One test method, and how it went. */
+export interface UnitTest {
+  /** The global class the test belongs to, as the system names it. */
+  readonly object: string;
+  /** The file with the test, as the repository names it. */
+  readonly file: string;
+  /** The local test class and its method. */
+  readonly testClass: string;
+  readonly method: string;
+  /**
+   * `failed`: an assertion did not hold, or the test raised an exception. `not-run`: the test
+   * needs something only an SAP system has; `message` says what.
+   */
+  readonly state: (typeof TEST_STATES)[number];
+  readonly message: string | null;
+}
+
+export interface CheckRunResult {
+  readonly schema: typeof CHECK_RESULT_SCHEMA;
+  readonly key: string;
+  /** The commit whose tests ran. */
+  readonly head: string;
+  /** What ran the tests, with its version. */
+  readonly tool: string;
+  readonly tests: readonly UnitTest[];
+  /** Why no test ran, or not all: for people, one sentence each. */
+  readonly notRun: readonly string[];
+  readonly seconds: number;
+}
+
+function checkTaskFault(task: unknown): string | undefined {
+  if (!isRecord(task)) return 'The task is not an object';
+  if (task.schema !== CHECK_TASK_SCHEMA) return `The task is not of the form ${CHECK_TASK_SCHEMA}`;
+  if (!isText(task.key) || task.key === '') return 'The task lacks "key"';
+  if (
+    !isText(task.folder) ||
+    !/^[\w.-]+(\/[\w.-]+)*$/.test(task.folder) ||
+    task.folder.includes('..')
+  ) {
+    return 'The folder of the task is no folder of a repository';
+  }
+  if (!Number.isInteger(task.seconds) || (task.seconds as number) < 1) {
+    return 'The time limit of the task is no number of seconds';
+  }
+  return undefined;
+}
+
+/** @throws When the task is none. */
+export function encodeCheckTask(task: CheckTask): string {
+  const fault = checkTaskFault(task);
+  if (fault !== undefined) throw new Error(`${fault}.`);
+  return gzipSync(Buffer.from(JSON.stringify(task), 'utf8')).toString('base64');
+}
+
+/** @throws When the text is no task. */
+export function decodeCheckTask(encoded: string): CheckTask {
+  let task: unknown;
+  try {
+    const bytes = gunzipSync(Buffer.from(encoded, 'base64'), { maxOutputLength: 64 * 1024 });
+    task = JSON.parse(bytes.toString('utf8'));
+  } catch {
+    throw new Error('The task cannot be read: it is not packed JSON, or it is too large.');
+  }
+  const fault = checkTaskFault(task);
+  if (fault !== undefined) throw new Error(`${fault}.`);
+  return task as CheckTask;
+}
+
+/**
+ * Checks what a job returned against the form of a result of unit tests. The job ran code of
+ * the change: nothing it wrote is trusted before it is checked here.
+ */
+export function readCheckRunResult(value: unknown): { result: CheckRunResult } | { fault: string } {
+  const fault = ((): string | undefined => {
+    if (!isRecord(value)) return 'It is not an object';
+    if (value.schema !== CHECK_RESULT_SCHEMA) return `It is not of the form ${CHECK_RESULT_SCHEMA}`;
+    if (!isText(value.key) || value.key === '') return 'It names no step';
+    if (!isText(value.head) || !/^[0-9a-f]{40,64}$/.test(value.head)) return 'It names no commit';
+    if (!isText(value.tool) || value.tool.length > 200) return 'It does not say what ran the tests';
+    if (!isCount(value.seconds)) return 'It does not say how long the tests took';
+    if (!Array.isArray(value.notRun) || !value.notRun.every(isText) || value.notRun.length > 200) {
+      return 'What it could not run is no list of sentences';
+    }
+    if (!Array.isArray(value.tests)) return 'Its tests are no list';
+    if (value.tests.length > MAX_UNIT_TESTS) return `It holds more than ${MAX_UNIT_TESTS} tests`;
+    for (const test of value.tests as unknown[]) {
+      if (!isRecord(test)) return 'A test is not an object';
+      for (const name of ['object', 'file', 'testClass', 'method']) {
+        if (!isText(test[name]) || test[name] === '' || (test[name] as string).length > 300) {
+          return `A test lacks "${name}"`;
+        }
+      }
+      if (!isText(test.state) || !(TEST_STATES as readonly string[]).includes(test.state)) {
+        return `The test ${String(test.method)} does not say how it went`;
+      }
+      if (test.message !== null && (!isText(test.message) || test.message.length > 4000)) {
+        return `The message of the test ${String(test.method)} is no text, or too long`;
+      }
+      if (test.state !== 'passed' && test.message === null) {
+        return `The test ${String(test.method)} did not pass and does not say why`;
+      }
+    }
+    return undefined;
+  })();
+  return fault === undefined ? { result: value as CheckRunResult } : { fault: `${fault}.` };
+}

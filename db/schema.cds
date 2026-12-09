@@ -571,6 +571,8 @@ entity RunFeatures {
 entity RunnerJobs {
       /** `<run>:<stage>:<round>:<step>:<attempt>`: the attempt this job is for. */
   key stepKey     : String(200);
+      /** `agent`: an agent generates. `unit-tests`: the tests of a revision run without a system. */
+      kind        : String(12)  not null default 'agent';
       run         : Association to Runs not null;
       stage       : String(60)  not null;
       round       : Integer     not null;
