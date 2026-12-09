@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<edmx:Edmx Version="4.0" xmlns:edmx="http://docs.oasis-open.org/odata/ns/edmx">
+  <edmx:Reference Uri="https://sap.github.io/odata-vocabularies/vocabularies/UI.xml">
+    <edmx:Include Namespace="com.sap.vocabularies.UI.v1" Alias="UI"/>
+  </edmx:Reference>
+  <edmx:Reference Uri="/odata/v4/run/$metadata">
+    <edmx:Include Namespace="RunService"/>
+  </edmx:Reference>
+  <edmx:DataServices>
+    <Schema xmlns="http://docs.oasis-open.org/odata/ns/edm" Namespace="ecf.spike.annotations">
+      <Annotations Target="RunService.Runs">
+        <Annotation Term="UI.HeaderInfo">
+          <Record Type="UI.HeaderInfoType">
+            <PropertyValue Property="TypeName" String="Run"/>
+            <PropertyValue Property="TypeNamePlural" String="Runs"/>
+            <PropertyValue Property="Title"><Record Type="UI.DataField"><PropertyValue Property="Value" Path="displayId"/></Record></PropertyValue>
+          </Record>
+        </Annotation>
+        <Annotation Term="UI.SelectionFields">
+          <Collection><PropertyPath>status</PropertyPath><PropertyPath>template</PropertyPath></Collection>
+        </Annotation>
+        <Annotation Term="UI.LineItem">
+          <Collection>
+            <Record Type="UI.DataField"><PropertyValue Property="Value" Path="displayId"/><PropertyValue Property="Label" String="Work item"/></Record>
+            <Record Type="UI.DataField"><PropertyValue Property="Value" Path="template"/><PropertyValue Property="Label" String="Template"/></Record>
+            <Record Type="UI.DataField"><PropertyValue Property="Value" Path="status"/><PropertyValue Property="Label" String="Status"/></Record>
+            <Record Type="UI.DataField"><PropertyValue Property="Value" Path="stage"/><PropertyValue Property="Label" String="Stage"/></Record>
+            <Record Type="UI.DataField"><PropertyValue Property="Value" Path="startedAt"/><PropertyValue Property="Label" String="Started"/></Record>
+          </Collection>
+        </Annotation>
+      </Annotations>
+    </Schema>
+  </edmx:DataServices>
+</edmx:Edmx>

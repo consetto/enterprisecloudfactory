@@ -1,0 +1,8 @@
+html, body, .ecfFull { height: 100%; }
+.ecfDiffHost { height: calc(100vh - 14rem); min-height: 20rem; border: 1px solid var(--sapGroup_ContentBorderColor, #d9d9d9); }
+.ecfFindingError { background: rgba(187, 0, 0, 0.14); }
+.ecfFindingWarning { background: rgba(233, 115, 12, 0.16); }
+.ecfGlyphError { background: #bb0000; border-radius: 50%; margin-left: 4px; width: 10px !important; height: 10px !important; margin-top: 5px; }
+.ecfGlyphWarning { background: #e9730c; border-radius: 50%; margin-left: 4px; width: 10px !important; height: 10px !important; margin-top: 5px; }
+.ecfZone { font-family: var(--sapFontFamily, sans-serif); font-size: 0.8125rem; padding: 2px 12px; border-left: 3px solid #bb0000; background: var(--sapList_Background, #fff); color: var(--sapTextColor, #1d2d3e); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ecfZone.ecfZoneWarning { border-left-color: #e9730c; }

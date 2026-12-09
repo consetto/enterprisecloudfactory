@@ -1,0 +1,68 @@
+{
+  "_version": "1.60.0",
+  "sap.app": {
+    "id": "ecf.spike",
+    "type": "application",
+    "i18n": "i18n/i18n.properties",
+    "title": "{{appTitle}}",
+    "description": "{{appDescription}}",
+    "applicationVersion": { "version": "0.0.1" },
+    "dataSources": {
+      "main": {
+        "uri": "/odata/v4/run/",
+        "type": "OData",
+        "settings": { "odataVersion": "4.0", "annotations": ["local"] }
+      },
+      "local": {
+        "uri": "annotations.xml",
+        "type": "ODataAnnotation",
+        "settings": { "localUri": "annotations.xml" }
+      }
+    }
+  },
+  "sap.ui": { "technology": "UI5", "deviceTypes": { "desktop": true, "tablet": true, "phone": true } },
+  "sap.ui5": {
+    "flexEnabled": false,
+    "dependencies": {
+      "minUI5Version": "1.148.0",
+      "libs": { "sap.m": {}, "sap.ui.core": {}, "sap.fe.core": {}, "sap.fe.templates": {}, "sap.fe.macros": {} }
+    },
+    "contentDensities": { "compact": true, "cozy": true },
+    "models": {
+      "i18n": { "type": "sap.ui.model.resource.ResourceModel", "settings": { "bundleName": "ecf.spike.i18n.i18n" } },
+      "": {
+        "dataSource": "main",
+        "preload": true,
+        "settings": { "operationMode": "Server", "autoExpandSelect": true, "earlyRequests": true }
+      }
+    },
+    "resources": { "css": [] },
+    "routing": {
+      "config": {},
+      "routes": [
+        { "pattern": ":?query:", "name": "RunsList", "target": "RunsList" },
+        { "pattern": "Runs({key}):?query:", "name": "RunDiff", "target": "RunDiff" }
+      ],
+      "targets": {
+        "RunsList": {
+          "type": "Component",
+          "id": "RunsList",
+          "name": "sap.fe.templates.ListReport",
+          "options": {
+            "settings": {
+              "contextPath": "/Runs",
+              "initialLoad": "Enabled",
+              "navigation": { "Runs": { "detail": { "route": "RunDiff" } } }
+            }
+          }
+        },
+        "RunDiff": {
+          "type": "Component",
+          "id": "RunDiff",
+          "name": "sap.fe.core.fpm",
+          "options": { "settings": { "viewName": "ecf.spike.ext.Diff", "contextPath": "/Runs" } }
+        }
+      }
+    }
+  }
+}

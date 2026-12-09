@@ -1,0 +1,14 @@
+{
+  "name": "ecf-spike-sp5-diff-view",
+  "private": true,
+  "type": "module",
+  "description": "Spike SP-5: the diff editor inside a Fiori elements custom page under a strict content security policy",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "node server.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "monaco-editor": "0.58.0"
+  }
+}

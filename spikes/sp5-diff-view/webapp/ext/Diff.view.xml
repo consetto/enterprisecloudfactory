@@ -1,0 +1,19 @@
+<mvc:View
+  xmlns:mvc="sap.ui.core.mvc"
+  xmlns="sap.m"
+  xmlns:core="sap.ui.core"
+  xmlns:f="sap.f"
+  controllerName="ecf.spike.ext.Diff"
+>
+  <Page id="page" title="Change of run {displayId}" showNavButton="true" navButtonPress=".onBack">
+    <headerContent>
+      <Button id="cds" text="CDS sample" press=".onCds" />
+      <ToggleButton id="inline" text="Unified" press=".onInline" />
+      <Button id="next" text="Next finding" press=".onNextFinding" />
+    </headerContent>
+    <content>
+      <ObjectStatus id="state" class="sapUiSmallMargin" text="Loading the editor" />
+      <core:HTML id="host" content='&lt;div class="ecfDiffHost"&gt;&lt;/div&gt;' afterRendering=".onHost" />
+    </content>
+  </Page>
+</mvc:View>
