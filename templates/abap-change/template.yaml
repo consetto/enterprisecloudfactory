@@ -53,8 +53,9 @@ stages:
 
   # Where the project has a sandbox, add its check here, before people approve: ECF then brings
   # the reviewed commit into the sandbox and runs the system's checks, and what the system does
-  # not take is repaired before anyone is asked. Without a sandbox the system's answer comes
-  # with the deployment after the approval.
+  # not take is repaired before anyone is asked. After each check ECF brings the sandbox back
+  # to what it held before; "restore: keep" on the step leaves the objects there. Without a
+  # sandbox the system's answer comes with the deployment after the approval.
   #
   #  - id: system-check
   #    name: Deployment to the sandbox and system checks
@@ -62,7 +63,7 @@ stages:
   #    steps:
   #      - id: system
   #        type: check
-  #        checks: [syntax, abap-unit]
+  #        checks: [syntax, abap-unit, atc]
   #        target: sandbox
   #        blocking: [error]
   #        publish: { store: pull-request, as: [check] }
@@ -86,7 +87,9 @@ stages:
       - id: deliver
         name: Deploy the approved commit and check it
         type: check
-        checks: [syntax, abap-unit]
+        # The ATC runs with the default check variant of the system; "atcVariant" names another,
+        # and "atcExcept: [DDLS]" leaves it out for object types the variant has nothing for.
+        checks: [syntax, abap-unit, atc]
         target: development
         # The statuses of the requirement that allow the deployment, as Cloud ALM returns them.
         workItemStatus: [CIPREQUINP]

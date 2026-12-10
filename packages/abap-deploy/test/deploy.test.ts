@@ -696,6 +696,17 @@ describe('the checks after a deployment', () => {
     expect(system.calls).toContain('atc CLAS ZCL_A ZECF');
   });
 
+  it('leave the ATC out for the object types named, and say so instead of passing', async () => {
+    const system = new FakeSystem();
+    const report = await deploy(planOf([], files), system, {
+      checks: { unitTests: false, atc: { except: ['CLAS'] } },
+    });
+    expect(checks(report)).toEqual(['syntax ZCL_A: passed', 'atc ZCL_A: left-out']);
+    expect(report.checks[1]?.reason).toBe('The ATC is left out for objects of type CLAS.');
+    // The system was not asked.
+    expect(system.calls.some((call) => call.startsWith('atc '))).toBe(false);
+  });
+
   it('say which did not run, and never count those as passed', async () => {
     const system = new FakeSystem();
     system.broken.add('syntax').add('unit-tests').add('atc');

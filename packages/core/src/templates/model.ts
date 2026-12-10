@@ -189,8 +189,19 @@ export interface CheckStep extends StepBase {
    * as passed.
    */
   readonly notRun?: 'block';
+  /**
+   * For a check in a sandbox: `keep` leaves what the check deployed in the sandbox. Without it
+   * ECF brings the sandbox back to what it held before, after every check (COD-07, DEP-10).
+   */
+  readonly restore?: 'keep';
   /** The check variant of the ATC. The default of the system when not set. */
   readonly atcVariant?: string;
+  /**
+   * Object types the ATC is not run for, such as `DDLS` where the check variant of the system
+   * has nothing for CDS views and the run would never be complete. The result shows these
+   * objects as left out, never as passed (COD-08).
+   */
+  readonly atcExcept?: readonly string[];
   /** Where the result is shown to people: in the pull request of the run, as a check. */
   readonly publish?: Publish;
 }

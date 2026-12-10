@@ -94,6 +94,8 @@ const JOB_OVERHEAD_SECONDS = 240;
 const MAX_RESULT_BYTES = 32 * 1024 * 1024;
 /** The patch kept with the step is cut at this length. */
 const MAX_KEPT_PATCH = 200_000;
+/** How much of what the agent said about a refused change goes into the reason of the step. */
+const MAX_SAID = 600;
 /** An instance that began taking a result and gave no sign for this long is taken to be gone. */
 const TAKING_GRACE_MS = 5 * 60_000;
 
@@ -696,16 +698,21 @@ async function takeJob(
     startedAt: job.startedAt,
     endedAt: new Date().toISOString(),
   });
-  /** Keeps what a run left behind that is not committed, as evidence (point 62). */
-  const keepPartial = async (outcome: string, reason: string) => {
+  /**
+   * Keeps what a run left behind that is not committed, as evidence (point 62): the patch, and
+   * the account of the agent where it gave one, so that what it said about a change ECF refused
+   * is not only in the log of the pipeline (point 100).
+   */
+  const keepPartial = async (outcome: string, reason: string, account?: CodeChange) => {
     await cds.tx(async () => {
       await INSERT.into(INVOCATIONS).entries(invocation(outcome, reason));
-      if (returned.patch === '') return;
+      if (returned.patch === '' && !account) return;
       const content = canonicalJson({
         state: returned.state,
         reason,
         base: returned.head,
         patch: returned.patch.slice(0, MAX_KEPT_PATCH),
+        ...(account ? { answer: account } : {}),
         pipeline: { run: run.id, url: run.url },
       } as unknown as JsonValue);
       await INSERT.into(ARTIFACTS).entries({
@@ -719,9 +726,10 @@ async function takeJob(
         createdAt: new Date().toISOString(),
       });
     });
-    return returned.patch === ''
-      ? ''
-      : ' What it left behind is kept with the step and was not committed.';
+    if (returned.patch !== '') {
+      return ' What it left behind is kept with the step and was not committed.';
+    }
+    return account ? ' Its answer is kept with the step.' : '';
   };
 
   if (returned.state !== 'completed') {
@@ -739,8 +747,13 @@ async function takeJob(
     folders: await mappedFolders(repository, job.governing),
   });
   if (refused.length > 0) {
-    const reason = `The change of the agent was refused as a whole. ${refused.join(' ')}`;
-    return fail(`${reason}${await keepPartial('refused', reason)}${where}`);
+    // What the agent said goes with the reason: an agent that changes nothing may say why, and
+    // a person decides on that. The step fails all the same.
+    const said = answer.change.summary.replace(/\s+/g, ' ').trim().slice(0, MAX_SAID);
+    const reason = `The change of the agent was refused as a whole. ${refused.join(' ')}${
+      said === '' ? '' : ` The agent said: "${said}"`
+    }`;
+    return fail(`${reason}${await keepPartial('refused', reason, answer.change)}${where}`);
   }
 
   // Commit, with the branch still where the agent started. A repetition finds the commit noted.

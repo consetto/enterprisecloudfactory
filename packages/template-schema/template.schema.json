@@ -545,10 +545,21 @@
                 "description": "For checks without a system: block makes the step count as incomplete, which stops the stage, when something could not be checked there, such as a unit test that needs a system. Without it such a test is shown as not run and does not stop the stage.",
                 "enum": ["block"]
               },
+              "restore": {
+                "description": "For a check in a sandbox: keep leaves what the check deployed in the sandbox. Without it ECF brings the sandbox back to what it held before, after every check.",
+                "enum": ["keep"]
+              },
               "atcVariant": {
                 "description": "The check variant of the ATC. The default of the system when not set.",
                 "type": "string",
                 "pattern": "^[A-Za-z0-9_/]{1,30}$"
+              },
+              "atcExcept": {
+                "description": "Object types the ATC is not run for, as abapGit names them, such as DDLS for CDS views. The result shows these objects as left out, never as passed.",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": { "type": "string", "pattern": "^[A-Z0-9]{4}$" }
               },
               "publish": {
                 "description": "Where the result is shown to people: as a check in the pull request of the run.",

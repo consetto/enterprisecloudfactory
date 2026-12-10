@@ -646,6 +646,8 @@ entity Deployments {
       transport  : String(20);
       /** The report as canonical JSON: per object and per check. */
       report     : LargeString not null;
+      /** Whether this brought the sandbox back to what it held before the run's check (DEP-10). */
+      restores   : Boolean     not null default false;
       startedAt  : Timestamp   not null;
       endedAt    : Timestamp   not null;
 }

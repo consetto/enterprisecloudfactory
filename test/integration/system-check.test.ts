@@ -98,8 +98,20 @@ stages:
         transport: ecf
         publish: { store: pull-request, as: [check] }
 `;
+/** A sandbox that keeps what was checked: the checks of a run build on each other. */
 const SANDBOX = `        checks: [syntax, abap-unit]
         target: sandbox
+        restore: keep
+        publish: { store: pull-request, as: [check] }`;
+/** The default: ECF brings the sandbox back to what it held, after every check. */
+const SANDBOX_RESTORED = `        checks: [syntax, abap-unit]
+        target: sandbox
+        publish: { store: pull-request, as: [check] }`;
+/** The ATC, left out for classes: what a project does whose check variant has nothing for a type. */
+const ATC_EXCEPT = `        checks: [syntax, atc]
+        atcExcept: [CLAS]
+        target: sandbox
+        restore: keep
         publish: { store: pull-request, as: [check] }`;
 const DEVELOPMENT = `        checks: [syntax]
         target: development
@@ -226,6 +238,8 @@ beforeEach(async () => {
   git.checks = [];
   templates.clear();
   templates.put('system-check', template(SANDBOX));
+  templates.put('restored', template(SANDBOX_RESTORED, 'restored'));
+  templates.put('atc-except', template(ATC_EXCEPT, 'atc-except'));
   templates.put('to-development', template(DEVELOPMENT, 'to-development'));
   templates.put('deliver-after-approval', AFTER_APPROVAL);
   templates.put(
@@ -320,6 +334,28 @@ describe('a system check in the sandbox', () => {
     expect(sandbox.objects.get('CLAS ZCL_ORDER')?.active?.get('main')).toContain('" repaired');
   });
 
+  it('leaves the ATC out for the object types the template names, and shows that', async () => {
+    // The source would get a finding of the ATC: the system is not asked for a class.
+    const at = await run(changed('  " ATC FINDING'), 'awaiting-decision', {
+      template: 'atc-except',
+    });
+    const [record] = await kept(at.run.ID);
+    expect(record).toMatchObject({ outcome: 'passed', deployment: 'deployed', findings: [] });
+    expect(record.checks).toEqual([
+      { check: 'syntax', object: 'CLAS ZCL_ORDER', status: 'passed' },
+      {
+        check: 'atc',
+        object: 'CLAS ZCL_ORDER',
+        status: 'left-out',
+        reason: 'The ATC is left out for objects of type CLAS.',
+      },
+    ]);
+    expect(sandbox.calls.some((call) => call.startsWith('atc '))).toBe(false);
+    expect(git.checks[0]?.summary).toContain(
+      '| atc | CLAS ZCL\\_ORDER | left-out: The ATC is left out for objects of type CLAS. |',
+    );
+  });
+
   it('blocks on a unit test that fails', async () => {
     const files = changed('  " changed', {
       [TESTS]:
@@ -402,6 +438,122 @@ describe('a system check in the sandbox', () => {
       'The SAP system SBX has the role development; the step deploys to a sandbox.',
     );
     expect(sandbox.changes).toEqual([]);
+  });
+});
+
+describe('a sandbox that ECF restores after the check (COD-07, DEP-10)', () => {
+  const ORDER = 'CLAS ZCL_ORDER';
+  const sourceOf = (system: FakeSystem, key: string) =>
+    system.objects.get(key)?.active?.get('main');
+
+  it('holds after a passed check what it held before, and the run keeps the result', async () => {
+    const before = sourceOf(sandbox, ORDER);
+    const at = await run(changed('  " changed', NEW_CLASS), 'awaiting-decision', {
+      template: 'restored',
+    });
+    expect(sandbox.objects.has('CLAS ZCL_NEW')).toBe(false);
+    expect(sourceOf(sandbox, ORDER)).toBe(before);
+    const [record] = await kept(at.run.ID);
+    expect(record).toMatchObject({ commit: commitOf(1), base: BASE, outcome: 'passed' });
+    expect(record.restore).toEqual({
+      to: BASE,
+      outcome: 'restored',
+      objects: [
+        { object: 'CLAS ZCL_ORDER', package: '$ORDERS', result: 'changed' },
+        { object: 'CLAS ZCL_NEW', package: '$ORDERS', result: 'deleted' },
+      ],
+      problems: [],
+    });
+    expect(
+      await rows(
+        `SELECT commit, base, outcome, checks, restores FROM ecf_Deployments WHERE run_ID = '${at.run.ID}' ORDER BY endedAt`,
+      ),
+    ).toEqual([
+      { commit: commitOf(1), base: BASE, outcome: 'deployed', checks: 'passed', restores: false },
+      { commit: BASE, base: commitOf(1), outcome: 'deployed', checks: 'none', restores: true },
+    ]);
+    // The sandbox holds nothing of the run, so nothing is reserved for it.
+    expect(
+      await rows(`SELECT name FROM ecf_DeployedObjects WHERE run_ID = '${at.run.ID}'`),
+    ).toEqual([]);
+    expect(git.checks[0]?.summary).toContain(
+      `The sandbox was brought back to commit \`${BASE.slice(0, 10)}\` after the check: 2 objects.`,
+    );
+  });
+
+  it('is restored after a check that blocks as well, and the next commit starts from the same state', async () => {
+    const before = sourceOf(sandbox, ORDER);
+    const at = await run(changed('  SYNTAX ERROR.', NEW_CLASS), 'awaiting-change', {
+      template: 'restored',
+    });
+    expect(sourceOf(sandbox, ORDER)).toBe(before);
+    expect(sandbox.objects.has('CLAS ZCL_NEW')).toBe(false);
+    expect((await kept(at.run.ID))[0]).toMatchObject({ outcome: 'blocked' });
+
+    git.push(at.number, commitOf(2), changed('  " repaired'));
+    await readPullRequests(git);
+    await runOf(at.item, 'awaiting-decision');
+    const second = (await kept(at.run.ID))[1];
+    // Compared with what the sandbox holds again, not with the commit checked before.
+    expect(second).toMatchObject({ commit: commitOf(2), base: BASE, outcome: 'passed' });
+    expect(second.objects).toEqual([
+      { object: 'CLAS ZCL_ORDER', package: '$ORDERS', result: 'changed' },
+    ]);
+    expect(sourceOf(sandbox, ORDER)).toBe(before);
+  });
+
+  it('is free for the next run: two open runs may change the same object', async () => {
+    const first = await run(changed('  " of the first run'), 'awaiting-decision', {
+      template: 'restored',
+    });
+    const second = await run(changed('  " of the second run'), 'awaiting-decision', {
+      template: 'restored',
+    });
+    expect((await kept(first.run.ID))[0]).toMatchObject({ outcome: 'passed' });
+    expect((await kept(second.run.ID))[0]).toMatchObject({ outcome: 'passed' });
+  });
+
+  it('fails the step when it cannot be restored, says what is left, and keeps that reserved', async () => {
+    sandbox.undeletable.add('CLAS ZCL_NEW');
+    const at = await run(changed('  " changed', NEW_CLASS), 'failed', { template: 'restored' });
+    const reason = await until(async () => {
+      const found = await reasonOf(at.run.ID);
+      return typeof found === 'string' && found.includes('could not be brought back') && found;
+    }, 'the reason of the failed restore');
+    expect(reason).toContain(
+      `The sandbox SBX could not be brought back to commit ${BASE.slice(0, 10)} after the check:`,
+    );
+    expect(reason).toContain('ZCL_NEW');
+    const [record] = await kept(at.run.ID);
+    // The result of the check itself is kept and shown.
+    expect(record).toMatchObject({ outcome: 'passed' });
+    expect(record.restore).toMatchObject({ to: BASE, outcome: 'failed' });
+    expect(git.checks[0]?.summary).toContain('**The sandbox could not be brought back to commit');
+    expect(sandbox.objects.has('CLAS ZCL_NEW')).toBe(true);
+    expect(
+      await rows(
+        `SELECT name FROM ecf_DeployedObjects WHERE run_ID = '${at.run.ID}' ORDER BY name`,
+      ),
+    ).toEqual([{ name: 'ZCL_NEW' }, { name: 'ZCL_ORDER' }]);
+
+    // Once the system lets go, a person lets the step run again, and the sandbox is restored.
+    sandbox.undeletable.clear();
+    await POST(`${RUNS}/Runs(${at.run.ID})/retry`, {}, as('contributor'));
+    await runOf(at.item, 'awaiting-decision');
+    expect(sandbox.objects.has('CLAS ZCL_NEW')).toBe(false);
+    expect(
+      await rows(`SELECT name FROM ecf_DeployedObjects WHERE run_ID = '${at.run.ID}'`),
+    ).toEqual([]);
+  });
+
+  it('is refused in a template for a step that does not check in a sandbox', async () => {
+    templates.put('odd', template(`${DEVELOPMENT}\n        restore: keep`, 'odd'));
+    const { data } = await POST(
+      '/odata/v4/template/check',
+      { template: 'odd' },
+      { ...as('process-owner'), validateStatus: () => true },
+    );
+    expect(JSON.stringify(data)).toContain('restore is for checks in a sandbox');
   });
 });
 

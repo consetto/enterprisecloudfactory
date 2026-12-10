@@ -580,6 +580,19 @@ describe('what ECF does not take from a job', () => {
     expect(await artifacts(run.ID, 'code-change-partial')).toHaveLength(1);
   });
 
+  it('an agent that changes nothing: the step fails, and what the agent said is kept', async () => {
+    const said = 'I made no change, because the findings come from a table the design accepts.';
+    const { run, reason } = await ended((id) => ({
+      'result.json': resultOf(id, { changes: [], patch: '', form: { ...FORM, summary: said } }),
+    }));
+    expect(reason).toContain('The change is empty: the agent changed no file.');
+    expect(reason).toContain(`The agent said: "${said}"`);
+    expect(reason).toContain('Its answer is kept with the step.');
+    nothingWritten();
+    const [kept] = await artifacts(run.ID, 'code-change-partial');
+    expect(kept).toMatchObject({ patch: '', answer: { summary: said } });
+  });
+
   it('a change outside the folders of development objects, or with binary files', async () => {
     const outside = await ended((id) => ({
       'result.json': resultOf(id, { changes: [{ path: 'README.md', content: 'x' }] }),

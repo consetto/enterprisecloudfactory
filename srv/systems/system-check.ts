@@ -95,6 +95,19 @@ export interface SystemCheckRecord {
   readonly checks: readonly { check: string; object: string; status: string; reason?: string }[];
   readonly findings: readonly SystemFinding[];
   readonly notes: readonly string[];
+  /** For a sandbox that ECF restores after the check: how that went (DEP-10). */
+  readonly restore?: SandboxRestore;
+}
+
+/** Bringing a sandbox back to what it held before the check of a run. */
+export interface SandboxRestore {
+  /** The commit the sandbox was brought back to. */
+  readonly to: string;
+  readonly outcome: 'restored' | 'failed';
+  /** What was done with each object: written back, or deleted. */
+  readonly objects: readonly { object: string; package: string; result: string }[];
+  /** Why it failed. */
+  readonly problems: readonly string[];
 }
 
 const PART_FILES: Readonly<Record<string, string>> = {
@@ -278,6 +291,14 @@ export function renderSystemCheck(record: SystemCheckRecord, runUrl?: string): s
   if (record.outcome === 'incomplete') {
     out.push('', 'A check did not run, so the result does not count as passed.');
   }
+  if (record.restore) {
+    out.push(
+      '',
+      record.restore.outcome === 'restored'
+        ? `The sandbox was brought back to commit \`${record.restore.to.slice(0, 10)}\` after the check: ${record.restore.objects.length} object${record.restore.objects.length === 1 ? '' : 's'}.`
+        : `**The sandbox could not be brought back to commit \`${record.restore.to.slice(0, 10)}\`.** It still holds objects of this change: ${plainMarkdown(record.restore.problems.join(' '))}`,
+    );
+  }
   if (runUrl !== undefined) out.push('', `Run in ECF: ${runUrl}`);
   return out.join('\n');
 }
@@ -314,6 +335,11 @@ export class SystemCheckExecutor implements StepExecutor {
     }
     if (step.atcVariant !== undefined && !step.checks.includes('atc')) {
       problems.push(`Step "${step.id}" names a variant of the ATC and does not run the ATC.`);
+    }
+    if (step.atcExcept !== undefined && !step.checks.includes('atc')) {
+      problems.push(
+        `Step "${step.id}" names object types the ATC is left out for and does not run the ATC.`,
+      );
     }
     if (!gitProvider()) {
       problems.push(
@@ -558,6 +584,7 @@ export class SystemCheckExecutor implements StepExecutor {
     const keep = async (
       report: DeploymentReport,
       transport: string | null,
+      restore?: { record: SandboxRestore; report: DeploymentReport | null },
     ): Promise<SystemCheckRecord> => {
       const judged = judgeDeployment(report, head, blocking);
       const record: SystemCheckRecord = {
@@ -583,6 +610,7 @@ export class SystemCheckExecutor implements StepExecutor {
         })),
         findings: judged.findings,
         notes: report.notes,
+        ...(restore ? { restore: restore.record } : {}),
       };
       const content = canonicalJson(record as unknown as JsonValue);
       const now = new Date().toISOString();
@@ -602,6 +630,27 @@ export class SystemCheckExecutor implements StepExecutor {
           startedAt,
           endedAt: now,
         });
+        // The restore is a deployment of its own: of the earlier commit, without checks. The
+        // next check of the run starts from what the sandbox holds after it.
+        if (restore?.report) {
+          await INSERT.into(DEPLOYMENTS).entries({
+            ID: cds.utils.uuid(),
+            ...at,
+            system: systemName,
+            role,
+            commit: restore.record.to,
+            base: commit,
+            rootPackage,
+            outcome: restore.report.outcome,
+            checks: 'none',
+            transport,
+            report: canonicalJson(restore.report as unknown as JsonValue),
+            restores: true,
+            startedAt: now,
+            // After the check it undoes, also in the order of the records.
+            endedAt: new Date(Date.parse(now) + 1).toISOString(),
+          });
+        }
         await INSERT.into(ARTIFACTS).entries({
           ID: cds.utils.uuid(),
           ...at,
@@ -739,9 +788,12 @@ export class SystemCheckExecutor implements StepExecutor {
       syntax: step.checks.includes('syntax'),
       unitTests: step.checks.includes('abap-unit'),
       atc: step.checks.includes('atc')
-        ? step.atcVariant === undefined
+        ? step.atcVariant === undefined && step.atcExcept === undefined
           ? true
-          : { variant: step.atcVariant }
+          : {
+              ...(step.atcVariant === undefined ? {} : { variant: step.atcVariant }),
+              ...(step.atcExcept === undefined ? {} : { except: step.atcExcept }),
+            }
         : false,
     };
 
@@ -753,6 +805,7 @@ export class SystemCheckExecutor implements StepExecutor {
     }
     let report: DeploymentReport;
     let transport: string | undefined;
+    let restored: { record: SandboxRestore; report: DeploymentReport | null } | undefined;
     try {
       const settled = await this.transportFor(
         request,
@@ -770,11 +823,55 @@ export class SystemCheckExecutor implements StepExecutor {
         ...(newPackages ? { newPackages } : {}),
         checks,
       });
+      // A sandbox goes back to what it held before, whatever the check said (COD-07, DEP-10):
+      // the result is kept in the run, and the sandbox is free for the next check and holds no
+      // name the delivery needs. A deployment that was refused wrote nothing.
+      if (role === 'sandbox' && step.restore !== 'keep' && report.outcome !== 'refused') {
+        const first = (await cds.tx(() =>
+          SELECT.one
+            .from(DEPLOYMENTS)
+            .columns('base')
+            .where({ run_ID: request.run.id, system: systemName, restores: false })
+            .orderBy('startedAt asc'),
+        )) as { base: string } | undefined;
+        const origin = first?.base ?? base;
+        const originRepository =
+          origin === base
+            ? baseRepository
+            : readRepository((await repository.files(origin)).files, options);
+        const back = planDeployment(changesBetween(head, originRepository), originRepository);
+        if ('problems' in back) {
+          restored = {
+            record: { to: origin, outcome: 'failed', objects: [], problems: [...back.problems] },
+            report: null,
+          };
+        } else {
+          const undone = await deploy(back.plan, session, {
+            ...(transport ? { transport } : {}),
+            ...(newPackages ? { newPackages } : {}),
+            checks: { syntax: false, unitTests: false, atc: false },
+          });
+          const done = undone.outcome === 'deployed' || undone.outcome === 'unchanged';
+          restored = {
+            record: {
+              to: origin,
+              outcome: done ? 'restored' : 'failed',
+              objects: undone.objects.map((object) => ({
+                object: `${object.type} ${object.name}`,
+                package: object.package,
+                result: object.result,
+              })),
+              problems: done ? [] : [...undone.problems],
+            },
+            report: undone,
+          };
+        }
+      }
     } finally {
       await session.close().catch(() => {});
     }
 
-    const record = await keep(report, transport ?? null);
+    const record = await keep(report, transport ?? null, restored);
     // Stopped before anything was written, for a reason that is not in the change: the request,
     // a lock, a package. The step fails, and runs again when that is settled.
     if (report.outcome === 'refused') {
@@ -826,6 +923,38 @@ export class SystemCheckExecutor implements StepExecutor {
         if (rows.length > 0) await UPSERT.into(DEPLOYED).entries(rows);
       });
     }
-    return finish(record);
+    if (restored?.record.outcome === 'restored') {
+      // The sandbox holds nothing of the run any more.
+      await cds.tx(() =>
+        cds.ql.DELETE.from(DEPLOYED).where({ system: systemName, run_ID: request.run.id }),
+      );
+    }
+    const result = await finish(record);
+    if (restored?.record.outcome === 'failed') {
+      // The result of the check is kept and shown. The step fails all the same: the sandbox
+      // still holds objects of the change, which stay reserved for this run until a person
+      // lets the step run again and the restore succeeds.
+      if (report.outcome === 'failed') {
+        const now = new Date().toISOString();
+        await cds.tx(() =>
+          UPSERT.into(DEPLOYED).entries(
+            touched.map((object) => ({
+              system: systemName,
+              run_ID: request.run.id,
+              type: object.type,
+              name: object.name,
+              commit,
+              fingerprint: fingerprints.get(`${object.type} ${object.name}`) ?? '',
+              change: 'changed',
+              deployedAt: now,
+            })),
+          ),
+        );
+      }
+      return failed(
+        `The sandbox ${systemName} could not be brought back to commit ${restored.record.to.slice(0, 10)} after the check: ${restored.record.problems.join(' ')}`,
+      );
+    }
+    return result;
   }
 }

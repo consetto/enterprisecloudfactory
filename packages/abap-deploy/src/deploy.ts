@@ -47,8 +47,11 @@ export interface DeployOptions {
   readonly checks?: {
     readonly syntax?: boolean;
     readonly unitTests?: boolean;
-    /** `true` for the system's default variant, or the variant to use. */
-    readonly atc?: boolean | { readonly variant: string };
+    /**
+     * `true` for the system's default variant. Or the variant to use, and the object types the
+     * ATC is left out for: those are reported as `left-out` and the system is not asked.
+     */
+    readonly atc?: boolean | { readonly variant?: string; readonly except?: readonly string[] };
   };
 }
 
@@ -88,8 +91,12 @@ export type CheckKind = 'syntax' | 'unit-tests' | 'atc';
 
 export interface CheckReport extends ObjectRef {
   readonly check: CheckKind;
-  /** `no-tests`: the unit tests ran and the object has none. That is no pass. */
-  readonly status: CheckStatus | 'no-tests';
+  /**
+   * `no-tests`: the unit tests ran and the object has none. That is no pass. `left-out`: the
+   * caller asked to leave the check out for objects of this type. That is no pass either, and
+   * nothing that failed to run.
+   */
+  readonly status: CheckStatus | 'no-tests' | 'left-out';
   readonly reason?: string;
   readonly findings: readonly Finding[];
 }
@@ -941,7 +948,19 @@ async function check(
   }
   if (wanted.atc) {
     const variant = typeof wanted.atc === 'object' ? wanted.atc.variant : undefined;
+    const except = typeof wanted.atc === 'object' ? (wanted.atc.except ?? []) : [];
     for (const object of objects.filter((candidate) => candidate.definition.kind === 'source')) {
+      if (except.includes(object.type)) {
+        reports.push({
+          check: 'atc',
+          type: object.type,
+          name: object.name,
+          status: 'left-out',
+          reason: `The ATC is left out for objects of type ${object.type}.`,
+          findings: [],
+        });
+        continue;
+      }
       try {
         const result = await session.atc(object, variant);
         reports.push({ check: 'atc', type: object.type, name: object.name, ...result });

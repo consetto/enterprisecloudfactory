@@ -179,6 +179,12 @@ export function validateTemplate(
       if (step.type === 'check' && step.target === 'development') {
         checkDevelopmentTarget(step, stage, stepAt, approvedByPerson, problem, notices);
       }
+      if (step.type === 'check' && step.restore !== undefined && step.target !== 'sandbox') {
+        problem(
+          [...stepAt, 'restore'],
+          `Step "${step.id}" does not check in a sandbox; restore is for checks in a sandbox, which ECF restores after each check.`,
+        );
+      }
       if (step.type === 'check' && step.notRun !== undefined && step.target !== 'offline') {
         problem(
           [...stepAt, 'notRun'],

@@ -600,6 +600,7 @@ annotate RunService.Deployments with {
   outcome     @title: 'Deployment';
   checks      @title: 'Checks';
   transport   @title: 'Transport request';
+  restores    @title: 'Restores the sandbox';
   startedAt   @title: 'Started';
   endedAt     @title: 'Ended';
 };
@@ -611,6 +612,7 @@ annotate RunService.Deployments with @(UI: {
     {Value: rootPackage},
     {Value: outcome},
     {Value: checks},
+    {Value: restores},
     {Value: transport},
     {Value: commit},
     {Value: startedAt},

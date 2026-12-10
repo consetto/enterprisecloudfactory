@@ -937,7 +937,9 @@ comparison with the system (section 7.10) uses the same record.
   work item keeps its request over its runs while it is open. ECF never releases a request.
 
 **Checks and the result.** The step names its checks: `syntax`, `abap-unit`, `atc` (with
-`atcVariant` for another variant than the system's default). The findings are in the common form,
+`atcVariant` for another variant than the system's default, and `atcExcept` for object types
+the ATC is left out for; the record lists such an object as `left-out`, which is no pass and
+does not make the result incomplete; section 11, point 100). The findings are in the common form,
 with file and line where the system gives a place. The step reports `blocked` when the system did
 not take the change, a check has a finding of a severity the step's `blocking` names (errors when
 not set), or an object is missing in the transport request afterwards; `incomplete` when a check
@@ -949,7 +951,8 @@ item's status, a collision, the transport request, a refusal of the deployer bef
 In a run without a review before it, this step is what judges a commit first: a commit after it
 sends the run back to it.
 
-**What stays in a system.** Nothing is restored when a run ends without a merge.
+**What stays in a system.** Nothing is restored when a run ends without a merge. A sandbox that ECF
+restores after each check holds nothing of the run by then.
 `/odata/v4/run/DeployedObjects` says what each run left in which system.
 
 **The delivered template** `templates/abap-change`: review, deployment to the sandbox with the
@@ -989,6 +992,41 @@ after the product owner approved and merged it, ECF created the class in the dev
 of A4H on transport request A4HK900183, syntax check and unit tests passed there, feature 6-37
 went to "In Implementation" in Cloud ALM, and the run completed.
 
+**Restoring the sandbox (built on 2026-12-10; section 11, points 95 to 97; requirements
+COD-07, DEP-10, D56).** A check with the target `sandbox` ends with a second deployment in the
+same session: from the commit that was checked back to the commit the change started from,
+without checks. What the check created is deleted, what it changed is written back; the
+deployer compares with what the system holds, so this also works after a deployment that broke
+off half way. It happens after every check, passed or not, unless the step says `restore:
+keep`. The record of the check says how the restore went, and so does the check in the pull
+request. The restore is a deployment record of its own, so the next check of the run is
+compared with what the sandbox holds again, and the sandbox reserves nothing for the run. When
+the restore fails, the result of the check is still kept and shown, the step fails with what is
+left, and the objects stay reserved for the run until a person lets the step run again and the
+restore succeeds. A deployment that was refused wrote nothing and is not followed by a restore.
+
+**Checked on real systems (2026-12-10).** For requirement 3-112 in the test tenant, an agent
+wrote a CDS view entity on the table SCARR and a class that reads through it. On A4H, with the
+sandbox in the local package `$ECF_T1`, the check ran three times, and each time the restore
+deleted both objects again and was recorded as a deployment of its own:
+
+| ATC variant | Result of the ATC | Result of the step |
+| --- | --- | --- |
+| The default of A4H, `ZABAP_CLOUD_DEVELOPMENT` | 5 errors "Usage of not released ABAP Platform APIs", for a design a person had approved as clean core level C | blocked, back to the agent |
+| `DEFAULT`, the classic standard variant | passed for the class; for the CDS view SAP reported no processed object | incomplete, never passed |
+| `DEFAULT` with `atcExcept: [DDLS]` | passed for the class, the view listed as left out | passed, on to the approval |
+
+After the approval and the merge of the pull request, the same commit was delivered to the
+development package `ZECF_T1` on a transport request ECF created, with the same checks and the
+same result. The sandbox held nothing of the change by then, so the names were free.
+
+What this showed: the default variant of a system can contradict a design that was approved,
+so a project names the variant that fits its development (`atcVariant`). A variant can have
+nothing for an object type, and ECF cannot tell that from a run that broke, so it stays
+"not run" unless the template says the type is left out. Of the variants A4H has, none but the
+ABAP Cloud ones processes a CDS view. Overruling a single finding with a recorded reason is not
+built (point 39).
+
 ### 7.12 The generating step
 
 Built on 2026-12-06 as work package 7, after spike SP-4 (section 12.6). An agent step with
@@ -1017,7 +1055,7 @@ branch: a caller that ECF starts, and the agent workflow it calls pinned by comm
 | What makes a change acceptable? | The run of the agent completed (section 11, point 62), its answer has the form, and the change passes the rules of section 7.4. |
 | How is it committed? | As one commit by the App on the branch, only while the branch still points to the commit the agent worked on. The message carries the work item, the run, the stage and round, the model and the accountable person as labelled lines; what the agent wrote is kept on one line each, so that it cannot pose as one of them. |
 | The pull request | Opened by ECF against the governing branch when the run has none, with what the agent says it changed, did not do and assumed, as plain text. An open pull request of the branch is taken over. ECF waits until the provider shows its commit in the pull request before the step counts, because the steps that follow judge the commit the pull request shows. |
-| What is kept? | The job with its task; the invocation with product, model, turns, tokens and the product's estimate of the cost (AI-08); the record of the change with the commit, the files, the run of the pipeline and the commit of the agent workflow; and for a run that returned no change, what it left behind (section 11, point 62). |
+| What is kept? | The job with its task; the invocation with product, model, turns, tokens and the product's estimate of the cost (AI-08); the record of the change with the commit, the files, the run of the pipeline and the commit of the agent workflow; and for a run that returned no change, what it left behind (section 11, point 62), with the account of the agent where its change was refused (point 101). |
 | Repetition | Starting again for the same attempt starts nothing twice. Taking a result is claimed by one instance, and the commit ECF wrote is noted with the job before anything else, so that a repetition goes on after it. |
 
 How a step fails, each with a reason a person can act on: the pipeline could not be started; the
@@ -1801,6 +1839,13 @@ Settled while building the deployment step:
 | 92 | **Sign-in while building** (confirmed on 2026-12-09). | The UI is built and tested locally with the users of the configuration file. The application router and XSUAA come with the deployment, in package 11. |
 | 93 | **Links into the UI** (confirmed on 2026-12-09). ECF already writes `/runs/<id>` into checks and into Cloud ALM (UI-17). | That address stays: the backend redirects it to the page of the run. A finding links to its line in the diff view. |
 | 94 | **Smaller points of the UI** (confirmed on 2026-12-09). | Texts in English, kept in text files so that translations can follow. UI5 from SAP's delivery network at a pinned long-term version. The diff view shows the pull request of the run at its reviewed commit against its base, side by side, with the findings of the offline check, the AI review and the system check. A few automated tests in a real browser against the local backend. |
+| 95 | **When a sandbox is restored** (confirmed on 2026-12-09). COD-07 says after the check, DEP-10 after a failure. | After every check in a sandbox, passed or not. The result stays in the run. |
+| 96 | **Restored to what** (confirmed on 2026-12-09). | To the commit the change started from. A failed restore fails the step, says what is left, and leaves those objects reserved for the run. |
+| 97 | **Smaller points of the restore** (confirmed on 2026-12-09). | It is recorded like a deployment, so the page of the run shows it. A template can switch it off for a sandbox that should keep the objects (`restore: keep`). |
+| 98 | **The ATC in the delivered templates** (confirmed on 2026-12-09). | In the delivery to the development system and in the optional sandbox check, with the default variant of the system unless the template names one; errors block. |
+| 99 | **Trying a change while the agent works** (confirmed on 2026-12-09; point 23, D46). The job would have to call the backend, which needs an address the pipeline reaches and the identity token of the job. | Not now; after the deployment of ECF (package 11). Until then the system's findings reach the agent through the sandbox check and the return of the run. |
+| 100 | **An ATC variant that has nothing for an object type** (found in the real test, confirmed on 2026-12-10). With the classic variant `DEFAULT`, A4H reports no processed object for a CDS view; the check counts as not run and the stage never passes. | The template can name object types the ATC is left out for (`atcExcept: [DDLS]`). ECF does not ask the system for these objects and lists them as left out, never as passed. A setting that lets any check that did not run pass on was not built: ECF cannot tell "nothing to check" from "the run broke". |
+| 101 | **An agent that changes nothing** (found in the real test, confirmed on 2026-12-10). Sent back with findings of the ATC, the agent changed no file and said why: the findings came from what the approved design accepts. ECF refused the empty change, and what the agent said was only in the log of the pipeline. | The step still fails, because a person has to decide. The reason of the step now holds what the agent said, and its account is kept with the step, as for a change that was refused for another reason. |
 
 Chosen while building the generating step, within these points and for the product owner to
 see: the change travels from the job as the changed files with their whole content, and ECF
@@ -1816,8 +1861,9 @@ change from the git provider; findings in the pull request link to their line fo
 check and the system check, not yet for the AI review.
 
 Not built with the deployment step: reading the transport request of a feature from Cloud ALM;
-writing the number of the request to the work item in Cloud ALM (DEP-07); restoring a system
-(DEP-10); the tool for an agent to try its change (D46). The offline checks followed on
+writing the number of the request to the work item in Cloud ALM (DEP-07); restoring the
+development system (DEP-10, later; a sandbox is restored since 2026-12-10); the tool for an
+agent to try its change (D46, point 99). The offline checks followed on
 2026-12-09 (section 7.15).
 
 Not part of the code review step: the reader of the manifest, generation, the design stage, the
