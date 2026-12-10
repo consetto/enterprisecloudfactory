@@ -5,7 +5,7 @@
  * whether it waits for that person.
  */
 import cds from '@sap/cds';
-import { projectScope } from './settings.ts';
+import { inProject, projectScope, type Token } from './settings.ts';
 
 const STATES = 'ecf.WorkItemStates';
 const STEPS = 'ecf.StepExecutions';
@@ -53,8 +53,6 @@ export function workItemUrl(kind: string, id: string): string | null {
       : `task-management&/taskDetail/${encodeURIComponent(id)}`;
   return `https://${tenant}.${region}.alm.cloud.sap/launchpad#${page}`;
 }
-
-type Token = string | { ref?: string[]; val?: unknown; xpr?: Token[]; [name: string]: unknown };
 
 /**
  * The condition "waits for this person", in the names of the view. A run without an accountable
@@ -107,12 +105,6 @@ const first = <T>(rows: readonly T[], key: (row: T) => string): Map<string, T> =
   const map = new Map<string, T>();
   for (const row of rows) if (!map.has(key(row))) map.set(key(row), row);
   return map;
-};
-
-/** The condition "belongs to this project", joined to what was asked. */
-const inProject = (where: Token[] | undefined, project: string): Token[] => {
-  const scope: Token[] = [{ ref: ['project_ID'] }, '=', { val: project }];
-  return where && where.length > 0 ? [{ xpr: where }, 'and', ...scope] : scope;
 };
 
 /**

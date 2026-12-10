@@ -14,7 +14,6 @@ import Select from 'sap/m/Select';
 import StandardListItem from 'sap/m/StandardListItem';
 import Text from 'sap/m/Text';
 import Title from 'sap/m/Title';
-import ToolbarSpacer from 'sap/m/ToolbarSpacer';
 import VBox from 'sap/m/VBox';
 import ToolHeader from 'sap/tnt/ToolHeader';
 import type Component from 'sap/ui/core/Component';
@@ -23,6 +22,7 @@ import EventBus from 'sap/ui/core/EventBus';
 import Item from 'sap/ui/core/Item';
 import Theming from 'sap/ui/core/Theming';
 import type ODataModel from 'sap/ui/model/odata/v4/ODataModel';
+import nav from '../nav';
 import scope from '../scope';
 
 /**
@@ -59,20 +59,21 @@ interface Me {
 }
 
 /** The entry the address belongs to. */
+const ENTRIES: readonly (readonly [key: string, hash: string, text: string])[] = [
+  ['home', '', 'navHome'],
+  ['work', '/Work', 'navWork'],
+  ['requirements', '/Requirements', 'navRequirements'],
+  ['features', '/Features', 'navFeatures'],
+  ['pulls', '/PullRequests', 'navPullRequests'],
+  ['runs', '/Runs', 'navRuns'],
+];
 const entryOf = (hash: string) =>
-  /^#\/?Runs/.test(hash)
-    ? 'runs'
-    : /^#\/?Work/.test(hash)
-      ? 'work'
-      : /^#\/?Requirements/.test(hash)
-        ? 'requirements'
-        : 'home';
-const HASH_OF: Record<string, string> = {
-  home: '',
-  work: '/Work',
-  requirements: '/Requirements',
-  runs: '/Runs',
-};
+  ENTRIES.find(
+    ([, start]) => start !== '' && new RegExp(`^#/?${start.slice(1)}`).test(hash),
+  )?.[0] ?? 'home';
+const HASH_OF: Record<string, string> = Object.fromEntries(
+  ENTRIES.map(([key, hash]) => [key, hash]),
+);
 
 /** One or two letters for a person: of the parts of their name, or its beginning. */
 function initialsOf(id: string): string {
@@ -149,16 +150,12 @@ async function start(): Promise<void> {
   const entries = new IconTabHeader({
     mode: 'Inline',
     selectedKey: entryOf(window.location.hash),
-    items: [
-      new IconTabFilter({ key: 'home', text: text('navHome') }),
-      new IconTabFilter({ key: 'work', text: text('navWork') }),
-      new IconTabFilter({ key: 'requirements', text: text('navRequirements') }),
-      new IconTabFilter({ key: 'runs', text: text('navRuns') }),
-    ],
+    items: ENTRIES.map(([key, , name]) => new IconTabFilter({ key, text: text(name) })),
     select: (event) => {
-      window.location.hash = HASH_OF[event.getParameter('key') as string] ?? '';
+      nav.to(HASH_OF[event.getParameter('key') as string] ?? '');
     },
   });
+  entries.addStyleClass('ecfEntries');
   window.addEventListener('hashchange', () => {
     entries.setSelectedKey(entryOf(window.location.hash));
   });
@@ -330,13 +327,11 @@ async function start(): Promise<void> {
         src: sap.ui.require.toUrl('ecf/ui/images/ecf-mark.svg'),
         alt: text('appTitle'),
         decorative: false,
-        press: () => {
-          window.location.hash = '';
-        },
+        press: () => nav.to(''),
       }).addStyleClass('ecfLogo'),
       new Title({ text: text('appTitle') }),
+      // The entries take the room up to the project selector.
       entries,
-      new ToolbarSpacer(),
       project,
       user,
     ],

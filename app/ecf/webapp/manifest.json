@@ -119,6 +119,21 @@
           "pattern": "Requirements({key}):?query:",
           "name": "RequirementPage",
           "target": "RequirementPage"
+        },
+        {
+          "pattern": "Features:?query:",
+          "name": "FeaturesList",
+          "target": "FeaturesList"
+        },
+        {
+          "pattern": "Features({key}):?query:",
+          "name": "FeaturePage",
+          "target": "FeaturePage"
+        },
+        {
+          "pattern": "PullRequests:?query:",
+          "name": "PullRequests",
+          "target": "PullRequests"
         }
       ],
       "targets": {
@@ -229,6 +244,7 @@
           "type": "Component",
           "id": "RunChange",
           "name": "sap.fe.core.fpm",
+          "contextPattern": "",
           "options": {
             "settings": {
               "viewName": "ecf.ui.ext.Change",
@@ -272,10 +288,81 @@
           "type": "Component",
           "id": "RequirementPage",
           "name": "sap.fe.core.fpm",
+          "contextPattern": "",
           "options": {
             "settings": {
               "viewName": "ecf.ui.ext.Requirement",
               "contextPath": "/Requirements"
+            }
+          }
+        },
+        "FeaturesList": {
+          "type": "Component",
+          "id": "FeaturesList",
+          "name": "sap.fe.templates.ListReport",
+          "options": {
+            "settings": {
+              "contextPath": "/Features",
+              "initialLoad": "Enabled",
+              "variantManagement": "None",
+              "views": {
+                "paths": [
+                  {
+                    "key": "ecf",
+                    "annotationPath": "com.sap.vocabularies.UI.v1.SelectionPresentationVariant#ecf"
+                  },
+                  {
+                    "key": "all",
+                    "annotationPath": "com.sap.vocabularies.UI.v1.SelectionPresentationVariant#all"
+                  }
+                ],
+                "showCounts": true
+              },
+              "navigation": {
+                "Features": {
+                  "detail": {
+                    "route": "FeaturePage"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "FeaturePage": {
+          "type": "Component",
+          "id": "FeaturePage",
+          "name": "sap.fe.core.fpm",
+          "contextPattern": "",
+          "options": {
+            "settings": {
+              "viewName": "ecf.ui.ext.Feature",
+              "contextPath": "/Features"
+            }
+          }
+        },
+        "PullRequests": {
+          "type": "Component",
+          "id": "PullRequests",
+          "name": "sap.fe.templates.ListReport",
+          "contextPattern": "",
+          "options": {
+            "settings": {
+              "contextPath": "/PullRequestList",
+              "initialLoad": "Enabled",
+              "variantManagement": "None",
+              "views": {
+                "paths": [
+                  {
+                    "key": "open",
+                    "annotationPath": "com.sap.vocabularies.UI.v1.SelectionPresentationVariant#open"
+                  },
+                  {
+                    "key": "all",
+                    "annotationPath": "com.sap.vocabularies.UI.v1.SelectionPresentationVariant#all"
+                  }
+                ],
+                "showCounts": true
+              }
             }
           }
         }

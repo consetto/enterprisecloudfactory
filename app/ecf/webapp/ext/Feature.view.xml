@@ -1,0 +1,235 @@
+<mvc:View
+  xmlns:mvc="sap.ui.core.mvc"
+  xmlns="sap.m"
+  xmlns:core="sap.ui.core"
+  xmlns:l="sap.ui.layout"
+  controllerName="ecf.ui.ext.Feature"
+>
+  <Page id="feature" title="{page>/heading}" showNavButton="true" navButtonPress=".onBack">
+    <headerContent>
+      <Button id="refresh" icon="sap-icon://refresh" tooltip="{i18n>refresh}" press=".onRefresh" />
+    </headerContent>
+    <content>
+      <VBox id="body" class="ecfFeat" visible="{= !${page>/loading} }">
+        <!-- What it is, as Cloud ALM says -->
+        <VBox id="head" class="ecfReqBlock">
+          <Title id="title" text="{page>/feature/title}" level="H2" titleStyle="H3" wrapping="true" />
+          <HBox id="facts" wrap="Wrap" alignItems="Center" class="sapUiTinyMarginTop">
+            <ObjectStatus
+              id="status"
+              title="{i18n>reqStatus}"
+              text="{page>/feature/statusText}"
+              class="sapUiMediumMarginEnd"
+            />
+            <ObjectStatus
+              id="priority"
+              title="{i18n>reqPriority}"
+              text="{page>/feature/priorityText}"
+              visible="{= !!${page>/feature/priorityText} }"
+              class="sapUiMediumMarginEnd"
+            />
+            <ObjectStatus
+              id="project"
+              title="{i18n>project}"
+              text="{page>/feature/project}"
+              class="sapUiMediumMarginEnd"
+            />
+            <ObjectStatus
+              id="inEcf"
+              title="{i18n>featInEcf}"
+              text="{page>/standing}"
+              visible="{= !!${page>/standing} }"
+              class="sapUiMediumMarginEnd"
+            />
+          </HBox>
+          <HBox id="source" wrap="Wrap" alignItems="Center" class="sapUiTinyMarginTop">
+            <Link
+              id="cloudAlm"
+              text="{i18n>openInCloudAlm}"
+              href="{page>/feature/url}"
+              target="_blank"
+              visible="{= !!${page>/feature/url} }"
+              class="sapUiSmallMarginEnd"
+            />
+            <Text id="asOf" text="{page>/asOf}" class="ecfMuted sapUiSmallMarginEnd" />
+            <Link
+              id="openRun"
+              text="{i18n>reqOpenRun}"
+              press=".onRun"
+              visible="{= !!${page>/run} }"
+            />
+          </HBox>
+        </VBox>
+
+        <!-- The requirements it is for -->
+        <Panel
+          id="requirements"
+          headerText="{i18n>featRequirements}"
+          class="ecfReqBlock"
+          backgroundDesign="Transparent"
+          visible="{= ${page>/requirements}.length > 0 }"
+        >
+          <List id="requirementList" items="{page>/requirements}" showSeparators="None">
+            <CustomListItem>
+              <HBox alignItems="Center" wrap="Wrap" class="ecfLine">
+                <Link text="{page>displayId}" href="{page>href}" press=".onGo" class="sapUiSmallMarginEnd" />
+                <Text text="{page>title}" class="sapUiSmallMarginEnd" />
+                <ObjectStatus text="{page>statusText}" visible="{= !!${page>statusText} }" />
+              </HBox>
+            </CustomListItem>
+          </List>
+        </Panel>
+
+        <!-- The code, as git holds it -->
+        <Panel id="code" headerText="{page>/codeTitle}" class="ecfReqBlock" backgroundDesign="Transparent">
+          <VBox id="codeBody">
+            <VBox id="codeNotes" items="{page>/code/notes}">
+              <MessageStrip text="{page>}" type="Information" showIcon="true" class="sapUiTinyMarginBottom" />
+            </VBox>
+            <l:Splitter id="split" height="34rem" visible="{= ${page>/code/files}.length > 0 }">
+              <ScrollContainer id="side" height="100%" vertical="true" horizontal="false">
+                <layoutData>
+                  <l:SplitterLayoutData size="19rem" minSize="140" />
+                </layoutData>
+                <List
+                  id="files"
+                  items="{page>/code/files}"
+                  mode="SingleSelectMaster"
+                  selectionChange=".onFile"
+                >
+                  <StandardListItem
+                    title="{page>name}"
+                    description="{page>folder}"
+                    info="{page>info}"
+                    infoState="{page>infoState}"
+                    selected="{page>selected}"
+                    wrapping="false"
+                  />
+                </List>
+              </ScrollContainer>
+              <VBox id="shown" height="100%" renderType="Bare" class="ecfCodePane">
+                <OverflowToolbar id="versions" design="Transparent">
+                  <Label id="shownLabel" text="{i18n>featShown}" labelFor="shownVersion" />
+                  <Select
+                    id="shownVersion"
+                    items="{page>/versions}"
+                    selectedKey="{page>/shownKey}"
+                    change=".onVersion"
+                    maxWidth="24rem"
+                  >
+                    <core:Item key="{page>key}" text="{page>text}" />
+                  </Select>
+                  <Label id="otherLabel" text="{i18n>featCompared}" labelFor="otherVersion" />
+                  <Select
+                    id="otherVersion"
+                    items="{page>/others}"
+                    selectedKey="{page>/otherKey}"
+                    change=".onVersion"
+                    maxWidth="24rem"
+                  >
+                    <core:Item key="{page>key}" text="{page>text}" />
+                  </Select>
+                </OverflowToolbar>
+                <Text
+                  id="fileNote"
+                  text="{page>/fileNote}"
+                  visible="{= !!${page>/fileNote} }"
+                  class="ecfMuted sapUiTinyMargin"
+                />
+                <core:HTML
+                  id="host"
+                  content='&lt;div class="ecfCodeHost"&gt;&lt;/div&gt;'
+                  afterRendering=".onHost"
+                />
+              </VBox>
+            </l:Splitter>
+          </VBox>
+        </Panel>
+
+        <!-- Where it is deployed -->
+        <Panel
+          id="deployments"
+          headerText="{i18n>featDeployments}"
+          class="ecfReqBlock"
+          backgroundDesign="Transparent"
+          visible="{= ${page>/deployments}.length > 0 }"
+        >
+          <List id="deploymentList" items="{page>/deployments}" showSeparators="None">
+            <CustomListItem>
+              <HBox alignItems="Center" wrap="Wrap" class="ecfLine">
+                <Label text="{page>system}" design="Bold" class="sapUiSmallMarginEnd" />
+                <ObjectStatus text="{page>stateText}" state="{page>look}" class="sapUiSmallMarginEnd" />
+                <Text text="{page>detail}" class="ecfMuted" />
+              </HBox>
+            </CustomListItem>
+          </List>
+        </Panel>
+
+        <!-- Pull requests -->
+        <Panel
+          id="pulls"
+          headerText="{i18n>navPullRequests}"
+          class="ecfReqBlock"
+          backgroundDesign="Transparent"
+          visible="{= ${page>/pullRequests}.length > 0 }"
+        >
+          <List id="pullList" items="{page>/pullRequests}" showSeparators="None">
+            <CustomListItem>
+              <HBox alignItems="Center" wrap="Wrap" class="ecfLine">
+                <Link text="{page>label}" href="{page>url}" target="_blank" class="sapUiSmallMarginEnd" />
+                <ObjectStatus text="{page>stateText}" state="{page>look}" class="sapUiSmallMarginEnd" />
+                <Text text="{page>branch}" class="ecfMuted" />
+              </HBox>
+            </CustomListItem>
+          </List>
+        </Panel>
+
+        <!-- The description from Cloud ALM -->
+        <Panel
+          id="description"
+          headerText="{i18n>featDescription}"
+          expandable="true"
+          expanded="false"
+          class="ecfReqBlock"
+          backgroundDesign="Transparent"
+        >
+          <VBox id="descriptionBody">
+            <VBox id="notRead" items="{page>/feature/notRead}">
+              <MessageStrip text="{page>}" type="Information" showIcon="true" class="sapUiTinyMarginBottom" />
+            </VBox>
+            <Text
+              id="descriptionText"
+              text="{page>/feature/description}"
+              renderWhitespace="true"
+              visible="{= !!${page>/feature/description} }"
+            />
+          </VBox>
+        </Panel>
+
+        <!-- For the project team -->
+        <Panel
+          id="runs"
+          headerText="{i18n>reqRuns}"
+          expandable="true"
+          expanded="false"
+          class="ecfReqBlock"
+          backgroundDesign="Transparent"
+          visible="{= ${page>/runs}.length > 0 }"
+        >
+          <List id="runList" items="{page>/runs}" showSeparators="None">
+            <CustomListItem>
+              <HBox alignItems="Center" wrap="Wrap" class="ecfLine">
+                <Link text="{page>started}" href="{page>href}" press=".onGo" class="sapUiSmallMarginEnd" />
+                <Text text="{page>displayId}" class="sapUiSmallMarginEnd" />
+                <ObjectStatus text="{page>statusText}" />
+              </HBox>
+            </CustomListItem>
+          </List>
+        </Panel>
+      </VBox>
+      <VBox id="wait" visible="{page>/loading}" class="sapUiMediumMargin">
+        <Text id="waitText" text="{page>/state}" />
+      </VBox>
+    </content>
+  </Page>
+</mvc:View>

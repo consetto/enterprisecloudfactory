@@ -8,12 +8,23 @@ import {
 } from '@ecf/core';
 import cds from '@sap/cds';
 import { recordAuditEvent } from '../audit/audit-store.ts';
-import { attachPullRequest, readPullRequests } from '../git/pull-requests.ts';
+import {
+  attachPullRequest,
+  readPullRequests,
+  readSettledPullRequests,
+} from '../git/pull-requests.ts';
 import { GitError } from '../git/repositories.ts';
 import { gitProvider, workItemPort } from '../ports.ts';
 import { readRunnerJobs } from '../runner/generation.ts';
 import { templateOfRevision } from '../templates/templates.ts';
 import { changeOfRun } from '../ui/change.ts';
+import {
+  featureFile,
+  featureNumbers,
+  featurePage,
+  featureVersion,
+  registerFeatureViews,
+} from '../ui/features.ts';
 import {
   registerRequirementViews,
   requirementNumbers,
@@ -60,11 +71,33 @@ export class RunService extends cds.ApplicationService {
 
     this.on('overview', async (req) => {
       const project = projectScope(req);
-      const [runs, requirements] = await Promise.all([
+      const [runs, requirements, features] = await Promise.all([
         overviewFor(req.user, project),
         requirementNumbers(project),
+        featureNumbers(project),
       ]);
-      return { ...runs, ...requirements };
+      return { ...runs, ...requirements, ...features };
+    });
+
+    registerFeatureViews(this);
+    this.on('page', 'Features', async (req) => {
+      const [{ ID }] = req.params as [{ ID: string }];
+      const page = await featurePage(this, workItemPort(), gitProvider(), ID);
+      if (!page) return req.reject(404, 'ECF has read no such feature.');
+      return JSON.stringify(page);
+    });
+    this.on('file', 'Features', async (req) => {
+      const [{ ID }] = req.params as [{ ID: string }];
+      const file = await featureFile(gitProvider(), ID, (req.data as { path: string }).path);
+      if ('problem' in file) return req.reject(file.status, file.problem);
+      return JSON.stringify(file);
+    });
+    this.on('version', 'Features', async (req) => {
+      const [{ ID }] = req.params as [{ ID: string }];
+      const { path, commit } = req.data as { path: string; commit: string };
+      const version = await featureVersion(gitProvider(), ID, path, commit);
+      if ('problem' in version) return req.reject(version.status, version.problem);
+      return JSON.stringify(version);
     });
 
     registerRequirementViews(this);
@@ -238,6 +271,8 @@ export class RunTasks extends cds.ApplicationService {
         if (result.decided > 0 || result.returned > 0 || result.failed > 0) {
           LOG.info('read pull requests', result);
         }
+        // What became of the pull requests of runs that ended, for the list of pull requests.
+        await readSettledPullRequests(provider);
       } catch (error) {
         // Nothing is thrown at the queue: the next reading tries again.
         LOG.error('reading pull requests failed', error);

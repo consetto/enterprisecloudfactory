@@ -133,7 +133,7 @@ service RunService {
 
   /** The feature of Cloud ALM each run works for. */
   @readonly
-  entity Features as projection on ecf.RunFeatures;
+  entity RunFeatures as projection on ecf.RunFeatures;
 
   /** The pull requests a run worked with before the one it has now, such as the design's. */
   @readonly
@@ -304,6 +304,152 @@ service RunService {
     };
 
   /**
+   * The features ECF has read from the connected projects, each with what ECF did for it last
+   * (requirements D58). A feature has the runs that work for it: those of its requirements.
+   */
+  @readonly
+  entity Features as
+    select from ecf.WorkItemStates as w
+    left join ecf.LatestFeatureRunStarts as l
+      on l.feature = w.ID
+    left join ecf.FeatureRuns as r
+      on  r.feature   = w.ID
+      and r.startedAt = l.startedAt
+    {
+      key w.ID,
+          w.displayId,
+          w.title,
+          w.project,
+          w.status,
+          w.priority,
+          w.assignee,
+          w.lastSeenAt,
+          case w.status
+            when 'CREATED'        then 'Created'
+            when 'IN_REALIZATION' then 'In Implementation'
+            else w.status
+          end                                        as statusText   : String(60),
+          case w.priority
+            when 10 then 'Very High'
+            when 20 then 'High'
+            when 30 then 'Medium'
+            when 40 then 'Low'
+          end                                        as priorityText : String(20),
+          /** The latest run that works for the feature. */
+          r.run                                      as run          : UUID,
+          r.status                                   as runStatus,
+          r.stage                                    as runStage,
+          coalesce(r.changedAt, r.startedAt)         as runSince     : Timestamp,
+          case when r.run is null then false else true end as ecfActivity : Boolean,
+          case
+            when r.run is null then false
+            when r.status in ('completed', 'stopped') then false
+            else true
+          end                                        as ecfOpen      : Boolean,
+          case r.status
+            when 'awaiting-start'    then 'Waits to be started'
+            when 'awaiting-step'     then 'In work'
+            when 'running'           then 'In work'
+            when 'awaiting-decision' then 'Waits for approval'
+            when 'awaiting-change'   then 'Waits for a change'
+            when 'failed'            then 'Needs attention'
+            when 'paused'            then 'Paused'
+            when 'completed'         then 'Done'
+            when 'stopped'           then 'Stopped'
+          end                                        as ecfState     : String(40),
+          case
+            when r.status = 'failed' then 1
+            when r.status in ('awaiting-start', 'awaiting-decision', 'awaiting-change', 'paused') then 2
+            when r.status = 'completed' then 3
+            else 0
+          end                                        as ecfColour    : Integer,
+          virtual null                               as url          : String(500)
+    }
+    where
+      w.kind = 'feature'
+    actions {
+      /**
+       * What the page of a feature shows, as JSON: what Cloud ALM says, its requirements, the
+       * files changed for it, its pull requests and where it is deployed.
+       */
+      function page()                                             returns LargeString;
+      /**
+       * One file of the feature as JSON: its source as the main branch holds it, and the
+       * commits that changed it.
+       */
+      function file(path : String(500) not null)                  returns LargeString;
+      /** The source of a file of the feature at one commit, as JSON. */
+      function version(path : String(500) not null,
+                       commit : String(64) not null)              returns LargeString;
+    };
+
+  /**
+   * The pull requests of ECF's runs (requirements D58), each once, for the run it was last
+   * attached to: with the work item, the state of the checks and what is asked of whom.
+   */
+  @readonly
+  entity PullRequestList as
+    select from ecf.AllRunPullRequests as p
+    inner join ecf.LatestPullRequestLinks as l
+      on  l.repository = p.repository
+      and l.number     = p.number
+      and l.attachedAt = p.attachedAt
+    inner join ecf.Runs as r
+      on r.ID = p.run
+    {
+      key p.run,
+      key p.number,
+          p.repository,
+          p.branch,
+          p.url,
+          p.state,
+          p.commit,
+          p.attachedAt,
+          p.past,
+          r.displayId,
+          r.project,
+          r.stage,
+          /** Open ones first in a list sorted by this. */
+          case p.state when 'open' then 0 when 'merged' then 1 else 2 end as stateOrder : Integer,
+          case p.state
+            when 'open'   then 'Open'
+            when 'merged' then 'Merged'
+            when 'closed' then 'Closed'
+            else p.state
+          end                                        as stateText   : String(20),
+          case p.state when 'open' then 2 when 'merged' then 3 else 0 end as stateColour : Integer,
+          /** How the last checks of ECF on it counted. */
+          case p.reviewOutcome
+            when 'passed'     then 'Passed'
+            when 'blocked'    then 'Blocked'
+            when 'incomplete' then 'Incomplete'
+          end                                        as checksText  : String(20),
+          case p.reviewOutcome
+            when 'passed'  then 3
+            when 'blocked' then 1
+            when 'incomplete' then 2
+            else 0
+          end                                        as checksColour : Integer,
+          /** What the run asks of a person now, for the pull request it has now. */
+          case
+            when p.past = true then null
+            when r.status = 'awaiting-decision' then 'Approve and merge'
+            when r.status = 'awaiting-change'   then 'Push a commit'
+            when r.status = 'failed'            then 'Repair the failed step'
+            when r.status = 'awaiting-start'    then 'Start the stage'
+            when r.status = 'paused'            then 'Resume the run'
+          end                                        as asked       : String(40),
+          case
+            when p.past = true then null
+            when r.status = 'awaiting-decision' then 'Approver'
+            when r.status in ('awaiting-change', 'failed', 'awaiting-start', 'paused') then 'Contributor'
+          end                                        as askedOf     : String(20),
+          // Filled for each read.
+          virtual null                               as title       : String(600),
+          virtual null                               as runUrl      : String(200)
+    };
+
+  /**
    * Who is signed in, with which roles of ECF, and what they chose for the UI: the UI shows it
    * and nothing depends on it.
    */
@@ -335,6 +481,12 @@ service RunService {
     /** The requirements ECF has read, and those with a run that is not ended. */
     requirements       : Integer;
     requirementsInWork : Integer;
+    /** The same for features. */
+    features           : Integer;
+    featuresInWork     : Integer;
+    /** The pull requests of ECF's runs, and those that are open. */
+    pullRequests       : Integer;
+    pullRequestsOpen   : Integer;
   };
 }
 

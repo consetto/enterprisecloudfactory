@@ -61,6 +61,17 @@ export interface Comparison {
   readonly complete: boolean;
 }
 
+/** A commit as the history of a file lists it. What people wrote in it is material. */
+export interface FileVersion {
+  readonly commit: string;
+  /** The first line of the commit message. */
+  readonly message: string;
+  /** Who wrote the commit, as the commit says. */
+  readonly author: string;
+  /** When it was written, as the provider writes it. */
+  readonly at: string;
+}
+
 /** One file as a commit leaves it: its new content, or `null` when the commit removes it. */
 export interface FileChange {
   readonly path: string;
@@ -215,6 +226,12 @@ export interface GitRepository {
    */
   files(commit: string, options?: { readonly under?: readonly string[] }): Promise<RevisionFiles>;
   compare(base: string, head: string): Promise<Comparison>;
+  /**
+   * The commits of a branch that changed a file, newest first.
+   *
+   * @param limit The most commits to return.
+   */
+  history(branch: string, path: string, limit: number): Promise<readonly FileVersion[]>;
 
   createBranch(branch: string, commit: string): Promise<GitOutcome>;
   deleteBranch(branch: string): Promise<GitOutcome>;

@@ -1,9 +1,12 @@
 import type ResourceBundle from 'sap/base/i18n/ResourceBundle';
 import PageController from 'sap/fe/core/PageController';
+import type Link from 'sap/m/Link';
 import MessageBox from 'sap/m/MessageBox';
+import type Event from 'sap/ui/base/Event';
 import DateFormat from 'sap/ui/core/format/DateFormat';
 import JSONModel from 'sap/ui/model/json/JSONModel';
 import type ResourceModel from 'sap/ui/model/resource/ResourceModel';
+import nav from '../nav';
 
 const SERVICE = '/odata/v4/run/';
 
@@ -111,7 +114,14 @@ export default class RequirementController extends PageController {
   }
 
   onBack(): void {
-    window.history.back();
+    nav.back();
+  }
+
+  /** A link to another page of the application. */
+  onGo(event: Event): void {
+    const hash = (event.getSource() as Link).getBindingContext('page')?.getProperty('hash');
+    if (typeof hash === 'string')
+      nav.follow(event as unknown as Parameters<typeof nav.follow>[0], hash);
   }
 
   onRefresh(): void {
@@ -120,7 +130,7 @@ export default class RequirementController extends PageController {
 
   onRun(): void {
     const run = (this.model().getProperty('/progress') as RequirementPage['progress'])?.run;
-    if (run) window.location.hash = `/Runs(${run})`;
+    if (run) nav.to(`/Runs(${run})`);
   }
 
   /** Starts a run for the requirement, with the template that is active for it. */
@@ -223,10 +233,15 @@ export default class RequirementController extends PageController {
       standing,
       since: progress?.since ? this.text('reqSince', this.when(progress.since)) : '',
       review,
-      features: page.features,
+      features: (page.features as { id: string }[]).map((feature) => ({
+        ...feature,
+        hash: `/Features('${feature.id}')`,
+        href: `#/Features('${feature.id}')`,
+      })),
       runs: page.runs.map((run) => ({
         ...run,
         started: this.when(run.startedAt),
+        hash: `/Runs(${run.id})`,
         href: `#/Runs(${run.id})`,
       })),
       canStart: page.canStart,

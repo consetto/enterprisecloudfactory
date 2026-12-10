@@ -125,6 +125,16 @@ describe.skipIf(!configured)('GitHub, as the App of ECF', () => {
     ]);
   });
 
+  it('lists the commits that changed a file, newest first', async () => {
+    const history = await repo().history(branch, file, 10);
+    expect(history.map((version) => version.commit)).toEqual([second, first]);
+    expect(history[0]).toMatchObject({
+      message: 'ECF contract test: change the file, add and remove another',
+    });
+    expect(Date.parse(history[0]?.at ?? '')).not.toBeNaN();
+    expect(await repo().history(`${branch}-not-there`, file, 10)).toEqual([]);
+  });
+
   it('opens a pull request as a program, finds it, comments on it and reads its reviews', async () => {
     const opened = await repo().openPullRequest({
       head: branch,

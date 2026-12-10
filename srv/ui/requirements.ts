@@ -8,7 +8,7 @@ import type { Template, WorkItemDetail, WorkItemPort } from '@ecf/core';
 import cds from '@sap/cds';
 import { templateOfRevision } from '../templates/templates.ts';
 import { workItemUrl } from './run-views.ts';
-import { projectScope } from './settings.ts';
+import { countOf, scopeListsToProject } from './settings.ts';
 
 const STATES = 'ecf.WorkItemStates';
 const RUNS = 'ecf.Runs';
@@ -16,8 +16,6 @@ const STAGES = 'ecf.StageInstances';
 const ARTIFACTS = 'ecf.Artifacts';
 const FEATURES = 'ecf.RunFeatures';
 const ENDED = ['completed', 'stopped'];
-
-type Token = string | { ref?: string[]; val?: unknown; xpr?: Token[]; [name: string]: unknown };
 
 interface RunRow {
   ID: string;
@@ -306,45 +304,20 @@ export async function requirementPage(
   };
 }
 
-/** The condition "belongs to this project", joined to what was asked. */
-const inProject = (where: Token[] | undefined, project: string): Token[] => {
-  const scope: Token[] = [{ ref: ['project_ID'] }, '=', { val: project }];
-  return where && where.length > 0 ? [{ xpr: where }, 'and', ...scope] : scope;
-};
-
 /** How many requirements ECF has read, and for how many a run is not ended. */
 export async function requirementNumbers(
   project: string | null,
 ): Promise<{ requirements: number; requirementsInWork: number }> {
-  const count = async (where: Token[]): Promise<number> => {
-    const query = cds.ql.SELECT.one.from('RunService.Requirements').columns('count(*) as n');
-    const scoped = project ? inProject(where, project) : where;
-    if (scoped.length > 0)
-      (query as unknown as { SELECT: { where: Token[] } }).SELECT.where = scoped;
-    const row = (await cds.tx(() => query)) as { n?: number | string } | undefined;
-    return Number(row?.n ?? 0);
-  };
   const [requirements, requirementsInWork] = await Promise.all([
-    count([]),
-    count([{ ref: ['ecfOpen'] }, '=', { val: true }]),
+    countOf('RunService.Requirements', [], project),
+    countOf('RunService.Requirements', [{ ref: ['ecfOpen'] }, '=', { val: true }], project),
   ]);
   return { requirements, requirementsInWork };
 }
 
 /** Registers the reading of requirements for the views on the run service. */
 export function registerRequirementViews(service: cds.ApplicationService): void {
-  service.before('READ', 'Requirements', (req) => {
-    type Select = { SELECT?: { where?: Token[] } };
-    // A list is scoped to the project the UI names; one requirement is read by its key.
-    const project = (req.params ?? []).length === 0 ? projectScope(req) : null;
-    if (!project || !(req.query as Select).SELECT) return;
-    const copy = (cds.ql as unknown as { clone(query: unknown): unknown }).clone;
-    const query = copy(req.query) as Select;
-    const select = query.SELECT as NonNullable<Select['SELECT']>;
-    select.where = inProject(select.where, project);
-    req.query = query as never;
-  });
-
+  scopeListsToProject(service, ['Requirements']);
   service.after('READ', 'Requirements', (result) => {
     const rows = (Array.isArray(result) ? result : [result]) as (Record<string, unknown> | null)[];
     for (const row of rows) {

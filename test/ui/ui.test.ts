@@ -210,8 +210,12 @@ describe('the UI of ECF in a browser', () => {
     const contributor = await signedIn('contributor');
     await contributor.page.goto(`${base}/ui/#/Work`);
     await contributor.page.getByText('For me (1)').waitFor();
-    await contributor.page.getByText('Tax of an order').first().waitFor();
-    await contributor.page.getByText('Repair the failed step').first().waitFor();
+    await contributor.page.getByText('Tax of an order').filter({ visible: true }).first().waitFor();
+    await contributor.page
+      .getByText('Repair the failed step')
+      .filter({ visible: true })
+      .first()
+      .waitFor();
     await contributor.context.close();
   });
 
@@ -312,6 +316,78 @@ describe('the UI of ECF in a browser', () => {
     await page.getByRole('button', { name: 'Show the details' }).click();
     await page.getByText('Net amount of an invoice').filter({ visible: true }).first().waitFor();
     await page.waitForURL(new RegExp(`Runs\\(${approval.ID}\\)`));
+    await context.close();
+  });
+
+  it('shows a feature with its requirement, its code and versions, and lists the pull requests', async () => {
+    const row = (
+      await GET(`${RUNS}/Runs(${approval.ID})?$select=workItem,project_ID`, as('viewer'))
+    ).data as { workItem: string; project_ID: string };
+    const feature = `${row.workItem.slice(0, 20)}ffff${row.workItem.slice(24)}`;
+    port.put({
+      kind: 'feature',
+      id: feature,
+      projectId: row.project_ID,
+      type: 'CALMFEAT',
+      displayId: '6-1',
+      changedAt: '2026-12-09T12:00:02.000000Z',
+      fields: { title: 'Net amounts', status: 'IN_REALIZATION', priority: 30, tags: [] },
+    });
+    await readAllProjects(port);
+    await sql(
+      `INSERT INTO ecf_RunFeatures (run_ID, feature, displayId, title, origin, setAt, setBy) VALUES ('${approval.ID}', '${feature}', '6-1', 'Net amounts', 'taken', now(), 'test')`,
+    );
+    git.histories.set(CLASS, [
+      {
+        commit: 'b'.repeat(40),
+        message: 'Add the class',
+        author: 'ada',
+        at: '2026-12-01T09:00:00Z',
+      },
+    ]);
+
+    const { context, page } = await signedIn('viewer');
+    await page.goto(`${base}/ui/`);
+    const tile = page.locator('.sapMGT').filter({ hasText: 'Features' });
+    await tile.getByText('1 in all').waitFor();
+    await tile.click();
+    await page.getByText('With ECF activity (1)').waitFor();
+    await page.getByText('Net amounts').first().click();
+
+    // The feature, the requirement it is for, and its code as the main branch holds it.
+    await page.getByText(/^Code in /).waitFor();
+    await page.getByText('In Implementation').filter({ visible: true }).first().waitFor();
+    await page.getByText('Net amount of an invoice').filter({ visible: true }).first().waitFor();
+    await page.getByText('zcl_tax.clas.abap').first().waitFor();
+    await page.getByText('not merged yet').first().waitFor();
+    await page.locator('.monaco-diff-editor').waitFor();
+    await page.getByText('zcl_tax DEFINITION PUBLIC', { exact: false }).first().waitFor();
+    // Compared with the version of the pull request that is open: the line it adds shows.
+    await page.locator('[id$="shownVersion"]').click();
+    await page
+      .locator('[id*="shownVersion"][role="option"]')
+      .filter({ hasText: 'not merged yet' })
+      .click();
+    await page.locator('[id$="otherVersion"]').click();
+    await page
+      .locator('[id*="otherVersion"][role="option"]')
+      .filter({ hasText: 'Add the class' })
+      .click();
+    await page.locator('.monaco-diff-editor .line-insert').first().waitFor();
+
+    // From the feature to its requirement, and back.
+    await page.getByRole('link', { name: '14-1', exact: true }).click();
+    await page.getByText('Where it stands').waitFor();
+    await page.getByRole('link', { name: '6-1', exact: true }).click();
+    await page
+      .getByText(/^Code in /)
+      .filter({ visible: true })
+      .waitFor();
+
+    // The pull requests of the runs, open ones with what is asked.
+    await page.locator('.ecfEntries').getByText('Pull requests', { exact: true }).click();
+    await page.getByText('Open (2)').waitFor();
+    await page.getByText('Approve and merge').first().waitFor();
     await context.close();
   });
 

@@ -1,5 +1,6 @@
 import AppComponent from 'sap/fe/core/AppComponent';
 import type ODataModel from 'sap/ui/model/odata/v4/ODataModel';
+import nav from './nav';
 import scope from './scope';
 
 /**
@@ -15,5 +16,6 @@ export default class Component extends AppComponent {
     // Before the first page reads: the project the frame of the page is set to.
     (this.getModel() as ODataModel).changeHttpHeaders(scope.headers());
     super.init();
+    nav.use(this);
   }
 }

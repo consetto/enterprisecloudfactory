@@ -126,6 +126,43 @@ describe('reading a repository at GitHub', () => {
     );
   });
 
+  it('lists the commits of a branch that changed a file, newest first', async () => {
+    const { repository } = fakeGitHub({
+      [`GET ${ROOT}/commits`]: () => ({
+        json: [
+          {
+            sha: NEXT,
+            commit: {
+              message: 'Round commercially\n\nAs the design says.',
+              author: { name: 'Ada Example', date: '2026-12-10T10:00:00Z' },
+            },
+            author: { login: 'ada' },
+          },
+          {
+            sha: HEAD,
+            // A commit of someone without an account of the provider.
+            commit: {
+              message: 'Add the class',
+              author: { name: 'Bo', date: '2026-12-09T09:00:00Z' },
+            },
+            author: null,
+          },
+        ],
+      }),
+    });
+    expect(await repository.history('main', 'src/zcl_promo.clas.abap', 20)).toEqual([
+      { commit: NEXT, message: 'Round commercially', author: 'ada', at: '2026-12-10T10:00:00Z' },
+      { commit: HEAD, message: 'Add the class', author: 'Bo', at: '2026-12-09T09:00:00Z' },
+    ]);
+  });
+
+  it('has no history for a branch that is not there', async () => {
+    const { repository } = fakeGitHub({
+      [`GET ${ROOT}/commits`]: () => ({ status: 404, json: { message: 'Not Found' } }),
+    });
+    expect(await repository.history('gone', 'src/zcl_promo.clas.abap', 20)).toEqual([]);
+  });
+
   it('compares two revisions: the common commit, and what the head changed', async () => {
     const { repository } = fakeGitHub({
       [`GET ${ROOT}/compare/main...ecf/3-49-promotions`]: () => ({

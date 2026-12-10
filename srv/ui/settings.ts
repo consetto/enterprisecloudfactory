@@ -62,6 +62,51 @@ export async function saveSettings(
   return settings;
 }
 
+/** A piece of a condition as CAP writes queries. */
+export type Token =
+  | string
+  | { ref?: string[]; val?: unknown; xpr?: Token[]; [name: string]: unknown };
+
+/** The condition "belongs to this project", joined to what was asked. */
+export const inProject = (where: Token[] | undefined, project: string): Token[] => {
+  const scope: Token[] = [{ ref: ['project_ID'] }, '=', { val: project }];
+  return where && where.length > 0 ? [{ xpr: where }, 'and', ...scope] : scope;
+};
+
+/**
+ * Scopes the lists of entities to the project the UI names. One entry read by its key is shown
+ * whatever the selector says, so that a link never leads nowhere.
+ */
+export function scopeListsToProject(service: cds.ApplicationService, entities: string[]): void {
+  for (const entity of entities) {
+    service.before('READ', entity, (req) => {
+      type Select = { SELECT?: { where?: Token[] } };
+      const project = (req.params ?? []).length === 0 ? projectScope(req) : null;
+      if (!project || !(req.query as Select).SELECT) return;
+      // The query is changed in a copy: what CAP parsed from an address may serve the next
+      // request with the same address, of another person.
+      const copy = (cds.ql as unknown as { clone(query: unknown): unknown }).clone;
+      const query = copy(req.query) as Select;
+      const select = query.SELECT as NonNullable<Select['SELECT']>;
+      select.where = inProject(select.where, project);
+      req.query = query as never;
+    });
+  }
+}
+
+/** How many rows of a view of the run service match, in a project or in all. */
+export async function countOf(
+  view: string,
+  where: Token[],
+  project: string | null,
+): Promise<number> {
+  const query = cds.ql.SELECT.one.from(view).columns('count(*) as n');
+  const scoped = project ? inProject(where, project) : where;
+  if (scoped.length > 0) (query as unknown as { SELECT: { where: Token[] } }).SELECT.where = scoped;
+  const row = (await cds.tx(() => query)) as { n?: number | string } | undefined;
+  return Number(row?.n ?? 0);
+}
+
 /**
  * The project a request is scoped to: the UI names it in a header, from the selector of its
  * frame. A request without the header is not scoped, so other clients see what they saw. The

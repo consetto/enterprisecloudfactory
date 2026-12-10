@@ -103,6 +103,7 @@ export type {
   Comparison,
   Delivery,
   FileChange,
+  FileVersion,
   GitAccount,
   GitCapabilities,
   GitEvent,

@@ -15,6 +15,7 @@ import type {
   CommitStatus,
   Comparison,
   FileChange,
+  FileVersion,
   GitAccount,
   GitOutcome,
   GitRepository,
@@ -228,6 +229,29 @@ export class GitHubRepository implements GitRepository {
       files,
       complete: files.length < COMPARED_FILES,
     };
+  }
+
+  async history(branch: string, filePath: string, limit: number): Promise<FileVersion[]> {
+    const answer = await this.api.json<Json[]>(
+      `${this.root}/commits`,
+      {
+        ...(await this.call('read')),
+        query: { sha: branch, path: filePath, per_page: Math.max(1, Math.min(limit, 100)) },
+      },
+      [404, 409],
+    );
+    // No such branch, or a repository without commits.
+    if (answer.status === 404 || answer.status === 409) return [];
+    return list(answer.body).map((row) => {
+      const commit = object(row, 'commit');
+      const author = object(commit, 'author');
+      return {
+        commit: text(row, 'sha'),
+        message: (text(commit, 'message').split('\n')[0] ?? '').slice(0, 300),
+        author: text(object(row, 'author'), 'login') || text(author, 'name'),
+        at: text(author, 'date'),
+      };
+    });
   }
 
   async createBranch(branch: string, commit: string): Promise<GitOutcome> {

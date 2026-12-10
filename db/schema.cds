@@ -201,6 +201,79 @@ view LatestRunStarts as
     workItem;
 
 /**
+ * The runs that work for a feature, with what the lists of features need of them: the runs
+ * that noted the feature, and every other run for the same work item. A change that follows
+ * for a requirement belongs to its feature also when its template has no step for the feature.
+ */
+view FeatureRuns as
+  select from RunFeatures as f
+  inner join Runs as noted
+    on noted.ID = f.run.ID
+  inner join Runs as r
+    on  r.kind     = noted.kind
+    and r.workItem = noted.workItem
+  distinct {
+    key r.ID        as run,
+    key f.feature,
+        r.status,
+        r.stage,
+        r.startedAt,
+        r.changedAt
+  };
+
+/** When the latest run for each feature started. */
+view LatestFeatureRunStarts as
+  select from FeatureRuns {
+    key feature,
+        max(startedAt) as startedAt : Timestamp
+  }
+  group by
+    feature;
+
+/**
+ * Every pull request ECF's runs worked with: the one each run has now, and those it had
+ * before, which were merged when they passed their gate. A pull request that several runs
+ * worked with is here once for each.
+ */
+view AllRunPullRequests as
+    select from RunPullRequests {
+      key run.ID        as run,
+      key number,
+          repository,
+          branch,
+          url,
+          state,
+          headCommit    as commit,
+          attachedAt,
+          reviewOutcome,
+          false         as past : Boolean
+    }
+  union all
+    select from RunPullRequestsPast {
+      key run.ID        as run,
+      key number,
+          repository,
+          branch,
+          url,
+          'merged'      as state : String(10),
+          commit,
+          attachedAt,
+          null          as reviewOutcome : String(12),
+          true          as past : Boolean
+    };
+
+/** When each pull request was last attached to a run: the list shows it once, for that run. */
+view LatestPullRequestLinks as
+  select from AllRunPullRequests {
+    key repository,
+    key number,
+        max(attachedAt) as attachedAt : Timestamp
+  }
+  group by
+    repository,
+    number;
+
+/**
  * Every change of a watched field that a read found. Rows are only added; the run engine notes on
  * each what it did with it. The transitions of one work item are in the order of `detectedAt`,
  * because reads of the same work items never overlap. This is what the start of a process

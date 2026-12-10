@@ -7,6 +7,7 @@ import type {
   ChangedFile,
   CheckReport,
   FileChange,
+  FileVersion,
   GitProviderPort,
   GitRepository,
   PipelineRun,
@@ -23,6 +24,8 @@ export class MemoryGit implements GitProviderPort {
   readonly label = 'Git for tests';
   readonly capabilities = { checkRuns: true, protection: true, appIdentity: true };
   revisions: Map<string, Record<string, string>>;
+  /** The commits that changed a file, newest first, as a test sets them. */
+  histories = new Map<string, FileVersion[]>();
 
   constructor(baseFiles: Record<string, string>) {
     this.revisions = new Map([[BASE, baseFiles]]);
@@ -207,6 +210,7 @@ export class MemoryGit implements GitProviderPort {
       pipelineRun: async (id) => this.pipelines.get(id)?.run ?? null,
       pipelineFiles: async (id) => this.pipelines.get(id)?.files ?? null,
       file: async (commit, path) => this.revisions.get(commit)?.[path] ?? null,
+      history: async (_branch, path, limit) => (this.histories.get(path) ?? []).slice(0, limit),
       files: async (commit, options) => {
         const files = this.revisions.get(commit);
         if (!files) throw new Error(`There is no commit ${commit}.`);

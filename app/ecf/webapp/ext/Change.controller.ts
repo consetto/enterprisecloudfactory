@@ -2,11 +2,11 @@ import type * as Monaco from 'monaco-editor';
 import type ResourceBundle from 'sap/base/i18n/ResourceBundle';
 import PageController from 'sap/fe/core/PageController';
 import type HTML from 'sap/ui/core/HTML';
-import Theming from 'sap/ui/core/Theming';
 import JSONModel from 'sap/ui/model/json/JSONModel';
 import type ResourceModel from 'sap/ui/model/resource/ResourceModel';
-import { languageOf, registerCds } from './languages';
-import loadEditor from './loadEditor';
+import nav from '../nav';
+import { editorOf, editorTheme } from './editor';
+import { languageOf } from './languages';
 
 /** The change of a run, as the backend returns it (`Runs(<id>)/change()`). */
 interface Finding {
@@ -92,7 +92,7 @@ export default class ChangeController extends PageController {
   }
 
   onBack(): void {
-    window.history.back();
+    nav.back();
   }
 
   /** The run and the place the address names: `#/Runs(<id>)/change?path=…&line=…`. */
@@ -115,18 +115,7 @@ export default class ChangeController extends PageController {
       ?.querySelector('.ecfDiffHost') as HTMLElement | null;
     if (!host || host.dataset.filled) return;
     host.dataset.filled = 'yes';
-    const folder = new URL(sap.ui.require.toUrl('ecf/ui/editor'), document.baseURI).href;
-    const { monaco, useWorkerAt } = await loadEditor(`${folder}/editor.js`);
-    if (!document.querySelector('link[data-ecf-editor]')) {
-      const styles = document.createElement('link');
-      styles.rel = 'stylesheet';
-      styles.href = `${folder}/editor.css`;
-      styles.dataset.ecfEditor = 'yes';
-      document.head.append(styles);
-    }
-    useWorkerAt(`${folder}/editor.worker.js`);
-    registerCds(monaco);
-    const dark = () => /dark|hcb/.test(Theming.getTheme());
+    const monaco = await editorOf();
     page.monaco = monaco;
     page.editor = monaco.editor.createDiffEditor(host, {
       readOnly: true,
@@ -137,9 +126,8 @@ export default class ChangeController extends PageController {
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
       hideUnchangedRegions: { enabled: true },
-      theme: dark() ? 'vs-dark' : 'vs',
+      theme: editorTheme(),
     });
-    Theming.attachApplied(() => monaco.editor.setTheme(dark() ? 'vs-dark' : 'vs'));
     await this.show();
   }
 

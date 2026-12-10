@@ -1,0 +1,632 @@
+/**
+ * Features and pull requests as the UI shows them (requirements D58; architecture, section
+ * 7.17): the list of the features ECF has read, the page of one feature with the files changed
+ * for it, their source as the main branch holds it and their versions, and the list of the pull
+ * requests of ECF's runs.
+ *
+ * The code comes from the git provider at the moment of asking; ECF keeps no copy of it. ECF
+ * knows the files of a feature from the pull requests of its runs: code that did not go through
+ * ECF is not shown.
+ */
+import type {
+  FileVersion,
+  GitProviderPort,
+  GitRepository,
+  WorkItemDetail,
+  WorkItemPort,
+} from '@ecf/core';
+import cds from '@sap/cds';
+import { workItemUrl } from './run-views.ts';
+import { countOf, scopeListsToProject } from './settings.ts';
+import { runAddress } from './static.ts';
+
+const STATES = 'ecf.WorkItemStates';
+const PROJECTS = 'ecf.Projects';
+const RUNS = 'ecf.Runs';
+const FEATURE_RUNS = 'ecf.FeatureRuns';
+const PULLS = 'ecf.AllRunPullRequests';
+const LINKS = 'ecf.RunPullRequests';
+const PAST = 'ecf.RunPullRequestsPast';
+const DEPLOYMENTS = 'ecf.Deployments';
+const ENDED = ['completed', 'stopped'];
+
+/** How many versions of a file are listed. */
+const MAX_VERSIONS = 30;
+/** A file larger than this is not shown. */
+const MAX_FILE_CHARS = 400_000;
+/** For how long the files of a feature are remembered, so that opening a file asks git once. */
+const REMEMBER_MS = 60_000;
+
+export interface FeatureFile {
+  path: string;
+  change: 'added' | 'modified' | 'removed' | 'renamed';
+  /** The pull requests that changed it, and whether one of them is not merged yet. */
+  pullRequests: number[];
+  pending: boolean;
+}
+
+export interface FeaturePage {
+  feature: {
+    id: string;
+    displayId: string;
+    title: string;
+    project: string;
+    status: string | null;
+    statusText: string | null;
+    priorityText: string | null;
+    url: string | null;
+    asOf: string;
+    description: string | null;
+    links: { name: string; url: string }[];
+    notRead: string[];
+  };
+  requirements: { id: string; displayId: string; title: string; statusText: string | null }[];
+  /** The latest run that works for the feature, as the lists show it. */
+  standing: {
+    run: string;
+    statusText: string;
+    asked: string | null;
+    askedOf: string | null;
+    detail: string | null;
+    since: string | null;
+    forMe: boolean;
+    ended: boolean;
+  } | null;
+  code: {
+    repository: string | null;
+    branch: string | null;
+    files: FeatureFile[];
+    /** What the reader should know: what could not be read, and why there is nothing. */
+    notes: string[];
+  };
+  pullRequests: {
+    number: number;
+    url: string;
+    state: string;
+    branch: string;
+    run: string;
+  }[];
+  deployments: {
+    system: string;
+    role: string;
+    commit: string;
+    transport: string | null;
+    at: string;
+    checks: string;
+    /** `deployed`: the system holds it. `restored`: a sandbox that was brought back. */
+    state: 'deployed' | 'restored';
+  }[];
+  runs: { id: string; displayId: string; statusText: string; startedAt: string }[];
+}
+
+export interface FeatureFileView {
+  path: string;
+  branch: string;
+  /** The commit of the branch the source was read at. */
+  head: string | null;
+  /** The source as the branch holds it, or null when it holds no such file. */
+  content: string | null;
+  note: string | null;
+  /** The commits that changed the file, newest first; a pull request that is open comes first. */
+  versions: (FileVersion & { pullRequest: number | null })[];
+}
+
+interface PullRow {
+  run: string;
+  number: number;
+  repository: string;
+  branch: string;
+  url: string;
+  state: string;
+  commit: string;
+  past: boolean;
+}
+
+interface Place {
+  repository: GitRepository;
+  name: string;
+  branch: string;
+}
+
+/** The repository and the main branch of the project a feature belongs to. */
+async function placeOf(
+  provider: GitProviderPort | undefined,
+  projectId: string,
+): Promise<Place | string> {
+  if (!provider) return 'ECF is not connected to a git provider, so no code is shown.';
+  const project = (await cds.tx(() =>
+    cds.ql.SELECT.one.from(PROJECTS).columns('repository', 'branch').where({ ID: projectId }),
+  )) as { repository: string | null; branch: string | null } | undefined;
+  if (!project?.repository) return 'The project has no repository connected, so no code is shown.';
+  const repository = provider.repository(project.repository);
+  const branch = project.branch ?? (await repository.info()).defaultBranch;
+  return { repository, name: project.repository, branch };
+}
+
+/**
+ * The runs that work for a feature, newest first: those that noted it, and the other runs for
+ * the same work item, as the list of features counts them.
+ */
+async function runsOf(
+  feature: string,
+): Promise<{ ID: string; displayId: string; status: string; startedAt: string }[]> {
+  const { SELECT } = cds.ql;
+  const noted = (await cds.tx(() =>
+    SELECT.from(FEATURE_RUNS).columns('run').where({ feature }),
+  )) as { run: string }[];
+  if (noted.length === 0) return [];
+  return (await cds.tx(() =>
+    SELECT.from(RUNS)
+      .columns('ID', 'displayId', 'status', 'startedAt')
+      .where({ ID: { in: noted.map((row) => row.run) } })
+      .orderBy('startedAt desc'),
+  )) as { ID: string; displayId: string; status: string; startedAt: string }[];
+}
+
+const remembered = new Map<string, { at: number; files: FeatureFile[]; notes: string[] }>();
+
+/** Forgets what was remembered of the files of features. For tests. */
+export function forgetFeatureFiles(): void {
+  remembered.clear();
+}
+
+/**
+ * The files changed for a feature: those of the pull requests of its runs, each compared with
+ * where its branch left the target.
+ */
+async function filesOf(
+  feature: string,
+  place: Place,
+  pulls: readonly PullRow[],
+): Promise<{ files: FeatureFile[]; notes: string[] }> {
+  const known = remembered.get(feature);
+  if (known && Date.now() - known.at < REMEMBER_MS) return known;
+  const { SELECT } = cds.ql;
+  const runs = [...new Set(pulls.map((pull) => pull.run))];
+  const bases = new Map<string, string | null>();
+  if (runs.length > 0) {
+    const [current, past] = (await Promise.all([
+      cds.tx(() =>
+        SELECT.from(LINKS)
+          .columns('run_ID', 'number', 'baseCommit')
+          .where({ run_ID: { in: runs } }),
+      ),
+      cds.tx(() =>
+        SELECT.from(PAST)
+          .columns('run_ID', 'number', 'baseCommit')
+          .where({ run_ID: { in: runs } }),
+      ),
+    ])) as { run_ID: string; number: number; baseCommit: string | null }[][];
+    for (const row of [...(current ?? []), ...(past ?? [])]) {
+      bases.set(`${row.run_ID}:${row.number}`, row.baseCommit);
+    }
+  }
+  const files = new Map<string, FeatureFile>();
+  const notes: string[] = [];
+  // Oldest first, so that the latest change of a file is the one kept.
+  for (const pull of [...pulls].reverse()) {
+    if (pull.repository !== place.name || pull.state === 'closed') continue;
+    const base = bases.get(`${pull.run}:${pull.number}`);
+    if (!base) {
+      notes.push(
+        `The files of pull request ${pull.number} are not known: ECF has not read where its branch started.`,
+      );
+      continue;
+    }
+    try {
+      const comparison = await place.repository.compare(base, pull.commit);
+      if (!comparison.complete) {
+        notes.push(
+          `Pull request ${pull.number} changed more files than the provider lists; some are missing here.`,
+        );
+      }
+      for (const file of comparison.files) {
+        const before = files.get(file.path);
+        files.set(file.path, {
+          path: file.path,
+          change:
+            before && file.change !== 'removed'
+              ? before.change === 'added'
+                ? 'added'
+                : file.change
+              : file.change,
+          pullRequests: [...new Set([...(before?.pullRequests ?? []), pull.number])],
+          pending: pull.state === 'open' || (before?.pending ?? false),
+        });
+      }
+    } catch {
+      notes.push(
+        `The files of pull request ${pull.number} could not be read from the repository now.`,
+      );
+    }
+  }
+  const result = {
+    at: Date.now(),
+    files: [...files.values()].sort((a, b) => a.path.localeCompare(b.path)),
+    notes,
+  };
+  remembered.set(feature, result);
+  return result;
+}
+
+const pullsOf = async (runs: readonly string[]): Promise<PullRow[]> =>
+  runs.length === 0
+    ? []
+    : ((await cds.tx(() =>
+        cds.ql.SELECT.from(PULLS)
+          .columns(
+            'run',
+            'number',
+            'repository',
+            'branch',
+            'url',
+            'state',
+            'commit',
+            'past',
+            'attachedAt',
+          )
+          .where({ run: { in: [...runs] } })
+          .orderBy('attachedAt desc'),
+      )) as PullRow[]);
+
+interface FeatureState {
+  ID: string;
+  displayId: string;
+  fields: string;
+  lastSeenAt: string;
+  project_ID: string;
+  project: string;
+}
+
+const stateOf = async (id: string): Promise<FeatureState | undefined> =>
+  (await cds.tx(() =>
+    cds.ql.SELECT.one
+      .from(STATES)
+      .columns('ID', 'displayId', 'fields', 'lastSeenAt', 'project_ID', 'project.name as project')
+      .where({ kind: 'feature', ID: id }),
+  )) as FeatureState | undefined;
+
+/**
+ * Everything the page of a feature shows.
+ *
+ * @returns Nothing when ECF has read no such feature.
+ */
+export async function featurePage(
+  service: cds.ApplicationService,
+  port: WorkItemPort | undefined,
+  provider: GitProviderPort | undefined,
+  id: string,
+): Promise<FeaturePage | undefined> {
+  const { SELECT } = cds.ql;
+  const state = await stateOf(id);
+  if (!state) return undefined;
+  const fields = JSON.parse(state.fields) as Record<string, unknown>;
+
+  let detail: WorkItemDetail | undefined;
+  const notRead: string[] = [];
+  if (!port) notRead.push('ECF is not connected to Cloud ALM, so the description is not shown.');
+  else {
+    try {
+      detail = await port.readDetail({ kind: 'feature', id });
+      if (!detail) notRead.push('Cloud ALM has no such feature any more.');
+    } catch {
+      notRead.push('Cloud ALM could not be reached now, so the description is not shown.');
+    }
+  }
+  const listed = ((await service.run(
+    SELECT.one
+      .from('RunService.Features')
+      .columns('ID', 'statusText', 'priorityText')
+      .where({ ID: id }),
+  )) ?? {}) as Record<string, unknown>;
+  const word = (name: string) =>
+    typeof listed[name] === 'string' ? (listed[name] as string) : null;
+
+  const runs = await runsOf(id);
+  const shown = new Map<string, Record<string, unknown>>();
+  let requirements: FeaturePage['requirements'] = [];
+  if (runs.length > 0) {
+    const rows = (await service.run(
+      SELECT.from('RunService.Runs').where({ ID: { in: runs.map((run) => run.ID) } }),
+    )) as Record<string, unknown>[];
+    for (const row of rows) shown.set(row.ID as string, row);
+    const tasks = [
+      ...new Set(rows.filter((row) => row.kind === 'task').map((row) => row.workItem as string)),
+    ];
+    if (tasks.length > 0) {
+      requirements = (
+        (await service.run(
+          SELECT.from('RunService.Requirements')
+            .columns('ID', 'displayId', 'title', 'statusText')
+            .where({ ID: { in: tasks } }),
+        )) as { ID: string; displayId: string; title: string | null; statusText: string | null }[]
+      ).map((row) => ({
+        id: row.ID,
+        displayId: row.displayId,
+        title: row.title ?? row.displayId,
+        statusText: row.statusText,
+      }));
+    }
+  }
+
+  const [latest] = runs;
+  const row = latest ? (shown.get(latest.ID) ?? {}) : {};
+  const optional = (name: string) => (typeof row[name] === 'string' ? (row[name] as string) : null);
+  const standing: FeaturePage['standing'] = latest
+    ? {
+        run: latest.ID,
+        statusText: optional('statusText') ?? latest.status,
+        asked: optional('asked'),
+        askedOf: optional('askedOf'),
+        detail: optional('detail'),
+        since: optional('since'),
+        forMe: row.forMe === true,
+        ended: ENDED.includes(latest.status),
+      }
+    : null;
+
+  const pulls = await pullsOf(runs.map((run) => run.ID));
+  const code: FeaturePage['code'] = { repository: null, branch: null, files: [], notes: [] };
+  if (runs.length === 0) {
+    code.notes.push('ECF has not worked on this feature, so it knows no code of it.');
+  } else {
+    try {
+      const place = await placeOf(provider, state.project_ID);
+      if (typeof place === 'string') code.notes.push(place);
+      else {
+        code.repository = place.name;
+        code.branch = place.branch;
+        const found = await filesOf(id, place, pulls);
+        code.files = found.files;
+        code.notes.push(...found.notes);
+        if (pulls.length === 0)
+          code.notes.push('The runs for this feature have no pull request yet.');
+      }
+    } catch {
+      code.notes.push('The repository could not be reached now, so no code is shown.');
+    }
+  }
+
+  let deployments: FeaturePage['deployments'] = [];
+  if (runs.length > 0) {
+    const rows = (await cds.tx(() =>
+      SELECT.from(DEPLOYMENTS)
+        .columns(
+          'system',
+          'role',
+          'commit',
+          'transport',
+          'endedAt',
+          'checks',
+          'outcome',
+          'restores',
+        )
+        .where({ run_ID: { in: runs.map((run) => run.ID) } })
+        .orderBy('endedAt asc'),
+    )) as {
+      system: string;
+      role: string;
+      commit: string;
+      transport: string | null;
+      endedAt: string;
+      checks: string;
+      outcome: string;
+      restores: boolean;
+    }[];
+    // Per system: the last deployment that wrote, and whether the system was brought back since.
+    const last = new Map<string, FeaturePage['deployments'][number]>();
+    for (const entry of rows) {
+      if (entry.restores) {
+        const before = last.get(entry.system);
+        if (before && entry.outcome !== 'failed') before.state = 'restored';
+        continue;
+      }
+      if (entry.outcome !== 'deployed' && entry.outcome !== 'unchanged') continue;
+      last.set(entry.system, {
+        system: entry.system,
+        role: entry.role,
+        commit: entry.commit,
+        transport: entry.transport,
+        at: entry.endedAt,
+        checks: entry.checks,
+        state: 'deployed',
+      });
+    }
+    deployments = [...last.values()];
+  }
+
+  return {
+    feature: {
+      id,
+      displayId: state.displayId,
+      title: detail?.title || (typeof fields.title === 'string' ? fields.title : state.displayId),
+      project: state.project,
+      status: typeof fields.status === 'string' ? fields.status : null,
+      statusText: word('statusText'),
+      priorityText: word('priorityText'),
+      url: workItemUrl('feature', id),
+      asOf: state.lastSeenAt,
+      description: detail ? detail.description : null,
+      links: (detail?.links ?? []).map((link) => ({ name: link.name, url: link.url })),
+      notRead: [...notRead, ...(detail?.notRead ?? [])],
+    },
+    requirements,
+    standing,
+    code,
+    // Once each, for the run it was last attached to.
+    pullRequests: pulls
+      .filter(
+        (pull, index) =>
+          pulls.findIndex(
+            (other) => other.repository === pull.repository && other.number === pull.number,
+          ) === index,
+      )
+      .map((pull) => ({
+        number: pull.number,
+        url: pull.url,
+        state: pull.state,
+        branch: pull.branch,
+        run: pull.run,
+      })),
+    deployments,
+    runs: runs.map((run) => ({
+      id: run.ID,
+      displayId: run.displayId,
+      statusText: (shown.get(run.ID)?.statusText as string | undefined) ?? run.status,
+      startedAt: run.startedAt,
+    })),
+  };
+}
+
+/** What a file view needs of a feature: where its code is, and that the file is one of its files. */
+async function fileOfFeature(
+  provider: GitProviderPort | undefined,
+  id: string,
+  path: string,
+): Promise<
+  { place: Place; file: FeatureFile; pulls: PullRow[] } | { problem: string; status: number }
+> {
+  const state = await stateOf(id);
+  if (!state) return { problem: 'ECF has read no such feature.', status: 404 };
+  const place = await placeOf(provider, state.project_ID);
+  if (typeof place === 'string') return { problem: place, status: 409 };
+  const pulls = await pullsOf((await runsOf(id)).map((run) => run.ID));
+  const { files } = await filesOf(id, place, pulls);
+  const file = files.find((candidate) => candidate.path === path);
+  // Only files of the feature are shown here: this is no browser of the repository.
+  if (!file)
+    return { problem: 'This file is not among the files changed for the feature.', status: 404 };
+  return { place, file, pulls };
+}
+
+/** One file of a feature: its source as the main branch holds it, and its versions. */
+export async function featureFile(
+  provider: GitProviderPort | undefined,
+  id: string,
+  path: string,
+): Promise<FeatureFileView | { problem: string; status: number }> {
+  const found = await fileOfFeature(provider, id, path);
+  if ('problem' in found) return found;
+  const { place, file, pulls } = found;
+  const head = await place.repository.branchHead(place.branch);
+  let content: string | null = null;
+  let note: string | null = null;
+  if (head) {
+    try {
+      content = await place.repository.file(head, path);
+      if (content !== null && content.length > MAX_FILE_CHARS) {
+        content = null;
+        note = 'The file is too large to be shown here.';
+      }
+    } catch {
+      note = 'The file is no text and is not shown.';
+    }
+  }
+  if (content === null && note === null) {
+    note = file.pending
+      ? `The branch ${place.branch} does not hold this file yet: its pull request is not merged.`
+      : `The branch ${place.branch} holds no such file: it was removed, or renamed.`;
+  }
+  const history = await place.repository.history(place.branch, path, MAX_VERSIONS);
+  // A pull request that is open holds a version the branch does not have yet.
+  const open = pulls.filter(
+    (pull) => pull.state === 'open' && file.pullRequests.includes(pull.number),
+  );
+  return {
+    path,
+    branch: place.branch,
+    head,
+    content,
+    note,
+    versions: [
+      ...open.map((pull) => ({
+        commit: pull.commit,
+        message: `Pull request ${pull.number}, not merged yet`,
+        author: '',
+        at: '',
+        pullRequest: pull.number,
+      })),
+      ...history.map((version) => ({ ...version, pullRequest: null })),
+    ],
+  };
+}
+
+/** The source of a file of a feature at one commit. */
+export async function featureVersion(
+  provider: GitProviderPort | undefined,
+  id: string,
+  path: string,
+  commit: string,
+): Promise<
+  | { path: string; commit: string; content: string | null; note: string | null }
+  | { problem: string; status: number }
+> {
+  if (!/^[0-9a-f]{7,64}$/i.test(commit)) return { problem: 'This is no commit.', status: 400 };
+  const found = await fileOfFeature(provider, id, path);
+  if ('problem' in found) return found;
+  try {
+    const content = await found.place.repository.file(commit, path);
+    if (content !== null && content.length > MAX_FILE_CHARS) {
+      return { path, commit, content: null, note: 'The file is too large to be shown here.' };
+    }
+    return {
+      path,
+      commit,
+      content,
+      note: content === null ? 'This commit holds no such file.' : null,
+    };
+  } catch {
+    return { path, commit, content: null, note: 'The file could not be read at this commit.' };
+  }
+}
+
+/** The numbers of the home page for features and pull requests. */
+export async function featureNumbers(project: string | null): Promise<{
+  features: number;
+  featuresInWork: number;
+  pullRequests: number;
+  pullRequestsOpen: number;
+}> {
+  const [features, featuresInWork, pullRequests, pullRequestsOpen] = await Promise.all([
+    countOf('RunService.Features', [], project),
+    countOf('RunService.Features', [{ ref: ['ecfOpen'] }, '=', { val: true }], project),
+    countOf('RunService.PullRequestList', [], project),
+    countOf('RunService.PullRequestList', [{ ref: ['state'] }, '=', { val: 'open' }], project),
+  ]);
+  return { features, featuresInWork, pullRequests, pullRequestsOpen };
+}
+
+/** Registers the reading of features and pull requests for the views on the run service. */
+export function registerFeatureViews(service: cds.ApplicationService): void {
+  scopeListsToProject(service, ['Features', 'PullRequestList']);
+  service.after('READ', 'Features', (result) => {
+    const rows = (Array.isArray(result) ? result : [result]) as (Record<string, unknown> | null)[];
+    for (const row of rows) {
+      if (typeof row?.ID === 'string') row.url = workItemUrl('feature', row.ID);
+    }
+  });
+
+  service.after('READ', 'PullRequestList', async (result) => {
+    const rows = (
+      (Array.isArray(result) ? result : [result]) as (Record<string, unknown> | null)[]
+    ).filter((row): row is Record<string, unknown> => typeof row?.run === 'string');
+    if (rows.length === 0) return;
+    // The title of the work item of each run, as the lists of runs show it.
+    const runs = (await cds.tx(() =>
+      cds.ql.SELECT.from(RUNS)
+        .columns('ID', 'kind', 'workItem')
+        .where({ ID: { in: rows.map((row) => row.run as string) } }),
+    )) as { ID: string; kind: string; workItem: string }[];
+    const states = (await cds.tx(() =>
+      cds.ql.SELECT.from(STATES)
+        .columns('kind', 'ID', 'title')
+        .where({ ID: { in: runs.map((run) => run.workItem) } }),
+    )) as { kind: string; ID: string; title: string | null }[];
+    const titles = new Map(states.map((state) => [`${state.kind}:${state.ID}`, state.title]));
+    const items = new Map(runs.map((run) => [run.ID, `${run.kind}:${run.workItem}`]));
+    for (const row of rows) {
+      row.title = titles.get(items.get(row.run as string) ?? '') ?? null;
+      row.runUrl = runAddress(row.run as string).replace(/^.*#/, '#');
+    }
+  });
+}

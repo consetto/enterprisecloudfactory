@@ -685,7 +685,7 @@ annotate RunService.PullRequests with {
   state  @title: 'State';
 };
 
-annotate RunService.Features with {
+annotate RunService.RunFeatures with {
   displayId @title: 'Feature';
 };
 
@@ -841,4 +841,252 @@ annotate RunService.Requirements with {
 annotate RunService.Projects with {
   ID   @title: 'Project'  @Common.Text: name  @Common.TextArrangement: #TextOnly;
   name @title: 'Name';
+};
+
+// Features as the UI lists them (requirements D58; architecture, section 7.17).
+
+annotate RunService.Features with {
+  ID           @UI.Hidden;
+  displayId    @title: 'Feature';
+  title        @title: 'Title';
+  project      @title: 'Project'  @Common.Text: project.name  @Common.TextArrangement: #TextOnly;
+  status       @UI.Hidden;
+  priority     @UI.Hidden;
+  statusText   @title: 'Status';
+  priorityText @title: 'Priority';
+  assignee     @title: 'Responsible';
+  lastSeenAt   @title: 'Read from Cloud ALM';
+  ecfState     @title: 'In ECF';
+  ecfActivity  @title: 'With ECF activity';
+  ecfOpen      @title: 'In work in ECF';
+  runSince     @title: 'Since';
+  runStage     @title: 'Stage';
+  runStatus    @UI.Hidden;
+  run          @UI.Hidden;
+  ecfColour    @UI.Hidden;
+  url          @UI.Hidden;
+};
+
+annotate RunService.Features with @(
+  UI.HeaderInfo                        : {
+    TypeName      : 'Feature',
+    TypeNamePlural: 'Features',
+    Title         : {Value: displayId},
+    Description   : {Value: title}
+  },
+  UI.SelectionFields                   : [
+    project_ID,
+    statusText,
+    ecfState
+  ],
+  UI.LineItem                          : [
+    {
+      Value             : displayId,
+      ![@UI.Importance] : #High
+    },
+    {
+      Value             : title,
+      ![@UI.Importance] : #High
+    },
+    {
+      Value             : statusText,
+      ![@UI.Importance] : #High
+    },
+    {
+      Value             : priorityText,
+      ![@UI.Importance] : #Medium
+    },
+    {
+      Value             : ecfState,
+      Criticality       : ecfColour,
+      ![@UI.Importance] : #High
+    },
+    {
+      Value             : runSince,
+      ![@UI.Importance] : #Medium
+    },
+    {
+      Value             : project_ID,
+      ![@UI.Importance] : #Low
+    }
+  ],
+  UI.SelectionPresentationVariant #ecf : {
+    Text               : 'With ECF activity',
+    SelectionVariant   : {SelectOptions: [{
+      PropertyName: ecfActivity,
+      Ranges      : [{
+        Sign  : #I,
+        Option: #EQ,
+        Low   : true
+      }]
+    }]},
+    PresentationVariant: {
+      Visualizations: ['@UI.LineItem'],
+      SortOrder     : [{
+        Property  : runSince,
+        Descending: true
+      }]
+    }
+  },
+  UI.SelectionPresentationVariant #all : {
+    Text               : 'All',
+    SelectionVariant   : {SelectOptions: []},
+    PresentationVariant: {
+      Visualizations: ['@UI.LineItem'],
+      SortOrder     : [{
+        Property  : displayId,
+        Descending: true
+      }]
+    }
+  }
+);
+
+annotate RunService.Features with {
+  project @Common.ValueListWithFixedValues  @Common.ValueList: {
+    CollectionPath: 'Projects',
+    Parameters    : [
+      {
+        $Type            : 'Common.ValueListParameterInOut',
+        LocalDataProperty: project_ID,
+        ValueListProperty: 'ID'
+      },
+      {
+        $Type            : 'Common.ValueListParameterDisplayOnly',
+        ValueListProperty: 'name'
+      }
+    ]
+  };
+};
+
+// The pull requests of ECF's runs.
+
+annotate RunService.PullRequestList with {
+  run          @UI.Hidden;
+  number       @title: 'Pull request';
+  repository   @title: 'Repository';
+  branch       @title: 'Branch';
+  url          @UI.Hidden;
+  state        @UI.Hidden;
+  stateText    @title: 'State';
+  stateOrder   @UI.Hidden;
+  stateColour  @UI.Hidden;
+  commit       @title: 'Commit';
+  attachedAt   @title: 'Attached';
+  past         @UI.Hidden;
+  displayId    @title: 'Work item';
+  title        @title: 'Title';
+  project      @title: 'Project'  @Common.Text: project.name  @Common.TextArrangement: #TextOnly;
+  stage        @title: 'Stage of the run';
+  checksText   @title: 'Checks of ECF';
+  checksColour @UI.Hidden;
+  asked        @title: 'What is asked';
+  askedOf      @title: 'Of whom';
+  runUrl       @UI.Hidden;
+};
+
+annotate RunService.PullRequestList with @(
+  UI.HeaderInfo                         : {
+    TypeName      : 'Pull request',
+    TypeNamePlural: 'Pull requests',
+    Title         : {Value: number},
+    Description   : {Value: title}
+  },
+  UI.SelectionFields                    : [
+    project_ID,
+    stateText,
+    repository
+  ],
+  UI.LineItem                           : [
+    {
+      $Type             : 'UI.DataFieldWithUrl',
+      Value             : number,
+      Url               : url,
+      ![@UI.Importance] : #High
+    },
+    {
+      $Type             : 'UI.DataFieldWithUrl',
+      Value             : displayId,
+      Url               : runUrl,
+      ![@UI.Importance] : #High
+    },
+    {
+      Value             : title,
+      ![@UI.Importance] : #High
+    },
+    {
+      Value             : stateText,
+      Criticality       : stateColour,
+      ![@UI.Importance] : #High
+    },
+    {
+      Value             : checksText,
+      Criticality       : checksColour,
+      ![@UI.Importance] : #High
+    },
+    {
+      Value             : asked,
+      ![@UI.Importance] : #High
+    },
+    {
+      Value             : askedOf,
+      ![@UI.Importance] : #Medium
+    },
+    {
+      Value             : attachedAt,
+      ![@UI.Importance] : #Medium
+    },
+    {
+      Value             : repository,
+      ![@UI.Importance] : #Low
+    }
+  ],
+  UI.SelectionPresentationVariant #open : {
+    Text               : 'Open',
+    SelectionVariant   : {SelectOptions: [{
+      PropertyName: state,
+      Ranges      : [{
+        Sign  : #I,
+        Option: #EQ,
+        Low   : 'open'
+      }]
+    }]},
+    PresentationVariant: {
+      Visualizations: ['@UI.LineItem'],
+      SortOrder     : [{
+        Property  : attachedAt,
+        Descending: true
+      }]
+    }
+  },
+  UI.SelectionPresentationVariant #all  : {
+    Text               : 'All',
+    SelectionVariant   : {SelectOptions: []},
+    PresentationVariant: {
+      Visualizations: ['@UI.LineItem'],
+      SortOrder     : [
+        {Property: stateOrder},
+        {
+          Property  : attachedAt,
+          Descending: true
+        }
+      ]
+    }
+  }
+);
+
+annotate RunService.PullRequestList with {
+  project @Common.ValueListWithFixedValues  @Common.ValueList: {
+    CollectionPath: 'Projects',
+    Parameters    : [
+      {
+        $Type            : 'Common.ValueListParameterInOut',
+        LocalDataProperty: project_ID,
+        ValueListProperty: 'ID'
+      },
+      {
+        $Type            : 'Common.ValueListParameterDisplayOnly',
+        ValueListProperty: 'name'
+      }
+    ]
+  };
 };

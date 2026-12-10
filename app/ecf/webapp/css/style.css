@@ -26,6 +26,12 @@ body {
   margin: 0 0.5rem;
 }
 
+/* The entries of the header take the room between the name and the project selector. */
+.ecfEntries {
+  flex: 1 1 auto;
+  min-width: 8rem;
+}
+
 /* The page of a requirement: blocks of text in a width that reads well. */
 .ecfReq {
   max-width: 62rem;
@@ -60,6 +66,24 @@ body {
 
 .ecfFindingBox {
   padding: 0.5rem 0;
+}
+
+/* The page of a feature: wider, for the code. */
+.ecfFeat {
+  max-width: 90rem;
+  padding: 1rem 2rem 2rem;
+}
+
+.ecfCodePane {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+}
+
+.ecfCodeHost {
+  flex: 1;
+  min-height: 12rem;
 }
 
 /* The settings: the areas on the left, the area chosen beside them. */

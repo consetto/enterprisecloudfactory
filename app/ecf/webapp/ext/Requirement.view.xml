@@ -309,9 +309,14 @@
           <List id="featureList" items="{page>/features}" showSeparators="None">
             <CustomListItem>
               <HBox alignItems="Center" wrap="Wrap" class="ecfLine">
-                <Link text="{page>displayId}" href="{page>url}" target="_blank" class="sapUiSmallMarginEnd" />
+                <Link text="{page>displayId}" href="{page>href}" press=".onGo" class="sapUiSmallMarginEnd" />
                 <Text text="{page>title}" class="sapUiSmallMarginEnd" />
-                <ObjectStatus text="{page>status}" visible="{= !!${page>status} }" />
+                <Link
+                  text="{i18n>reqInCloudAlm}"
+                  href="{page>url}"
+                  target="_blank"
+                  visible="{= !!${page>url} }"
+                />
               </HBox>
             </CustomListItem>
           </List>
@@ -330,7 +335,7 @@
           <List id="runList" items="{page>/runs}" showSeparators="None">
             <CustomListItem>
               <HBox alignItems="Center" wrap="Wrap" class="ecfLine">
-                <Link text="{page>started}" href="{page>href}" class="sapUiSmallMarginEnd" />
+                <Link text="{page>started}" href="{page>href}" press=".onGo" class="sapUiSmallMarginEnd" />
                 <Text text="{page>template}" class="sapUiSmallMarginEnd" />
                 <ObjectStatus text="{page>statusText}" />
               </HBox>

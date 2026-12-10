@@ -131,6 +131,47 @@ export interface PullRequestsRead {
  *
  * @param only Just this pull request: after a delivery about it.
  */
+/**
+ * Reads what became of the pull requests of runs that have ended and that were open when the
+ * run ended: nothing waits for them any more, and the list of pull requests would call them
+ * open for ever (requirements D58). A pull request that is merged or closed is not read again.
+ *
+ * @param limit The most pull requests to ask the provider for in one pass.
+ * @returns How many were read.
+ */
+export async function readSettledPullRequests(
+  provider: GitProviderPort,
+  limit = 20,
+): Promise<number> {
+  const { SELECT, UPDATE } = cds.ql;
+  const open = (await cds.tx(() =>
+    SELECT.from(LINKS)
+      .columns('run_ID', 'repository', 'number')
+      .where({ state: 'open', 'run.status': { in: ['completed', 'stopped'] } })
+      .orderBy('readAt asc')
+      .limit(limit),
+  )) as { run_ID: string; repository: string; number: number }[];
+  let read = 0;
+  for (const link of open) {
+    try {
+      const pull = await provider.repository(link.repository).pullRequest(link.number);
+      // Asked now, whatever came back: the next pass starts with those not asked for longest.
+      await cds.tx(() =>
+        UPDATE.entity(LINKS)
+          .set({
+            ...(pull ? { state: pull.state, headCommit: pull.head.commit } : {}),
+            readAt: new Date().toISOString(),
+          })
+          .where({ run_ID: link.run_ID }),
+      );
+      read += 1;
+    } catch {
+      // The provider did not answer for this one; the next pass asks again.
+    }
+  }
+  return read;
+}
+
 export async function readPullRequests(
   provider: GitProviderPort,
   only?: { readonly repository: string; readonly number: number },

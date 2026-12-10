@@ -1,0 +1,360 @@
+import type * as Monaco from 'monaco-editor';
+import type ResourceBundle from 'sap/base/i18n/ResourceBundle';
+import PageController from 'sap/fe/core/PageController';
+import type Link from 'sap/m/Link';
+import type ListBase from 'sap/m/ListBase';
+import type Event from 'sap/ui/base/Event';
+import DateFormat from 'sap/ui/core/format/DateFormat';
+import type HTML from 'sap/ui/core/HTML';
+import JSONModel from 'sap/ui/model/json/JSONModel';
+import type ResourceModel from 'sap/ui/model/resource/ResourceModel';
+import nav from '../nav';
+import { editorOf, editorTheme } from './editor';
+import { languageOf } from './languages';
+
+const SERVICE = '/odata/v4/run/';
+
+/** The page of a feature, as the backend returns it (`Features(<id>)/page()`). */
+interface FeatureFile {
+  path: string;
+  change: 'added' | 'modified' | 'removed' | 'renamed';
+  pullRequests: number[];
+  pending: boolean;
+}
+interface FeaturePage {
+  feature: { id: string; displayId: string; title: string; asOf: string; [name: string]: unknown };
+  requirements: { id: string; displayId: string; title: string; statusText: string | null }[];
+  standing: { run: string; statusText: string; asked: string | null; ended: boolean } | null;
+  code: { repository: string | null; branch: string | null; files: FeatureFile[]; notes: string[] };
+  pullRequests: { number: number; url: string; state: string; branch: string }[];
+  deployments: {
+    system: string;
+    role: string;
+    commit: string;
+    transport: string | null;
+    at: string;
+    checks: string;
+    state: 'deployed' | 'restored';
+  }[];
+  runs: { id: string; displayId: string; statusText: string; startedAt: string }[];
+}
+interface FileView {
+  path: string;
+  branch: string;
+  head: string | null;
+  content: string | null;
+  note: string | null;
+  versions: {
+    commit: string;
+    message: string;
+    author: string;
+    at: string;
+    pullRequest: number | null;
+  }[];
+}
+interface VersionView {
+  content: string | null;
+  note: string | null;
+}
+
+/** The key of the version "as the main branch holds it". */
+const HEAD = 'head';
+const PULL_LOOK: Record<string, string> = { open: 'Warning', merged: 'Success', closed: 'None' };
+
+/** What the page holds beside its controls. One page of this kind is shown at a time. */
+const held: {
+  monaco?: typeof Monaco;
+  editor?: Monaco.editor.IStandaloneDiffEditor;
+  feature?: string;
+  path?: string;
+  /** The source of the file shown, by version. */
+  sources: Map<string, VersionView>;
+} = { sources: new Map() };
+
+/** The feature the address names: `#/Features('<id>')`. */
+const idOfAddress = (): string | null =>
+  /Features\('?([0-9A-Za-z-]{1,36})'?\)/.exec(window.location.hash)?.[1] ?? null;
+
+/** A text as a key or a parameter in an address of the service. */
+const quoted = (text: string) => `'${encodeURIComponent(text.replaceAll("'", "''"))}'`;
+
+/**
+ * The page of a feature (requirements D58): the feature as Cloud ALM has it, its requirements,
+ * the files changed for it as the main branch holds them, with their versions and a comparison
+ * of any two, and where the feature is deployed.
+ *
+ * @namespace ecf.ui.ext
+ */
+export default class FeatureController extends PageController {
+  private text(key: string, ...values: string[]): string {
+    const texts = (
+      this.getAppComponent().getModel('i18n') as ResourceModel
+    ).getResourceBundle() as ResourceBundle;
+    return texts.getText(key, values) ?? key;
+  }
+
+  private word(prefix: string, code: string): string {
+    const key = `${prefix}.${code}`;
+    const found = this.text(key);
+    return found === key ? code : found;
+  }
+
+  private model(): JSONModel {
+    const view = this.getView();
+    let model = view?.getModel('page') as JSONModel | undefined;
+    if (!model) {
+      model = new JSONModel({ loading: true, state: '', heading: '' });
+      view?.setModel(model, 'page');
+    }
+    return model;
+  }
+
+  private when(time: string | null | undefined): string {
+    if (!time) return '';
+    return DateFormat.getDateTimeInstance({ style: 'medium' }).format(new Date(time));
+  }
+
+  onInit(): void {
+    super.onInit();
+    this.model().setProperty('/state', this.text('featLoading'));
+    void this.show();
+    // The page stays alive when the person leaves it: each visit shows the feature of its
+    // address.
+    window.addEventListener('hashchange', () => {
+      if (idOfAddress() && idOfAddress() !== held.feature) void this.show();
+    });
+  }
+
+  onBack(): void {
+    nav.back();
+  }
+
+  /** A link to another page of the application. */
+  onGo(event: Event): void {
+    const hash = (event.getSource() as Link).getBindingContext('page')?.getProperty('hash');
+    if (typeof hash === 'string')
+      nav.follow(event as unknown as Parameters<typeof nav.follow>[0], hash);
+  }
+
+  onRefresh(): void {
+    void this.show();
+  }
+
+  onRun(): void {
+    const run = this.model().getProperty('/run') as string | undefined;
+    if (run) nav.to(`/Runs(${run})`);
+  }
+
+  /** The place for the editor is in the page: create the editor there and show the file. */
+  async onHost(): Promise<void> {
+    const host = (this.byId('host') as HTML).getDomRef() as HTMLElement | null;
+    if (!host) return;
+    if (held.editor && host.contains(held.editor.getContainerDomNode())) return;
+    if (host.dataset.filling) return;
+    host.dataset.filling = 'yes';
+    const monaco = await editorOf();
+    held.editor?.dispose();
+    held.monaco = monaco;
+    held.editor = monaco.editor.createDiffEditor(host, {
+      readOnly: true,
+      originalEditable: false,
+      automaticLayout: true,
+      renderSideBySide: false,
+      minimap: { enabled: false },
+      scrollBeyondLastLine: false,
+      theme: editorTheme(),
+    });
+    delete host.dataset.filling;
+    this.render();
+  }
+
+  private async read<T>(path: string): Promise<T | null> {
+    try {
+      const answer = await fetch(`${SERVICE}${path}`, { headers: { accept: 'application/json' } });
+      if (!answer.ok) return null;
+      return JSON.parse(((await answer.json()) as { value: string }).value) as T;
+    } catch {
+      return null;
+    }
+  }
+
+  private async show(): Promise<void> {
+    const id = idOfAddress();
+    if (!id) return;
+    const model = this.model();
+    if (id !== held.feature) {
+      model.setData({ loading: true, state: this.text('featLoading'), heading: '' });
+    }
+    held.feature = id;
+    const page = await this.read<FeaturePage>(`Features(${quoted(id)})/page()`);
+    if (idOfAddress() !== id) return;
+    if (!page) {
+      model.setData({ loading: true, state: this.text('featNotFound'), heading: '' });
+      return;
+    }
+    // The file to start with: the first that is source code, where there is one.
+    const first =
+      page.code.files.find((file) => /\.(abap|asddls|asbdef|cds)$/i.test(file.path)) ??
+      page.code.files[0];
+    const keep = page.code.files.some((file) => file.path === held.path) ? held.path : first?.path;
+    const standing = page.standing
+      ? page.standing.asked && !page.standing.ended
+        ? this.text('reqStandingAsks', page.standing.statusText, page.standing.asked)
+        : page.standing.statusText
+      : '';
+    model.setData({
+      loading: false,
+      heading: page.feature.displayId,
+      feature: page.feature,
+      asOf: this.text('reqAsOf', this.when(page.feature.asOf)),
+      standing,
+      run: page.standing?.run ?? null,
+      requirements: page.requirements.map((requirement) => ({
+        ...requirement,
+        hash: `/Requirements('${requirement.id}')`,
+        href: `#/Requirements('${requirement.id}')`,
+      })),
+      codeTitle:
+        page.code.repository && page.code.branch
+          ? this.text('featCodeIn', page.code.repository, page.code.branch)
+          : this.text('featCode'),
+      code: {
+        notes: page.code.notes,
+        files: page.code.files.map((file) => {
+          const cut = file.path.lastIndexOf('/');
+          return {
+            ...file,
+            name: file.path.slice(cut + 1),
+            folder: cut < 0 ? '' : file.path.slice(0, cut),
+            info: file.pending ? this.text('featPending') : this.word('change', file.change),
+            infoState: file.pending ? 'Warning' : 'None',
+            selected: file.path === keep,
+          };
+        }),
+      },
+      versions: [],
+      others: [],
+      shownKey: HEAD,
+      otherKey: '',
+      fileNote: '',
+      pullRequests: page.pullRequests.map((pull) => ({
+        ...pull,
+        label: this.text('changePull', String(pull.number)),
+        stateText: this.word('pull', pull.state),
+        look: PULL_LOOK[pull.state] ?? 'None',
+      })),
+      deployments: page.deployments.map((deployment) => ({
+        system: deployment.system,
+        stateText: this.word('deployed', deployment.state),
+        look: deployment.state === 'deployed' ? 'Success' : 'None',
+        detail: [
+          this.word('role', deployment.role),
+          this.text('featCommit', deployment.commit.slice(0, 10)),
+          deployment.transport ? this.text('featTransport', deployment.transport) : '',
+          this.when(deployment.at),
+        ]
+          .filter((part) => part !== '')
+          .join(' · '),
+      })),
+      runs: page.runs.map((run) => ({
+        ...run,
+        started: this.when(run.startedAt),
+        hash: `/Runs(${run.id})`,
+        href: `#/Runs(${run.id})`,
+      })),
+    });
+    if (keep) await this.open(keep);
+  }
+
+  /** Another file was chosen in the list. */
+  onFile(event: Event): void {
+    const item = (event.getSource() as ListBase).getSelectedItem();
+    const path = item?.getBindingContext('page')?.getProperty('path') as string | undefined;
+    if (path) void this.open(path);
+  }
+
+  /** Reads a file of the feature with its versions and shows it as the main branch holds it. */
+  private async open(path: string): Promise<void> {
+    const id = held.feature;
+    if (!id) return;
+    held.path = path;
+    held.sources = new Map();
+    const model = this.model();
+    const file = await this.read<FileView>(`Features(${quoted(id)})/file(path=${quoted(path)})`);
+    if (held.path !== path || held.feature !== id) return;
+    if (!file) {
+      held.sources.set(HEAD, { content: null, note: this.text('featNoFile') });
+      model.setProperty('/versions', [{ key: HEAD, text: this.text('featHead', '') }]);
+      model.setProperty('/others', [{ key: '', text: this.text('featNothing') }]);
+    } else {
+      held.sources.set(HEAD, { content: file.content, note: file.note });
+      const versions = file.versions.map((version) => ({
+        key: version.commit,
+        text:
+          version.pullRequest !== null
+            ? version.message
+            : [this.when(version.at), version.message, version.author, version.commit.slice(0, 7)]
+                .filter((part) => part !== '')
+                .join(' · '),
+      }));
+      model.setProperty('/versions', [
+        { key: HEAD, text: this.text('featHead', file.branch) },
+        ...versions,
+      ]);
+      model.setProperty('/others', [{ key: '', text: this.text('featNothing') }, ...versions]);
+    }
+    model.setProperty('/shownKey', HEAD);
+    model.setProperty('/otherKey', '');
+    this.render();
+  }
+
+  /** Another version was chosen to show or to compare with. */
+  async onVersion(): Promise<void> {
+    const id = held.feature;
+    const path = held.path;
+    if (!id || !path) return;
+    const model = this.model();
+    const wanted = [model.getProperty('/shownKey'), model.getProperty('/otherKey')] as string[];
+    for (const key of wanted) {
+      if (key === '' || held.sources.has(key)) continue;
+      const version = await this.read<VersionView>(
+        `Features(${quoted(id)})/version(path=${quoted(path)},commit=${quoted(key)})`,
+      );
+      if (held.path !== path) return;
+      held.sources.set(key, version ?? { content: null, note: this.text('featNoFile') });
+    }
+    this.render();
+  }
+
+  /** Shows the version chosen: alone, or beside the one it is compared with. */
+  private render(): void {
+    const { monaco, editor, path } = held;
+    if (!monaco || !editor || !path) return;
+    const model = this.model();
+    const shown = held.sources.get(model.getProperty('/shownKey') as string);
+    const otherKey = model.getProperty('/otherKey') as string;
+    const other = otherKey === '' ? undefined : held.sources.get(otherKey);
+    if (!shown) return;
+    const comparing = other !== undefined;
+    const language = languageOf(path);
+    const before = editor.getModel();
+    editor.updateOptions({
+      renderSideBySide: comparing,
+      hideUnchangedRegions: { enabled: comparing },
+      renderOverviewRuler: comparing,
+    });
+    // Alone, one column of line numbers is enough.
+    editor.getOriginalEditor().updateOptions({ lineNumbers: comparing ? 'on' : 'off' });
+    // Alone, the version is shown against itself: a diff without a difference is the source.
+    editor.setModel({
+      original: monaco.editor.createModel(
+        (comparing ? other.content : shown.content) ?? '',
+        language,
+      ),
+      modified: monaco.editor.createModel(shown.content ?? '', language),
+    });
+    before?.original.dispose();
+    before?.modified.dispose();
+    model.setProperty('/fileNote', [shown.note, other?.note].filter(Boolean).join(' '));
+  }
+}

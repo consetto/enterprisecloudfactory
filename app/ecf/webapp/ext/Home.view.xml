@@ -51,6 +51,38 @@
             />
           </TileContent>
         </GenericTile>
+        <GenericTile
+          id="tileFeatures"
+          class="sapUiSmallMarginEnd sapUiSmallMarginBottom"
+          header="{i18n>navFeatures}"
+          subheader="{i18n>tileRequirementsSub}"
+          press=".onFeatures"
+        >
+          <TileContent id="tileFeaturesContent" footer="{home>/featuresFooter}">
+            <NumericContent
+              id="tileFeaturesNumber"
+              value="{home>/featuresInWork}"
+              valueColor="Neutral"
+              withMargin="false"
+            />
+          </TileContent>
+        </GenericTile>
+        <GenericTile
+          id="tilePulls"
+          class="sapUiSmallMarginEnd sapUiSmallMarginBottom"
+          header="{i18n>navPullRequests}"
+          subheader="{i18n>tilePullsSub}"
+          press=".onPullRequests"
+        >
+          <TileContent id="tilePullsContent" footer="{home>/pullsFooter}">
+            <NumericContent
+              id="tilePullsNumber"
+              value="{home>/pullRequestsOpen}"
+              valueColor="Neutral"
+              withMargin="false"
+            />
+          </TileContent>
+        </GenericTile>
       </HBox>
     </VBox>
   </Page>

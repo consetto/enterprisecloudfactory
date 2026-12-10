@@ -3,6 +3,7 @@ import PageController from 'sap/fe/core/PageController';
 import EventBus from 'sap/ui/core/EventBus';
 import JSONModel from 'sap/ui/model/json/JSONModel';
 import type ResourceModel from 'sap/ui/model/resource/ResourceModel';
+import nav from '../nav';
 import scope from '../scope';
 
 const SERVICE = '/odata/v4/run/';
@@ -16,6 +17,10 @@ interface Overview {
   failed: number;
   requirements: number;
   requirementsInWork: number;
+  features: number;
+  featuresInWork: number;
+  pullRequests: number;
+  pullRequestsOpen: number;
 }
 
 const atHome = () => /^#?\/?(\?.*)?$/.test(window.location.hash);
@@ -42,9 +47,13 @@ export default class HomeController extends PageController {
         active: 0,
         failed: 0,
         requirementsInWork: 0,
+        featuresInWork: 0,
+        pullRequestsOpen: 0,
         workFooter: '',
         runsFooter: '',
         requirementsFooter: '',
+        featuresFooter: '',
+        pullsFooter: '',
       }),
       'home',
     );
@@ -71,6 +80,8 @@ export default class HomeController extends PageController {
         workFooter: this.text('tileWorkFooter', String(numbers.waiting)),
         runsFooter: numbers.failed > 0 ? this.text('tileRunsFailed', String(numbers.failed)) : '',
         requirementsFooter: this.text('tileRequirementsFooter', String(numbers.requirements)),
+        featuresFooter: this.text('tileRequirementsFooter', String(numbers.features)),
+        pullsFooter: this.text('tileRequirementsFooter', String(numbers.pullRequests)),
       });
     } catch {
       // The numbers stay as they were: the lists behind the tiles say what is there.
@@ -78,14 +89,22 @@ export default class HomeController extends PageController {
   }
 
   onWork(): void {
-    window.location.hash = '/Work';
+    nav.to('/Work');
   }
 
   onRuns(): void {
-    window.location.hash = '/Runs';
+    nav.to('/Runs');
   }
 
   onRequirements(): void {
-    window.location.hash = '/Requirements';
+    nav.to('/Requirements');
+  }
+
+  onFeatures(): void {
+    nav.to('/Features');
+  }
+
+  onPullRequests(): void {
+    nav.to('/PullRequests');
   }
 }

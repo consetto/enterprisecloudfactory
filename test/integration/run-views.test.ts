@@ -1,5 +1,6 @@
 import type { WorkItem } from '@ecf/core';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { readSettledPullRequests } from '../../srv/git/pull-requests.ts';
 import {
   setGitProvider,
   setStepExecutor,
@@ -9,6 +10,7 @@ import {
 import { readAllProjects } from '../../srv/reading/reader.ts';
 import { handleTransitions } from '../../srv/runs/transitions.ts';
 import { NO_PULL_REQUEST } from '../../srv/systems/system-check.ts';
+import { forgetFeatureFiles } from '../../srv/ui/features.ts';
 import { FakeWorkItems } from './fake-work-items.ts';
 import { commitOf, MemoryGit, REPOSITORY } from './memory-git.ts';
 import { MemoryTemplates, StandIn, until } from './stand-ins.ts';
@@ -157,6 +159,8 @@ async function run(checks: 'passed' | 'blocked' | 'fail') {
 
 beforeEach(() => {
   git.revisions = new Map([['b'.repeat(40), { [CLASS]: BEFORE }]]);
+  git.histories.clear();
+  forgetFeatureFiles();
   git.checks = [];
   reviewer.reset();
   templates.clear();
@@ -469,6 +473,160 @@ describe('requirements as the UI shows them', () => {
     await expect(page('00000000-0000-0000-0000-000000000000')).rejects.toMatchObject({
       response: { status: 404 },
     });
+  });
+});
+
+describe('features and pull requests as the UI shows them', () => {
+  /** A feature in Cloud ALM that the run of a requirement works for. */
+  async function featureOf(at: Awaited<ReturnType<typeof run>>) {
+    const id = `${at.item.id.slice(0, 20)}ffff${at.item.id.slice(24)}`;
+    port.put({
+      kind: 'feature',
+      id,
+      projectId: at.item.projectId,
+      type: 'CALMFEAT',
+      displayId: `6-${counter}`,
+      changedAt: '2026-12-09T12:00:02.000000Z',
+      fields: { title: `Feature ${counter}`, status: 'IN_REALIZATION', priority: 20, tags: [] },
+    });
+    await readAllProjects(port);
+    await sql(
+      `INSERT INTO ecf_RunFeatures (run_ID, feature, displayId, title, origin, setAt, setBy) VALUES ('${at.run.ID}', '${id}', '6-${counter}', 'Feature ${counter}', 'taken', now(), 'test')`,
+    );
+    return id;
+  }
+  const featurePage = async (id: string, user = 'viewer') =>
+    JSON.parse((await GET(`${RUNS}/Features('${id}')/page()`, as(user))).data.value);
+  const path = encodeURIComponent(CLASS);
+
+  it('lists a feature with what ECF does for it, and shows its requirements and its code', async () => {
+    const at = await run('passed');
+    const id = await featureOf(at);
+    expect((await GET(`${RUNS}/Features('${id}')`, as('viewer'))).data).toMatchObject({
+      displayId: `6-${counter}`,
+      title: `Feature ${counter}`,
+      statusText: 'In Implementation',
+      priorityText: 'High',
+      ecfActivity: true,
+      ecfOpen: true,
+      ecfState: 'Waits for approval',
+      run: at.run.ID,
+    });
+    // A requirement is no feature.
+    await expect(GET(`${RUNS}/Features('${at.item.id}')`, as('viewer'))).rejects.toMatchObject({
+      response: { status: 404 },
+    });
+
+    const shown = await featurePage(id, 'approver');
+    expect(shown.feature).toMatchObject({
+      displayId: `6-${counter}`,
+      statusText: 'In Implementation',
+    });
+    expect(shown.requirements).toEqual([
+      {
+        id: at.item.id,
+        displayId: at.item.displayId,
+        title: `Net amount ${counter}`,
+        statusText: 'In Progress',
+      },
+    ]);
+    expect(shown.standing).toMatchObject({ run: at.run.ID, asked: 'Approve', forMe: true });
+    expect(shown.code).toMatchObject({
+      repository: REPOSITORY,
+      branch: 'main',
+      files: [{ path: CLASS, change: 'modified', pullRequests: [at.number], pending: true }],
+      notes: [],
+    });
+    expect(shown.pullRequests).toMatchObject([
+      { number: at.number, state: 'open', run: at.run.ID },
+    ]);
+    expect(shown.deployments).toEqual([]);
+  });
+
+  it('shows a file of the feature as the main branch holds it, with its versions', async () => {
+    const at = await run('passed');
+    const id = await featureOf(at);
+    git.histories.set(CLASS, [
+      {
+        commit: 'b'.repeat(40),
+        message: 'Add the class',
+        author: 'ada',
+        at: '2026-12-01T09:00:00Z',
+      },
+    ]);
+    const file = JSON.parse(
+      (await GET(`${RUNS}/Features('${id}')/file(path='${path}')`, as('viewer'))).data.value,
+    );
+    expect(file).toMatchObject({ path: CLASS, branch: 'main', content: BEFORE, note: null });
+    // The pull request that is open holds a version the branch does not have yet.
+    expect(file.versions).toEqual([
+      {
+        commit: commitOf(1),
+        message: `Pull request ${at.number}, not merged yet`,
+        author: '',
+        at: '',
+        pullRequest: at.number,
+      },
+      {
+        commit: 'b'.repeat(40),
+        message: 'Add the class',
+        author: 'ada',
+        at: '2026-12-01T09:00:00Z',
+        pullRequest: null,
+      },
+    ]);
+    const version = JSON.parse(
+      (
+        await GET(
+          `${RUNS}/Features('${id}')/version(path='${path}',commit='${commitOf(1)}')`,
+          as('viewer'),
+        )
+      ).data.value,
+    );
+    expect(version).toMatchObject({ commit: commitOf(1), content: AFTER, note: null });
+
+    // Only files of the feature, and only commits.
+    await expect(
+      GET(`${RUNS}/Features('${id}')/file(path='README.md')`, as('viewer')),
+    ).rejects.toMatchObject({ response: { status: 404 } });
+    await expect(
+      GET(`${RUNS}/Features('${id}')/version(path='${path}',commit='main')`, as('viewer')),
+    ).rejects.toMatchObject({ response: { status: 400 } });
+  });
+
+  it('lists each pull request once, with its state, its checks and what is asked of whom', async () => {
+    const at = await run('passed');
+    const scoped = { ...as('viewer'), headers: { 'ECF-Project': at.item.projectId } };
+    const list = async () => (await GET(`${RUNS}/PullRequestList`, scoped)).data.value as Run[];
+    // The stand-in for the review notes no outcome; the code review of ECF does.
+    await sql(
+      `UPDATE ecf_RunPullRequests SET reviewOutcome = 'passed' WHERE run_ID = '${at.run.ID}'`,
+    );
+    expect(await list()).toMatchObject([
+      {
+        number: at.number,
+        displayId: at.item.displayId,
+        title: `Net amount ${counter}`,
+        stateText: 'Open',
+        checksText: 'Passed',
+        asked: 'Approve and merge',
+        askedOf: 'Approver',
+        runUrl: `#/Runs(${at.run.ID})`,
+        past: false,
+      },
+    ]);
+    expect((await GET(`${RUNS}/overview()`, scoped)).data).toMatchObject({
+      pullRequests: 1,
+      pullRequestsOpen: 1,
+    });
+
+    // The run ends while the pull request is open; what becomes of it is read all the same.
+    await POST(`${RUNS}/Runs(${at.run.ID})/cancel`, {}, as('contributor'));
+    const pull = git.pulls.get(at.number);
+    if (pull) git.pulls.set(at.number, { ...pull, state: 'merged' });
+    expect(await readSettledPullRequests(git)).toBeGreaterThanOrEqual(1);
+    expect(await list()).toMatchObject([{ number: at.number, stateText: 'Merged', asked: null }]);
+    expect((await GET(`${RUNS}/overview()`, scoped)).data).toMatchObject({ pullRequestsOpen: 0 });
   });
 });
 

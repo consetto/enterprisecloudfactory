@@ -1300,8 +1300,25 @@ This section grows with them.
 | Read-only | Nothing of the requirement can be changed here (point 104). A contributor can start a run when none is active. |
 | The tile | "Requirements" on the home page: how many are in work in ECF, and how many there are in all. |
 
-Not built in this slice: the names of the assignee (ECF holds the id only), user stories, and
-the feature page the features will link to (slice 3; until then they open in Cloud ALM).
+Not built in this slice: the names of the assignee (ECF holds the id only) and user stories.
+
+**Slice 3: features and pull requests (built on 2026-12-10).**
+
+| Part | How it is built |
+| --- | --- |
+| The list of features | A Fiori elements list on `Features`, a view over the stored work item states of kind feature, joined with the latest run that works for each. Tabs, filters and search as for requirements. |
+| The runs of a feature | The runs that noted the feature (the feature step of a template), and every other run for the same work item: a change that follows for a requirement belongs to its feature also when its template has no step for the feature. With a requirement that has several features, its runs are shown with each. |
+| The page of a feature | A page of ECF's own (`ext/Feature`), fed by `Features(<id>)/page()`: what Cloud ALM says, the requirements it is for (each a link to the page of the requirement, and back from there), the code, where it is deployed, its pull requests, the description, and the runs folded away. |
+| The code | The files of the pull requests of the feature's runs, each compared with where its branch left the target; ECF knows no other code of a feature (point 106). A file is shown as the main branch of the project holds it, read from the git provider when it is opened (`file(path)`); ECF keeps no copy. Its versions are the commits of that branch that changed it, newest first, at most 30, read with the new `history` of the git port. A pull request that is open comes first as a version the branch does not have yet. Any version can be shown, alone or beside another (`version(path, commit)`), in the editor of the diff view. Only files of the feature can be asked for. |
+| Where it is deployed | Per system the last deployment of the feature's runs that wrote: the commit, the transport request and the time. A sandbox that was restored since is shown as "checked there and removed again". |
+| The list of pull requests | A list on `PullRequestList`: the pull requests of ECF's runs, the one each run has now and those it had before, each once, for the run it was last attached to. Tabs "Open" and "All"; the number opens the pull request at the provider, the work item opens the run. With the state, how ECF's checks counted, and what the run asks of whom. |
+| Pull requests of ended runs | ECF read a pull request only while its run lived, so one that was open when its run ended stayed "open" for ever. The scheduled reading now also asks the provider what became of such pull requests, at most 20 in a pass, until each is merged or closed. |
+| Tiles | "Features" (in work in ECF, and in all) and "Pull requests" (open, and in all). |
+| Navigation | Every step inside the application goes through the navigation of Fiori elements (`nav.ts`): the framework keeps its own account of the browser's history and rewrites it. The pages of ECF's own are not bound to an entity (`contextPattern: ""`), or the framework waits seven seconds for data nobody asks for. A step that follows another within half a second is held back for that time: a page of ECF's own that is shown again needs a moment before the framework counts it as shown, and a step away within that moment left the next list without its data. |
+
+Not built in this slice: the names for the status of a feature beyond "Created" and "In
+Implementation" (other codes are shown as they are), the files of a feature whose code did not
+go through ECF, and reading all pull requests of the repositories (point 107).
 
 Fiori elements derives the binding of a page from the pattern of its route; a list at an
 address that is no entity set, such as `#/Work`, needs `contextPattern: ""` on its target, or
