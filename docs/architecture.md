@@ -1346,12 +1346,15 @@ Threats and the control that answers each:
 | Text in a work item, file or comment instructs the agent | Such text is passed as marked data, never as instruction. More important: the agent has nothing to misuse. It has no push credential, no SAP access and no authority towards ECF; its output passes schema validation, patch policy, checks and a human gate. |
 | A branch rewrites its own pipeline, checks or agent role | Pipelines are dispatched on the default branch and call a central workflow pinned by commit. Runner groups accept only that workflow. Governing files are read from the protected ref. The ECF App has no permission to change workflow files. The patch policy rejects such paths. |
 | Forged or replayed webhook | Signature check with a constant-time comparison; delivery id stored and refused on repeat; processing after acknowledgement; missed deliveries fetched from the provider. A webhook is a hint: ECF reads the object again before acting. |
-| Forged or replayed runner callback | The job identity token is verified: issuer, audience, expiry, repository id, the pinned workflow reference, run id and attempt, commit, and a token id not seen before, all matched against the dispatch ECF recorded. |
+| Forged or replayed result of a job of the pipeline | ECF does not take a result from whoever sends one: it fetches the result from the git provider, compares it with the digest the provider keeps, and accepts it only for the step and the commit it dispatched, from a run that called the pipeline pinned by its commit. A result counts once, and not after the time of its step. The job's own report to ECF, proven by its identity token (issuer, audience, expiry, repository id, the pinned workflow reference, run id and attempt, commit, and a token id not seen before), comes with the deployment (section 8.7). |
 | A person's or the agent's approval is abused | Agents and Apps cannot approve. Approvals are bound to a commit. Separation of duties is evaluated by the policy module at the moment of decision. ECF never merges. |
 | Stolen long-lived credential | The GitHub App issues tokens for one hour, narrowed per task to one repository and the needed permissions. The App key and model keys sit in the secret store, behind a port. SAP credentials exist only in the CI system's environment secrets. |
 | A poisoned result reaches Cloud ALM | Every text written to Cloud ALM passes the sanitiser shared with calmcp; no secrets, raw logs or full sources are written (VIS-17). |
 | Data leaves to a model endpoint the customer did not approve | An allow-list of agent products, models and endpoints per installation and project; the endpoint is recorded with every invocation (AI-10, NFR-06). |
 | A compromised dependency or image | Lock files, dependency review, pinned actions and image digests, a software bill of materials and provenance for every release. |
+| The backend is asked without a sign-in, or by a person without the role | Every service asks for a role; only the endpoint classes below that say so answer without a sign-in, and none of them returns data. What the services show is read-only and changed by actions only (section 8.2). |
+| The audit record is changed afterwards | The chain of hashes, one writer, and triggers in the database (section 8.4). |
+| A deployment changes what does not belong to the change | A deployment writes only into the packages of the manifest, never over what another run, another request or another person changed, and only to systems whose role was named (section 7.11). |
 
 Endpoint classes of the backend:
 
@@ -1436,6 +1439,41 @@ How the audit record is built (in the code since the foundation package):
 | Security | Tests that try to change governing files, replay callbacks, approve as the wrong person, and apply patches outside scope; each must fail |
 | Agent quality | A reference set of requirements, designs and diffs with known defects, run per agent adapter (AI-03) |
 | Architecture | A build check that the core imports no adapter or vendor package |
+
+**The security tests** (built on 2026-12-10, work package 11). The row "Security" of the table is
+one list, `test/security/attacks.ts`: for every threat of section 8.1 the attacks that were tried,
+and for every attack the tests that prove it fails, each named by its file and its title. Most of
+these tests were written with the part they attack and stay in its test file; the list only points
+to them. A check of the build (`test/unit/security-attacks.test.ts`) fails when
+
+- a test the list names no longer exists under that title,
+- an attack has no test, or a threat no attack,
+- section 8.1 names a threat the list does not have,
+- the list calls something open that the table below does not say in the same words.
+
+So the list cannot claim more than the tests do, and this section cannot say less than the list.
+Attacks on the HTTP surface that no part's own tests tried are in
+`test/integration/security.test.ts`: every service without a sign-in, every entity of every
+service written directly by every role, rows written through the row they belong to, a project
+name that is none, and the files of the UI (policy, and paths that leave its folder). How the
+backend is configured on a platform (identity service, no user of its own, no page that lists the
+services) is tested in a process of its own (`test/unit/production-profile.test.ts`).
+
+What the controls of section 8.1 still lack. Each line is an entry `open` of the list:
+
+| Threat | Open |
+| --- | --- |
+| A branch rewrites its own pipeline, checks or agent role | That the ECF App cannot change workflow files is a permission at the git provider, and that runner groups accept only the central workflow is a setting there: the installation guide has to say both, no test of ECF proves them. |
+| Forged or replayed result of a job of the pipeline | A job does not report to ECF: ECF fetches the result from the git provider and checks the pinned pipeline, the step and the commit. The report of the job with its identity token (issuer, audience, expiry, token id) is not built; it comes with the deployment, when the pipeline can reach the backend. |
+| A person's or the agent's approval is abused | Separation of duties as a setting (GOV-02: the approver differs from the requester and from the person who started the agent step) belongs to release 1. Built is: the author of a pull request cannot approve it. |
+| Stolen long-lived credential | The secret store of the platform (SAP Credential Store, or a user-provided service) is not connected: until the deployment the keys come from the environment of the process. |
+| Data leaves to a model endpoint the customer did not approve | The allow-list of agent products, models and endpoints per installation and project (AI-10) belongs to release 1 and is not built. Today the endpoint is the one of the installation, and it is recorded with every call. |
+| A compromised dependency or image | The pipelines ECF delivers (runner/github/workflows) name the actions of others by version tag, not by commit, so a moved tag changes what runs. The pipeline of ECF itself pins by commit. |
+| A compromised dependency or image | The image of the step runner, pinned by digest, is not built: jobs install the agent product at a version the pipeline names. |
+| A compromised dependency or image | A bill of materials and provenance for a release are not produced. |
+| The backend is asked without a sign-in, or by a person without the role | Which projects a person may see is not limited: every signed-in person with a role reads every connected project. Access per project from the Cloud ALM team (D30) belongs to release 1. The project selector of the UI is a filter, not a protection. |
+| The backend is asked without a sign-in, or by a person without the role | Sign-in through the application router with XSUAA, its CSRF protection and its session handling are not deployed and not tested. |
+| The audit record is changed afterwards | The owner of the database can remove the newest events, and the shorter chain still verifies (architecture 8.4). Comparing with a copy outside the database comes with release 1. |
 
 ## 9. Architecture decisions
 
@@ -1725,7 +1763,7 @@ Each package ends with something that runs and is tested.
 | 8 | ABAP offline | abaplint, transpiled unit tests, common finding format. Built on 2026-12-09 (section 7.15): abaplint in the backend, the unit tests in a job of the pipeline. Open: the ABAP cleaner, a standard export | 7 |
 | 9 | ABAP system | abapGit translator, deploy through ARC-1, activation, ATC, ABAP Unit, transport request. The step that deploys in a run, with the manifest, was built on 2026-12-05 (section 7.11) | 4; 6 for revisions from git |
 | 10 | UI | Work list, run view, diff view with findings. Built on 2026-12-09 (section 7.16), after spike SP-5 (section 12.7). Open: sign-in through the application router, the UI5 tooling for deployment | 4, 6 |
-| 11 | Hardening and end to end | Security tests, end-to-end run, installation guide | all |
+| 11 | Hardening and end to end | Security tests, end-to-end run, installation guide. The security tests were built on 2026-12-10 (section 8.7). Open: the test that kills an instance during a run, the end-to-end run as a script, the deployment to BTP (decided on 2026-12-10: to the BTP account of consetto, at a later time), the installation guide | all |
 
 The order after part one of the GitHub adapter is the code review (6a, built), then the deployment
 step (section 11, point 33). Package 9 no longer depends on the step runner: deployment runs in the backend (section 11,

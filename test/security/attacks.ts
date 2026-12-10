@@ -1,0 +1,690 @@
+/**
+ * The attacks ECF is tested against (architecture, sections 8.1 and 8.7): for every threat the
+ * attacks that were tried, and for every attack the tests that prove it fails. A test is named by
+ * its file and its title; `test/unit/security-attacks.test.ts` fails when one of them is gone, so
+ * that this list cannot say more than the tests do.
+ *
+ * `open` names what a threat's control still lacks. Nothing is listed here as covered that is not.
+ */
+
+export interface Proof {
+  /** The test file, from the root of the repository. */
+  readonly file: string;
+  /** The title of the test, exactly as the file has it. */
+  readonly test: string;
+}
+
+export interface Attack {
+  readonly attack: string;
+  readonly refusedBy: readonly Proof[];
+}
+
+export interface Threat {
+  readonly id: string;
+  /** The threat, in the words of the architecture. */
+  readonly threat: string;
+  readonly attacks: readonly Attack[];
+  /** What is not built or not tested yet. */
+  readonly open?: readonly string[];
+}
+
+const CORE = 'packages/core/test';
+const GITHUB = 'packages/adapter-github/test';
+const STEP = 'packages/step-runner/test';
+const INTEGRATION = 'test/integration';
+const UNIT = 'test/unit';
+
+const proof = (file: string, ...tests: string[]): Proof[] => tests.map((test) => ({ file, test }));
+
+export const THREATS: readonly Threat[] = [
+  {
+    id: 'instructing-text',
+    threat: 'Text in a work item, file or comment instructs the agent',
+    attacks: [
+      {
+        attack: 'A requirement, a comment or a linked document tells the agent what to do',
+        refusedBy: [
+          ...proof(
+            `${INTEGRATION}/review.test.ts`,
+            'passes what people wrote as material, never as instruction (CALM-14, AI-09)',
+            'reads documents of Cloud ALM that the template names, as guidelines that stay material',
+          ),
+          ...proof(
+            `${CORE}/agents.test.ts`,
+            'fences what anyone may have written, and not what the process owner wrote',
+          ),
+          ...proof(
+            'packages/adapter-claude/test/claude-agent.test.ts',
+            'uses a new mark for the material of every task',
+          ),
+        ],
+      },
+      {
+        attack: 'The code under review tells the reviewing agent to pass it',
+        refusedBy: proof(
+          `${INTEGRATION}/code-review.test.ts`,
+          'hands the agent its rules from the template, the requirement, and the change as material',
+        ),
+      },
+      {
+        attack:
+          'A file of the working copy configures the agent product, or reads the key of the job',
+        refusedBy: proof(
+          `${STEP}/agent.test.ts`,
+          'requires the sandbox, gives commands no network, and hides the folder of the key',
+          'loads nothing of the working copy, asks nobody, and holds the limits',
+          'gives the product a small environment without the key or anything else of the job',
+        ),
+      },
+      {
+        attack: 'A file the agent read pretends that the sandbox is broken',
+        refusedBy: proof(
+          `${STEP}/outcome.test.ts`,
+          'does not take the words of a file the agent read for a broken sandbox',
+        ),
+      },
+      {
+        attack:
+          'The agent in the backend is talked into writing: to the repository or to the system',
+        refusedBy: [
+          ...proof(
+            `${CORE}/repository-tools.test.ts`,
+            'are three, and none of them writes',
+            'read nothing that is not a file of the revision',
+          ),
+          ...proof(
+            'packages/adapter-arc1/test/arc1-system.test.ts',
+            'offers agents the tools that read, and no other',
+            'sends no call for a tool that changes the system, whatever the agent asks',
+            'sends no call for the content of a table',
+          ),
+          ...proof(
+            `${UNIT}/sap-systems.test.ts`,
+            'never lets an agent read with the key for deployment',
+          ),
+          ...proof(
+            `${INTEGRATION}/review.test.ts`,
+            'never touches the system when the template does not allow it',
+          ),
+        ],
+      },
+      {
+        attack: 'The agent answers with something that is not the result asked for',
+        refusedBy: [
+          ...proof(
+            `${INTEGRATION}/runs.test.ts`,
+            'fails when the result is not one of its definition (AI-02)',
+          ),
+          ...proof(
+            `${INTEGRATION}/generation.test.ts`,
+            'an answer that is not in the form, or a result that is none',
+          ),
+          ...proof(`${INTEGRATION}/design.test.ts`, 'fails the step when the answer is no design'),
+        ],
+      },
+    ],
+  },
+  {
+    id: 'own-pipeline',
+    threat: 'A branch rewrites its own pipeline, checks or agent role',
+    attacks: [
+      {
+        attack:
+          'The change of an agent touches a pipeline, a template, a role text or the manifest',
+        refusedBy: [
+          ...proof(
+            `${CORE}/change-rules.test.ts`,
+            'refuses a change that touches files that govern the process',
+            'knows governing files by folder and by name, whatever their case',
+            'still refuses a file that governs the process, when a template names one',
+          ),
+          ...proof(
+            `${INTEGRATION}/generation.test.ts`,
+            'a change that touches files that govern the process: refused as a whole',
+          ),
+        ],
+      },
+      {
+        attack:
+          'The change writes outside the folders of development objects, or to a path that is none',
+        refusedBy: [
+          ...proof(
+            `${CORE}/change-rules.test.ts`,
+            'refuses files outside the folders that hold development objects',
+            'refuses paths that are no paths of a repository',
+            'refuses every other file, also one of the folders of development objects',
+          ),
+          ...proof(
+            `${INTEGRATION}/generation.test.ts`,
+            'a change outside the folders of development objects, or with binary files',
+          ),
+        ],
+      },
+      {
+        attack: 'The branch changes the configuration of its own checks',
+        refusedBy: proof(
+          `${INTEGRATION}/offline-check.test.ts`,
+          'takes its configuration from the protected branch, whatever the change makes of it',
+        ),
+      },
+      {
+        attack: 'The branch carries its own templates or agent role',
+        refusedBy: [
+          ...proof(
+            `${INTEGRATION}/git.test.ts`,
+            'are those under .ecf/templates/ at the head of its branch, with their files',
+            'are refused where a pull request decides and the branch takes changes without one',
+          ),
+          ...proof(
+            `${INTEGRATION}/generation.test.ts`,
+            'is handed a task: the role of the template version, the requirement as material, the limits',
+          ),
+          ...proof(
+            `${INTEGRATION}/runs.test.ts`,
+            'stays on the version of the template it started with (TPL-02)',
+          ),
+        ],
+      },
+      {
+        attack: 'A pipeline other than the pinned one produces the result',
+        refusedBy: [
+          ...proof(
+            `${INTEGRATION}/generation.test.ts`,
+            'a result of a run that did not call the agent pipeline pinned by its commit',
+          ),
+          ...proof(
+            `${INTEGRATION}/offline-check.test.ts`,
+            'take no result that is for another commit, or from a run that did not call the pinned check',
+          ),
+          ...proof(
+            `${GITHUB}/pipelines.test.ts`,
+            'tells a workflow called by a branch from one pinned by commit',
+          ),
+        ],
+      },
+      {
+        attack: 'A template file reaches outside its template',
+        refusedBy: proof(
+          `${UNIT}/template-source.test.ts`,
+          'gives out no file from outside the template, whatever the path or link',
+        ),
+      },
+    ],
+    open: [
+      'That the ECF App cannot change workflow files is a permission at the git provider, and that runner groups accept only the central workflow is a setting there: the installation guide has to say both, no test of ECF proves them.',
+    ],
+  },
+  {
+    id: 'forged-delivery',
+    threat: 'Forged or replayed webhook',
+    attacks: [
+      {
+        attack: 'A delivery without a signature, with another secret, or changed after signing',
+        refusedBy: [
+          ...proof(
+            `${GITHUB}/deliveries.test.ts`,
+            'is refused without the signature, with another secret, or when one byte differs',
+            'is always refused when no secret is configured',
+            'is refused when it does not say what it is or cannot be read',
+          ),
+          ...proof(
+            `${INTEGRATION}/git.test.ts`,
+            'is taken once, and not at all without the signature',
+          ),
+        ],
+      },
+      {
+        attack: 'A delivery sent again, a very large one, or very many',
+        refusedBy: proof(
+          `${INTEGRATION}/git.test.ts`,
+          'is taken once, and not at all without the signature',
+          'is refused when it is too large or one too many',
+        ),
+      },
+      {
+        attack: 'A signed delivery that claims an approval or a merge that did not happen',
+        refusedBy: proof(
+          `${INTEGRATION}/git.test.ts`,
+          'makes ECF read the pull request at once, and what ECF reads decides',
+        ),
+      },
+    ],
+  },
+  {
+    id: 'forged-result',
+    threat: 'Forged or replayed result of a job of the pipeline',
+    attacks: [
+      {
+        attack: 'A result for another step, another commit, or from another pipeline',
+        refusedBy: [
+          ...proof(
+            `${INTEGRATION}/generation.test.ts`,
+            'a result for another step or another commit',
+            'a result of a run that did not call the agent pipeline pinned by its commit',
+            'a change for a branch that got another commit while the agent worked',
+          ),
+          ...proof(`${STEP}/contract.test.ts`, 'is refused with what is wrong with it'),
+        ],
+      },
+      {
+        attack:
+          'A stored result that was changed, is oversized, or is an archive built to harm the reader',
+        refusedBy: [
+          ...proof(
+            `${GITHUB}/pipelines.test.ts`,
+            'refuses what does not match its digest, has none, or is larger than the limit',
+          ),
+          ...proof(
+            `${GITHUB}/zip.test.ts`,
+            'refuses an archive whose files hold more than the limit, before unpacking',
+            'refuses an entry that unpacks to more than it states',
+            'refuses an entry that does not match its checksum',
+            'refuses paths that leave the archive, encrypted entries and what is no archive',
+            'refuses an archive with more entries than a step stores',
+          ),
+        ],
+      },
+      {
+        attack: 'A result reported twice, or after the time of its step',
+        refusedBy: proof(
+          `${INTEGRATION}/runs.test.ts`,
+          'takes a result once when it is reported twice at the same moment (NFR-09)',
+          'fails when the step runs past its time limit, and takes no late result',
+          'carries out nothing for a second delivery of a step that is already taken',
+        ),
+      },
+      {
+        attack: 'A change of a run of the agent that hit a limit, passed off as complete',
+        refusedBy: proof(
+          `${INTEGRATION}/generation.test.ts`,
+          'a change of a run that hit a limit: it is kept as evidence and not committed',
+        ),
+      },
+    ],
+    open: [
+      'A job does not report to ECF: ECF fetches the result from the git provider and checks the pinned pipeline, the step and the commit. The report of the job with its identity token (issuer, audience, expiry, token id) is not built; it comes with the deployment, when the pipeline can reach the backend.',
+    ],
+  },
+  {
+    id: 'abused-approval',
+    threat: "A person's or the agent's approval is abused",
+    attacks: [
+      {
+        attack: 'An approval by a program, by an account that is not mapped, or without the role',
+        refusedBy: [
+          ...proof(
+            `${CORE}/pull-request-approval.test.ts`,
+            'does not count an account that is not mapped, lacks the role, or is a program',
+            'counts a person once, whatever the number of their accounts',
+          ),
+          ...proof(
+            `${INTEGRATION}/git.test.ts`,
+            'are mapped to persons by an administrator, with roles that exist',
+          ),
+        ],
+      },
+      {
+        attack: 'An approval of an earlier commit carried over to a later one',
+        refusedBy: [
+          ...proof(
+            `${CORE}/pull-request-approval.test.ts`,
+            'does not count an approval for an earlier commit',
+          ),
+          ...proof(
+            `${INTEGRATION}/git.test.ts`,
+            'does not count an approval that was given for an earlier commit',
+          ),
+          ...proof(
+            `${INTEGRATION}/runs.test.ts`,
+            'is not taken for a second round: a stage the run returns to needs a new decision',
+          ),
+        ],
+      },
+      {
+        attack: 'The author approves their own pull request',
+        refusedBy: proof(
+          `${CORE}/pull-request-approval.test.ts`,
+          'does not count the approval of the author',
+        ),
+      },
+      {
+        attack: 'ECF, or an agent, approves or merges',
+        refusedBy: [
+          ...proof(
+            `${UNIT}/github-connection.test.ts`,
+            'has no operation that merges a pull request',
+          ),
+          ...proof(
+            `${CORE}/pull-request-approval.test.ts`,
+            'waits while it is open, also when it is approved: people merge',
+          ),
+          ...proof(`${INTEGRATION}/runs.test.ts`, 'does not count when ECF wrote the value itself'),
+          ...proof(
+            `${CORE}/templates.test.ts`,
+            'does not take an approval in Cloud ALM for one: nobody knows who gave it (GOV-11)',
+          ),
+        ],
+      },
+      {
+        attack: 'A person without the role starts a stage, steers a run, or decides a gate in ECF',
+        refusedBy: proof(
+          `${INTEGRATION}/runs.test.ts`,
+          'lets only a person with the role of the stage start it',
+          'is the only one who steers; everyone with a role reads',
+        ),
+      },
+      {
+        attack: 'Code reaches the development system without the approval',
+        refusedBy: proof(
+          `${INTEGRATION}/system-check.test.ts`,
+          'deploys the commit people approved and merged, after the approval, on a transport request',
+          'deploys only while the work item allows it (DEP-08)',
+        ),
+      },
+    ],
+    open: [
+      'Separation of duties as a setting (GOV-02: the approver differs from the requester and from the person who started the agent step) belongs to release 1. Built is: the author of a pull request cannot approve it.',
+    ],
+  },
+  {
+    id: 'stolen-credential',
+    threat: 'Stolen long-lived credential',
+    attacks: [
+      {
+        attack: 'A token of ECF for the git provider is taken and used elsewhere or later',
+        refusedBy: proof(
+          `${GITHUB}/sign-in.test.ts`,
+          'proves itself with a token signed by the private key, dated back a minute and short-lived',
+          'asks for a token narrowed to the repository and to the permissions of the work',
+        ),
+      },
+      {
+        attack: 'A key is read from a log, an error text or the record of a call',
+        refusedBy: [
+          ...proof(
+            `${GITHUB}/sign-in.test.ts`,
+            'refuses a key that is none and an address that is unprotected, without repeating the key',
+          ),
+          ...proof(
+            `${UNIT}/github-connection.test.ts`,
+            'says which file it could not read, and nothing of a key',
+          ),
+          ...proof(
+            'packages/adapter-claude/test/claude-agent.test.ts',
+            'never puts the key into what it reports',
+          ),
+          ...proof(
+            'packages/adapter-arc1/test/arc1-system.test.ts',
+            'says so when ARC-1 cannot be reached, without the key',
+            'sends its key only over a protected connection, or on this machine',
+          ),
+        ],
+      },
+      {
+        attack: 'Another module of the backend signs tokens or speaks to a system on its own',
+        refusedBy: [
+          ...proof(
+            `${UNIT}/github-connection.test.ts`,
+            'is the only place that names the address of GitHub or signs a token for it',
+          ),
+          ...proof(
+            `${UNIT}/sap-systems.test.ts`,
+            'are reached by one package only: nothing else speaks to ARC-1',
+          ),
+        ],
+      },
+    ],
+    open: [
+      'The secret store of the platform (SAP Credential Store, or a user-provided service) is not connected: until the deployment the keys come from the environment of the process.',
+    ],
+  },
+  {
+    id: 'poisoned-result',
+    threat: 'A poisoned result reaches Cloud ALM',
+    attacks: [
+      {
+        attack:
+          'The agent writes markup, a script or a link that Cloud ALM or the pull request would render',
+        refusedBy: [
+          ...proof(
+            `${CORE}/agents.test.ts`,
+            'lets nothing an agent wrote become markup (CALM-10)',
+            'is escaped where ECF writes it into rich text',
+          ),
+          ...proof(
+            `${CORE}/code-review.test.ts`,
+            'keeps every text of the agent as text',
+            'writes a code block that the code cannot end, and plain text that stays plain',
+          ),
+          ...proof(
+            `${CORE}/design.test.ts`,
+            'keeps a table cell and a list entry on one line, whatever the agent wrote',
+          ),
+        ],
+      },
+      {
+        attack: 'An id that is none is used to write to another address of Cloud ALM',
+        refusedBy: proof(
+          'packages/adapter-cloud-alm/test/detail-and-writer.test.ts',
+          'lets nothing but an id of Cloud ALM into an address',
+        ),
+      },
+      {
+        attack: 'Text of an agent is published without saying that an agent wrote it',
+        refusedBy: proof(
+          `${CORE}/agents.test.ts`,
+          'says that an AI agent wrote it, and which one (GOV-07, CALM-12)',
+        ),
+      },
+    ],
+  },
+  {
+    id: 'unapproved-endpoint',
+    threat: 'Data leaves to a model endpoint the customer did not approve',
+    attacks: [
+      {
+        attack: 'An agent step runs although an administrator stopped all agents',
+        refusedBy: proof(
+          `${INTEGRATION}/review.test.ts`,
+          'lets no agent step start, and a contributor retries when it is lifted',
+          'is for administrators',
+        ),
+      },
+      {
+        attack: 'A call of a model goes unrecorded, or to a model nobody configured',
+        refusedBy: [
+          ...proof(
+            'packages/adapter-claude/test/claude-agent.test.ts',
+            'says what it is, for the record of every invocation (AI-08)',
+            'records the model that answered and what both attempts cost',
+          ),
+          ...proof(`${INTEGRATION}/review.test.ts`, 'is refused when no model is configured'),
+          ...proof(
+            `${UNIT}/claude-single-importer.test.ts`,
+            'is imported by the Claude adapter only',
+          ),
+        ],
+      },
+    ],
+    open: [
+      'The allow-list of agent products, models and endpoints per installation and project (AI-10) belongs to release 1 and is not built. Today the endpoint is the one of the installation, and it is recorded with every call.',
+    ],
+  },
+  {
+    id: 'compromised-dependency',
+    threat: 'A compromised dependency or image',
+    attacks: [
+      {
+        attack: 'A package ECF builds on is replaced by another under the same name',
+        refusedBy: [
+          ...proof(
+            `${UNIT}/cloud-alm-single-importer.test.ts`,
+            'is installed from a released tarball whose hash the lock file pins',
+          ),
+          ...proof(`${CORE}/architecture.test.ts`, 'imports only its own files and Node built-ins'),
+        ],
+      },
+    ],
+    open: [
+      'The pipelines ECF delivers (runner/github/workflows) name the actions of others by version tag, not by commit, so a moved tag changes what runs. The pipeline of ECF itself pins by commit.',
+      'The image of the step runner, pinned by digest, is not built: jobs install the agent product at a version the pipeline names.',
+      'A bill of materials and provenance for a release are not produced.',
+    ],
+  },
+  {
+    id: 'open-surface',
+    threat: 'The backend is asked without a sign-in, or by a person without the role',
+    attacks: [
+      {
+        attack: 'A request without a sign-in, or with a user ECF does not know',
+        refusedBy: [
+          ...proof(
+            `${INTEGRATION}/security.test.ts`,
+            'gets nothing from any service: no data, no description of the data, no action',
+            'reaches only the addresses that are meant to be open, and none of them tells anything',
+          ),
+          ...proof(
+            `${INTEGRATION}/audit-service.test.ts`,
+            'answers the readiness check without sign-in and without detail',
+            'does not expose the internal tasks over HTTP',
+          ),
+          ...proof(`${INTEGRATION}/review.test.ts`, 'leads to the run, and to nothing else'),
+        ],
+      },
+      {
+        attack: 'The backend runs on a platform with the users of the configuration file',
+        refusedBy: [
+          ...proof(
+            `${UNIT}/start-up-checks.test.ts`,
+            'refuses the development sign-in on a platform',
+          ),
+          ...proof(
+            `${UNIT}/production-profile.test.ts`,
+            'signs people in through the identity service, and knows no user of its own',
+            'serves no page that lists its services, and carries no database password',
+          ),
+        ],
+      },
+      {
+        attack: 'A person uses what belongs to another role',
+        refusedBy: [
+          ...proof(
+            `${UNIT}/roles.test.ts`,
+            'has no service that is open without a role',
+            'are the only roles a service asks for',
+          ),
+          ...proof(`${INTEGRATION}/audit-service.test.ts`, 'shows the record to nobody else'),
+          ...proof(
+            `${INTEGRATION}/templates.test.ts`,
+            'is for process owners, not for administrators',
+          ),
+          ...proof(
+            `${INTEGRATION}/git.test.ts`,
+            'is not connected when ECF does not reach it, and not by someone else',
+          ),
+        ],
+      },
+      {
+        attack: 'A person writes rows directly instead of through an action',
+        refusedBy: proof(
+          `${INTEGRATION}/security.test.ts`,
+          'take no row from anyone: what they show is changed by actions only',
+          'do not let a row be written through the row it belongs to',
+        ),
+      },
+      {
+        attack: "A person reads what is another person's, or more of a repository than ECF shows",
+        refusedBy: [
+          ...proof(
+            `${INTEGRATION}/run-views.test.ts`,
+            'tells a person what waits for them and what failed, and nobody else',
+            'keeps what a person chose, per person, and refuses what does not exist',
+            'shows a file of the feature as the main branch holds it, with its versions',
+          ),
+          ...proof(
+            `${INTEGRATION}/security.test.ts`,
+            'only ever narrows what is shown: a name that is none is no name',
+          ),
+        ],
+      },
+      {
+        attack:
+          'A foreign script, a frame around the UI, or a path that leaves the folder of the UI',
+        refusedBy: proof(
+          `${INTEGRATION}/security.test.ts`,
+          'come with the policy that keeps foreign scripts and frames out',
+          'are the files of the UI only: no path leaves its folder',
+        ),
+      },
+    ],
+    open: [
+      'Which projects a person may see is not limited: every signed-in person with a role reads every connected project. Access per project from the Cloud ALM team (D30) belongs to release 1. The project selector of the UI is a filter, not a protection.',
+      'Sign-in through the application router with XSUAA, its CSRF protection and its session handling are not deployed and not tested.',
+    ],
+  },
+  {
+    id: 'changed-record',
+    threat: 'The audit record is changed afterwards',
+    attacks: [
+      {
+        attack: 'An event is changed, removed, or inserted out of order, in the database itself',
+        refusedBy: [
+          ...proof(
+            `${INTEGRATION}/audit-store.test.ts`,
+            'refuses in the database to change, delete or empty the record',
+            'refuses in the database an event that does not continue the chain',
+            'keeps one chain when many transactions append at the same time',
+          ),
+          ...proof(
+            `${UNIT}/audit-single-writer.test.ts`,
+            'is named in the backend by the audit store only',
+          ),
+        ],
+      },
+      {
+        attack: 'The record is written or changed through a service',
+        refusedBy: proof(
+          `${INTEGRATION}/audit-service.test.ts`,
+          'offers no way to write the record, not even to an auditor',
+        ),
+      },
+    ],
+    open: [
+      'The owner of the database can remove the newest events, and the shorter chain still verifies (architecture 8.4). Comparing with a copy outside the database comes with release 1.',
+    ],
+  },
+  {
+    id: 'foreign-objects',
+    threat: 'A deployment changes what does not belong to the change',
+    attacks: [
+      {
+        attack:
+          'An object of another package, of another open run, or of another transport request',
+        refusedBy: [
+          ...proof(
+            'packages/abap-deploy/test/deploy.test.ts',
+            'writes nothing when an object is in another package in the system',
+            'refuses to overwrite a part that was changed since it was read',
+            'is refused when another request holds an object it would change or delete',
+            'does not delete what an object outside the revision uses',
+          ),
+          ...proof(
+            'packages/abap-deploy/test/plan.test.ts',
+            'refuses an object that moved to another package',
+          ),
+          ...proof(
+            `${INTEGRATION}/system-check.test.ts`,
+            'refuses to deploy over what another open run has deployed there',
+          ),
+        ],
+      },
+      {
+        attack: 'A system whose role nobody named is used as a sandbox',
+        refusedBy: proof(
+          `${UNIT}/sap-systems.test.ts`,
+          'do not include a system whose role is not said: ECF does not guess what a sandbox is',
+        ),
+      },
+    ],
+  },
+];
