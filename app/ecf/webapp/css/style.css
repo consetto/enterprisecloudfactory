@@ -9,8 +9,33 @@ body {
   margin: 0 0.5rem 0 0.25rem;
 }
 
+.ecfLogo {
+  cursor: pointer;
+}
+
 .ecfUser {
   margin: 0 0.5rem;
+  cursor: pointer;
+}
+
+.ecfUserRoles {
+  color: var(--sapContent_LabelColor);
+}
+
+.ecfProject {
+  margin: 0 0.5rem;
+}
+
+/* The settings: the areas on the left, the area chosen beside them. */
+.ecfSettingsAreas {
+  width: 12rem;
+  flex: none;
+  border-right: 1px solid var(--sapList_BorderColor);
+}
+
+.ecfSettingsArea {
+  flex: 1;
+  min-width: 0;
 }
 
 /* The diff view */

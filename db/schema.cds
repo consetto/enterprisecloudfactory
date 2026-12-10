@@ -694,3 +694,16 @@ entity Settings {
       changedAt : Timestamp   not null;
       changedBy : String(255) not null;
 }
+
+/**
+ * What a person chose for the UI (requirements D58): kept per user, so that it follows them to
+ * another browser. Nothing here grants or decides anything.
+ */
+entity UserSettings {
+  key user      : String(255);
+      /** `device`, `light`, `dark`, `contrast-black` or `contrast-white`. */
+      theme     : String(20)  not null default 'device';
+      /** The project the views are scoped to, or none for all projects. */
+      project   : String(36);
+      changedAt : Timestamp   not null;
+}

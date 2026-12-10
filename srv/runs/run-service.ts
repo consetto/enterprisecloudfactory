@@ -14,7 +14,8 @@ import { gitProvider, workItemPort } from '../ports.ts';
 import { readRunnerJobs } from '../runner/generation.ts';
 import { templateOfRevision } from '../templates/templates.ts';
 import { changeOfRun } from '../ui/change.ts';
-import { registerRunViews } from '../ui/run-views.ts';
+import { overviewFor, registerRunViews } from '../ui/run-views.ts';
+import { projectScope, saveSettings, settingsOf } from '../ui/settings.ts';
 import { nameFeatureOfRun, SEVERAL_FEATURES } from '../workitems/feature.ts';
 import { runStep } from './steps.ts';
 import { applyRunEvent, type RunRow } from './store.ts';
@@ -30,7 +31,7 @@ export class RunService extends cds.ApplicationService {
       this.run(cds.ql.SELECT.one.from('RunService.Runs').where({ ID }));
     registerRunViews(this);
 
-    this.on('me', (req) => ({
+    this.on('me', async (req) => ({
       id: req.user.id,
       roles: [
         'Viewer',
@@ -40,7 +41,19 @@ export class RunService extends cds.ApplicationService {
         'Administrator',
         'Auditor',
       ].filter((role) => req.user.is(role)),
+      ...(await settingsOf(req.user.id)),
     }));
+
+    this.on('saveSettings', async (req) => {
+      const kept = await saveSettings(
+        req.user.id,
+        req.data as { theme: unknown; project: unknown },
+      );
+      if ('problem' in kept) return req.reject(400, kept.problem);
+      return kept;
+    });
+
+    this.on('overview', (req) => overviewFor(req.user, projectScope(req)));
 
     this.on('change', 'Runs', async (req) => {
       const [{ ID }] = req.params as [{ ID: string }];

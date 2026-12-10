@@ -183,23 +183,82 @@ afterAll(async () => {
 });
 
 describe('the UI of ECF in a browser', () => {
-  it('shows each person the runs that wait for them, and all that wait', async () => {
+  it('starts with a tile per area, and shows each person the runs that wait for them', async () => {
     const approver = await signedIn('approver');
     await approver.page.goto(`${base}/ui/`);
+    // The home page: what waits for me, and what waits at all.
+    const work = approver.page.locator('.sapMGT').filter({ hasText: 'My work' });
+    await work.getByText('2 waiting in all').waitFor();
+    expect(await work.locator('.sapMNC').getAttribute('aria-label')).toMatch(/^1\b/);
+    await approver.page
+      .locator('.sapMGT')
+      .filter({ hasText: 'Runs' })
+      .getByText('1 failed')
+      .waitFor();
+    await work.click();
     await approver.page.getByText('For me (1)').waitFor();
     await approver.page.getByText('Net amount of an invoice').first().waitFor();
     expect(await approver.page.getByText('Tax of an order').count()).toBe(0);
-    await approver.page.getByText('Signed in as approver').waitFor();
     await approver.page.getByText('All waiting (2)').click();
     await approver.page.getByText('Tax of an order').first().waitFor();
+    // Who is signed in, in the menu of the person.
+    await approver.page.locator('.ecfUser').click();
+    await approver.page.getByText('approver', { exact: true }).waitFor();
+    await approver.page.getByText('Approver', { exact: true }).waitFor();
     await approver.context.close();
 
     const contributor = await signedIn('contributor');
-    await contributor.page.goto(`${base}/ui/`);
+    await contributor.page.goto(`${base}/ui/#/Work`);
     await contributor.page.getByText('For me (1)').waitFor();
     await contributor.page.getByText('Tax of an order').first().waitFor();
     await contributor.page.getByText('Repair the failed step').first().waitFor();
     await contributor.context.close();
+  });
+
+  it('keeps the theme a person chooses, and scopes every page to the project chosen', async () => {
+    const { context, page } = await signedIn('auditor');
+    await page.goto(`${base}/ui/`);
+    const work = page.locator('.sapMGT').filter({ hasText: 'My work' });
+    await work.getByText('2 waiting in all').waitFor();
+    await page.locator('html.sapUiTheme-sap_horizon').waitFor();
+
+    // The settings are in the menu of the person. A choice shows at once and is kept on "Save".
+    await page.locator('.ecfUser').click();
+    await page.getByText('Settings', { exact: true }).click();
+    await page.getByText('High contrast black', { exact: true }).click();
+    await page.locator('html.sapUiTheme-sap_horizon_hcb').waitFor();
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    await page.locator('html.sapUiTheme-sap_horizon').waitFor();
+    await page.locator('.ecfUser').click();
+    await page.getByText('Settings', { exact: true }).click();
+    await page.getByText('Dark', { exact: true }).click();
+    await page.getByRole('button', { name: 'Save' }).click();
+    await page.locator('html.sapUiTheme-sap_horizon_dark').waitFor();
+    await until(
+      async () => (await GET(`${RUNS}/me()`, as('auditor'))).data.theme === 'dark',
+      'the theme to be kept',
+    );
+
+    // The project: the numbers of the tiles and the lists follow it.
+    await page.locator('.ecfProject').click();
+    await page.getByRole('option', { name: 'Project 1', exact: true }).click();
+    await work.getByText('1 waiting in all').waitFor();
+    await work.click();
+    await page.getByText('All waiting (1)').click();
+    await page.getByText('Net amount of an invoice').first().waitFor();
+    expect(await page.getByText('Tax of an order').count()).toBe(0);
+
+    // Both are kept in ECF: the page starts with them the next time, in any browser.
+    await context.close();
+    const again = await signedIn('auditor');
+    await again.page.goto(`${base}/ui/`);
+    await again.page.locator('html.sapUiTheme-sap_horizon_dark').waitFor();
+    await again.page
+      .locator('.sapMGT')
+      .filter({ hasText: 'My work' })
+      .getByText('1 waiting in all')
+      .waitFor();
+    await again.context.close();
   });
 
   it('offers on the page of a run what the person may do now, and does it', async () => {

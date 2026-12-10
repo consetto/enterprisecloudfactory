@@ -1,0 +1,41 @@
+<mvc:View xmlns:mvc="sap.ui.core.mvc" xmlns="sap.m" controllerName="ecf.ui.ext.Home">
+  <Page id="home" showHeader="false">
+    <VBox id="homeBox" class="sapUiMediumMargin">
+      <Title id="homeTitle" text="{i18n>homeTitle}" level="H2" titleStyle="H3" />
+      <HBox id="tiles" wrap="Wrap" class="sapUiSmallMarginTop">
+        <GenericTile
+          id="tileWork"
+          class="sapUiSmallMarginEnd sapUiSmallMarginBottom"
+          header="{i18n>navWork}"
+          subheader="{i18n>tileWorkSub}"
+          press=".onWork"
+        >
+          <TileContent id="tileWorkContent" footer="{home>/workFooter}">
+            <NumericContent
+              id="tileWorkNumber"
+              value="{home>/forMe}"
+              valueColor="{= ${home>/forMe} > 0 ? 'Critical' : 'Neutral' }"
+              withMargin="false"
+            />
+          </TileContent>
+        </GenericTile>
+        <GenericTile
+          id="tileRuns"
+          class="sapUiSmallMarginEnd sapUiSmallMarginBottom"
+          header="{i18n>navRuns}"
+          subheader="{i18n>tileRunsSub}"
+          press=".onRuns"
+        >
+          <TileContent id="tileRunsContent" footer="{home>/runsFooter}">
+            <NumericContent
+              id="tileRunsNumber"
+              value="{home>/active}"
+              valueColor="{= ${home>/failed} > 0 ? 'Error' : 'Neutral' }"
+              withMargin="false"
+            />
+          </TileContent>
+        </GenericTile>
+      </HBox>
+    </VBox>
+  </Page>
+</mvc:View>

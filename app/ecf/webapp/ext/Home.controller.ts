@@ -1,0 +1,76 @@
+import type ResourceBundle from 'sap/base/i18n/ResourceBundle';
+import PageController from 'sap/fe/core/PageController';
+import EventBus from 'sap/ui/core/EventBus';
+import JSONModel from 'sap/ui/model/json/JSONModel';
+import type ResourceModel from 'sap/ui/model/resource/ResourceModel';
+import scope from '../scope';
+
+const SERVICE = '/odata/v4/run/';
+/** How often the numbers are read again while the person looks at the home page. */
+const EVERY_MS = 30_000;
+
+interface Overview {
+  forMe: number;
+  waiting: number;
+  active: number;
+  failed: number;
+}
+
+const atHome = () => /^#?\/?(\?.*)?$/.test(window.location.hash);
+
+/**
+ * The home page (requirements UI-03, D58): a tile per area, with the number that says whether
+ * there is something to do. The numbers follow the project the frame of the page is set to.
+ *
+ * @namespace ecf.ui.ext
+ */
+export default class HomeController extends PageController {
+  private text(key: string, ...values: string[]): string {
+    const texts = (
+      this.getAppComponent().getModel('i18n') as ResourceModel
+    ).getResourceBundle() as ResourceBundle;
+    return texts.getText(key, values) ?? key;
+  }
+
+  onInit(): void {
+    super.onInit();
+    this.getView()?.setModel(
+      new JSONModel({ forMe: 0, active: 0, failed: 0, workFooter: '', runsFooter: '' }),
+      'home',
+    );
+    void this.load();
+    // The page stays alive when the person leaves it: each visit reads the numbers again.
+    window.addEventListener('hashchange', () => {
+      if (atHome()) void this.load();
+    });
+    EventBus.getInstance().subscribe('ecf', 'scope', () => void this.load());
+    window.setInterval(() => {
+      if (atHome() && !document.hidden) void this.load();
+    }, EVERY_MS);
+  }
+
+  private async load(): Promise<void> {
+    const model = this.getView()?.getModel('home') as JSONModel | undefined;
+    if (!model) return;
+    try {
+      const answer = await fetch(`${SERVICE}overview()`, { headers: scope.fetchHeaders() });
+      if (!answer.ok) return;
+      const numbers = (await answer.json()) as Overview;
+      model.setData({
+        ...numbers,
+        workFooter: this.text('tileWorkFooter', String(numbers.waiting)),
+        runsFooter: numbers.failed > 0 ? this.text('tileRunsFailed', String(numbers.failed)) : '',
+      });
+    } catch {
+      // The numbers stay as they were: the lists behind the tiles say what is there.
+    }
+  }
+
+  onWork(): void {
+    window.location.hash = '/Work';
+  }
+
+  onRuns(): void {
+    window.location.hash = '/Runs';
+  }
+}

@@ -57,7 +57,8 @@
     "routing": {
       "config": {},
       "routes": [
-        { "pattern": ":?query:", "name": "Work", "target": "Work" },
+        { "pattern": ":?query:", "name": "Home", "target": "Home" },
+        { "pattern": "Work:?query:", "name": "Work", "target": "Work" },
         { "pattern": "Runs:?query:", "name": "RunsList", "target": "RunsList" },
         { "pattern": "Runs({key}):?query:", "name": "RunPage", "target": "RunPage" },
         { "pattern": "Runs({key})/change:?query:", "name": "RunChange", "target": "RunChange" },
@@ -68,10 +69,17 @@
         }
       ],
       "targets": {
+        "Home": {
+          "type": "Component",
+          "id": "Home",
+          "name": "sap.fe.core.fpm",
+          "options": { "settings": { "viewName": "ecf.ui.ext.Home", "contextPath": "/Runs" } }
+        },
         "Work": {
           "type": "Component",
           "id": "Work",
           "name": "sap.fe.templates.ListReport",
+          "contextPattern": "",
           "options": {
             "settings": {
               "contextPath": "/Runs",

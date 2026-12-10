@@ -209,10 +209,34 @@ service RunService {
           project.name as project
     };
 
-  /** Who is signed in, and with which roles of ECF: the UI shows it and nothing depends on it. */
+  /**
+   * Who is signed in, with which roles of ECF, and what they chose for the UI: the UI shows it
+   * and nothing depends on it.
+   */
   function me() returns {
-    id    : String(255);
-    roles : many String(20);
+    id      : String(255);
+    roles   : many String(20);
+    /** `device`, `light`, `dark`, `contrast-black` or `contrast-white`. */
+    theme   : String(20);
+    /** The project the views are scoped to, or nothing for all projects. */
+    project : String(36);
+  };
+
+  /** Keeps what the signed-in person chose for the UI (requirements D58). */
+  action saveSettings(theme : String(20) not null, project : String(36)) returns {
+    theme   : String(20);
+    project : String(36);
+  };
+
+  /**
+   * The numbers of the home page, for the person who asks, in the project the request is scoped
+   * to: the runs that wait for them, that wait for anybody, that are not ended, that failed.
+   */
+  function overview() returns {
+    forMe   : Integer;
+    waiting : Integer;
+    active  : Integer;
+    failed  : Integer;
   };
 }
 

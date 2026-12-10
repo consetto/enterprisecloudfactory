@@ -233,6 +233,99 @@ describe('a run as the views read it', () => {
   });
 });
 
+describe('the frame of the UI', () => {
+  const me = async (user: string) => (await GET(`${RUNS}/me()`, as(user))).data;
+  const scoped = (user: string, project: string) => ({
+    ...as(user),
+    headers: { 'ECF-Project': project },
+  });
+
+  it('keeps what a person chose, per person, and refuses what does not exist', async () => {
+    const at = await run('passed');
+    expect(await me('auditor')).toMatchObject({ id: 'auditor', theme: 'device', project: null });
+    const { data } = await POST(
+      `${RUNS}/saveSettings`,
+      { theme: 'dark', project: at.item.projectId },
+      as('auditor'),
+    );
+    expect(data).toMatchObject({ theme: 'dark', project: at.item.projectId });
+    expect(await me('auditor')).toMatchObject({ theme: 'dark', project: at.item.projectId });
+    expect(await me('viewer')).toMatchObject({ theme: 'device', project: null });
+
+    await expect(
+      POST(`${RUNS}/saveSettings`, { theme: 'pink', project: null }, as('auditor')),
+    ).rejects.toMatchObject({ response: { status: 400 } });
+    await expect(
+      POST(`${RUNS}/saveSettings`, { theme: 'light', project: 'no-such-project' }, as('auditor')),
+    ).rejects.toMatchObject({ response: { status: 400 } });
+    // All projects again.
+    await POST(`${RUNS}/saveSettings`, { theme: 'contrast-black', project: null }, as('auditor'));
+    expect(await me('auditor')).toMatchObject({ theme: 'contrast-black', project: null });
+  });
+
+  it('counts for the home page what the lists show, for who asks and in the project named', async () => {
+    const approval = await run('passed');
+    const repair = await run('fail');
+    const numbers = async (user: string, project: string) =>
+      (await GET(`${RUNS}/overview()`, scoped(user, project))).data;
+    expect(await numbers('approver', approval.item.projectId)).toMatchObject({
+      forMe: 1,
+      waiting: 1,
+      active: 1,
+      failed: 0,
+    });
+    expect(await numbers('approver', repair.item.projectId)).toMatchObject({
+      forMe: 0,
+      waiting: 1,
+      active: 1,
+      failed: 1,
+    });
+    expect(await numbers('contributor', repair.item.projectId)).toMatchObject({ forMe: 1 });
+    // Without a project: everything, so at least both.
+    const all = (await GET(`${RUNS}/overview()`, as('viewer'))).data;
+    expect(all.waiting).toBeGreaterThanOrEqual(2);
+    expect(all.forMe).toBe(0);
+  });
+
+  it('scopes a list to the project the UI names, and still opens one run by its key', async () => {
+    const first = await run('passed');
+    const second = await run('passed');
+    const ids = async (config: object, query = '') =>
+      ((await GET(`${RUNS}/Runs?$select=ID,displayId${query}`, config)).data.value as Run[]).map(
+        (row) => row.displayId,
+      );
+    expect(await ids(scoped('viewer', first.item.projectId))).toEqual([first.item.displayId]);
+    expect(
+      await ids(
+        scoped('approver', second.item.projectId),
+        `&$filter=${encodeURIComponent('forMe eq true and waiting eq true')}`,
+      ),
+    ).toEqual([second.item.displayId]);
+    const everything = await ids(as('viewer'));
+    expect(everything).toEqual(
+      expect.arrayContaining([first.item.displayId, second.item.displayId]),
+    );
+    // The count of a list follows the scope as well.
+    const counted = await GET(`${RUNS}/Runs/$count`, scoped('viewer', first.item.projectId));
+    expect(Number(counted.data)).toBe(1);
+    // A run of another project, by its key.
+    const other = await GET(
+      `${RUNS}/Runs(${second.run.ID})`,
+      scoped('viewer', first.item.projectId),
+    );
+    expect(other.data.displayId).toBe(second.item.displayId);
+    // The UI reads in batches: the header of the batch scopes the reads in it.
+    const batch = await POST(
+      `${RUNS}/$batch`,
+      { requests: [{ id: '1', method: 'GET', url: 'Runs?$select=displayId', headers: {} }] },
+      scoped('viewer', first.item.projectId),
+    );
+    expect((batch.data.responses[0].body.value as Run[]).map((row) => row.displayId)).toEqual([
+      first.item.displayId,
+    ]);
+  });
+});
+
 describe('the change of a run for the diff view', () => {
   const changeOf = async (id: string) =>
     JSON.parse((await GET(`${RUNS}/Runs(${id})/change()`, as('viewer'))).data.value as string);

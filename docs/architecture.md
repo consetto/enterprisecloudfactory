@@ -1272,6 +1272,25 @@ iterations (UI-13); translations; a link from a finding of the AI review in the 
 its line. The product owner confirmed on 2026-12-09 that the default address opens a
 requirement in Cloud ALM; the default address of a feature is not verified.
 
+### 7.17 The UI after the first milestone
+
+Decided on 2026-12-10 (requirements D58; section 11, points 102 to 108) and built in slices.
+This section grows with them.
+
+**Slice 1: home page, settings, project scope (built on 2026-12-10).**
+
+| Part | How it is built |
+| --- | --- |
+| Home page | A page of ECF's own in the Fiori elements application (`ext/Home`), at the empty address. A tile per area with a number: "My work" shows what waits for the person and, below, what waits at all; "Runs" shows the runs that are not ended and how many failed. The numbers come from one function of the run service, `overview()`, which counts over the same view of the runs the lists read, so a tile and the list behind it agree. They are read again every 30 seconds while the page is shown. The work list moved to `#/Work`. Tiles for requirements, features and pull requests come with their slices. |
+| Header | The mark and name of ECF, the entries, the project selector, and the person as an avatar with their initials. The avatar opens a menu with the name, the roles, "Settings" and "About", as in Cloud ALM. |
+| Settings | A dialog with areas on the left; so far "Appearance" with the theme: as the device, light, dark, high contrast black, high contrast white (UI-02). A choice shows at once and is kept on "Save". |
+| Where a choice is kept | In ECF, per user (`UserSettings`: theme and project), written with `saveSettings` and returned by `me()`, so it follows the person to another browser. The browser keeps a copy of the theme only so that the page does not start in another one. |
+| Project scope | The selector offers "All projects" and the connected projects. The UI names the chosen project in a header of every request, `ECF-Project`; the backend narrows lists and numbers to it. One run read by its key is shown whatever the selector says, so that a link never leads nowhere. A request without the header is not scoped, so other clients of the interface see what they saw. The scope only narrows what a person may read anyway. |
+
+Fiori elements derives the binding of a page from the pattern of its route; a list at an
+address that is no entity set, such as `#/Work`, needs `contextPattern: ""` on its target, or
+the framework asks the backend for a resource of that name.
+
 ## 8. Cross-cutting concepts
 
 ### 8.1 Security architecture
@@ -1846,6 +1865,13 @@ Settled while building the deployment step:
 | 99 | **Trying a change while the agent works** (confirmed on 2026-12-09; point 23, D46). The job would have to call the backend, which needs an address the pipeline reaches and the identity token of the job. | Not now; after the deployment of ECF (package 11). Until then the system's findings reach the agent through the sandbox check and the return of the run. |
 | 100 | **An ATC variant that has nothing for an object type** (found in the real test, confirmed on 2026-12-10). With the classic variant `DEFAULT`, A4H reports no processed object for a CDS view; the check counts as not run and the stage never passes. | The template can name object types the ATC is left out for (`atcExcept: [DDLS]`). ECF does not ask the system for these objects and lists them as left out, never as passed. A setting that lets any check that did not run pass on was not built: ECF cannot tell "nothing to check" from "the run broke". |
 | 101 | **An agent that changes nothing** (found in the real test, confirmed on 2026-12-10). Sent back with findings of the ATC, the agent changed no file and said why: the findings came from what the approved design accepts. ECF refused the empty change, and what the agent said was only in the log of the pipeline. | The step still fails, because a person has to decide. The reason of the step now holds what the agent said, and its account is kept with the step, as for a change that was refused for another reason. |
+| 102 | **Themes** (confirmed on 2026-12-10; UI-02). | Light, dark and the two high-contrast Horizon themes, or "as my device". Kept per user in ECF, so the choice follows the person to another browser. The code editor follows the theme. |
+| 103 | **Notifications in the UI** (confirmed on 2026-12-10; RUN-06). ECF sent none so far. | A bell in the header with a list: a decision waits for me, a run I answer for failed, a time limit is close. The settings switch each kind on or off. Email follows with the deployment, which brings a mail service. |
+| 104 | **The requirement page is read-only** (confirmed on 2026-12-10; UI-05). | ECF shows the Cloud ALM data with its "as of" time and a link to Cloud ALM; a requirement is changed in Cloud ALM. The actions on the page are ECF's own, such as starting a run. |
+| 105 | **Which requirements and features are listed** (confirmed on 2026-12-10). | All that ECF reads from the connected projects, with a column for the ECF state and a filter "with ECF activity". The lists can be filtered by project, and follow the project selector of the header. |
+| 106 | **What "versions" of a feature's code are** (confirmed on 2026-12-10). | The files changed for the feature, each with its source as the main branch holds it and its commits. Any two versions can be compared in the diff view. ECF knows only code that went through its runs. |
+| 107 | **Which pull requests are listed** (confirmed on 2026-12-10). | Those of ECF's runs, open ones first, with the state of the checks and who must act. Reading all pull requests of the repositories may follow. |
+| 108 | **The project selector** (confirmed on 2026-12-10; UI-03). | In the header, with "All projects" as the default. It scopes the numbers of the tiles and every list. |
 
 Chosen while building the generating step, within these points and for the product owner to
 see: the change travels from the job as the changed files with their whole content, and ECF

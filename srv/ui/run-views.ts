@@ -5,6 +5,7 @@
  * whether it waits for that person.
  */
 import cds from '@sap/cds';
+import { projectScope } from './settings.ts';
 
 const STATES = 'ecf.WorkItemStates';
 const STEPS = 'ecf.StepExecutions';
@@ -108,6 +109,38 @@ const first = <T>(rows: readonly T[], key: (row: T) => string): Map<string, T> =
   return map;
 };
 
+/** The condition "belongs to this project", joined to what was asked. */
+const inProject = (where: Token[] | undefined, project: string): Token[] => {
+  const scope: Token[] = [{ ref: ['project_ID'] }, '=', { val: project }];
+  return where && where.length > 0 ? [{ xpr: where }, 'and', ...scope] : scope;
+};
+
+/**
+ * The numbers of the home page for a person (requirements D58): counted over the runs as the
+ * views show them, so that a tile and the list behind it agree.
+ */
+export async function overviewFor(
+  user: cds.User,
+  project: string | null,
+): Promise<{ forMe: number; waiting: number; active: number; failed: number }> {
+  const count = async (where: Token[]): Promise<number> => {
+    const query = cds.ql.SELECT.one.from('RunService.Runs').columns('count(*) as n');
+    (query as unknown as { SELECT: { where: Token[] } }).SELECT.where = project
+      ? inProject(where, project)
+      : where;
+    const row = (await cds.tx(() => query)) as { n?: number | string } | undefined;
+    return Number(row?.n ?? 0);
+  };
+  const waiting: Token[] = [{ ref: ['waiting'] }, '=', { val: true }];
+  const [forMe, all, active, failed] = await Promise.all([
+    count([...waiting, 'and', forPerson(user)]),
+    count(waiting),
+    count([{ ref: ['status'] }, 'not', 'in', { list: ENDED.map((val) => ({ val })) }]),
+    count([{ ref: ['status'] }, '=', { val: 'failed' }]),
+  ]);
+  return { forMe, waiting: all, active, failed };
+}
+
 /** Registers the reading of runs for the views on the run service. */
 export function registerRunViews(service: cds.ApplicationService): void {
   service.before('READ', 'Runs', (req) => {
@@ -126,13 +159,17 @@ export function registerRunViews(service: cds.ApplicationService): void {
     const missing =
       !asked.columns || named.has('*') || !plain ? [] : NEEDED.filter((name) => !named.has(name));
     const filtered = JSON.stringify(asked.where ?? []).includes('"forMe"');
-    if (missing.length === 0 && !filtered) return;
+    // A list is scoped to the project the UI names. One run, read by its key, is shown
+    // whatever the selector says: a link to it must not lead nowhere.
+    const project = (req.params ?? []).length === 0 ? projectScope(req) : null;
+    if (missing.length === 0 && !filtered && !project) return;
     // The query is changed in a copy: what CAP parsed from an address is not ECF's to change,
     // and may serve the next request with the same address, of another person.
     const copy = (cds.ql as unknown as { clone(query: unknown): unknown }).clone;
     const query = copy(req.query) as Select;
     const select = query.SELECT as NonNullable<Select['SELECT']>;
     if (asked.where && filtered) select.where = answerForMe(asked.where, req.user);
+    if (project) select.where = inProject(select.where, project);
     if (asked.columns && missing.length > 0) {
       select.columns = [...asked.columns, ...missing.map((name) => ({ ref: [name] }))];
     }
