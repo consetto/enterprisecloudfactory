@@ -14,6 +14,8 @@ interface Overview {
   waiting: number;
   active: number;
   failed: number;
+  requirements: number;
+  requirementsInWork: number;
 }
 
 const atHome = () => /^#?\/?(\?.*)?$/.test(window.location.hash);
@@ -35,7 +37,15 @@ export default class HomeController extends PageController {
   onInit(): void {
     super.onInit();
     this.getView()?.setModel(
-      new JSONModel({ forMe: 0, active: 0, failed: 0, workFooter: '', runsFooter: '' }),
+      new JSONModel({
+        forMe: 0,
+        active: 0,
+        failed: 0,
+        requirementsInWork: 0,
+        workFooter: '',
+        runsFooter: '',
+        requirementsFooter: '',
+      }),
       'home',
     );
     void this.load();
@@ -60,6 +70,7 @@ export default class HomeController extends PageController {
         ...numbers,
         workFooter: this.text('tileWorkFooter', String(numbers.waiting)),
         runsFooter: numbers.failed > 0 ? this.text('tileRunsFailed', String(numbers.failed)) : '',
+        requirementsFooter: this.text('tileRequirementsFooter', String(numbers.requirements)),
       });
     } catch {
       // The numbers stay as they were: the lists behind the tiles say what is there.
@@ -72,5 +83,9 @@ export default class HomeController extends PageController {
 
   onRuns(): void {
     window.location.hash = '/Runs';
+  }
+
+  onRequirements(): void {
+    window.location.hash = '/Requirements';
   }
 }

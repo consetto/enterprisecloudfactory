@@ -26,6 +26,42 @@ body {
   margin: 0 0.5rem;
 }
 
+/* The page of a requirement: blocks of text in a width that reads well. */
+.ecfReq {
+  max-width: 62rem;
+  padding: 1rem 2rem 2rem;
+}
+
+.ecfReqBlock {
+  margin-bottom: 1rem;
+}
+
+.ecfMuted {
+  color: var(--sapContent_LabelColor);
+}
+
+.ecfStep {
+  margin: 0 0 0.5rem;
+}
+
+.ecfStepArrow {
+  margin: 0 0.5rem;
+  color: var(--sapContent_LabelColor);
+}
+
+.ecfLine {
+  padding: 0.25rem 0;
+}
+
+.ecfLineIcon {
+  margin: 0.125rem 0.5rem 0 0;
+  color: var(--sapContent_LabelColor);
+}
+
+.ecfFindingBox {
+  padding: 0.5rem 0;
+}
+
 /* The settings: the areas on the left, the area chosen beside them. */
 .ecfSettingsAreas {
   width: 12rem;

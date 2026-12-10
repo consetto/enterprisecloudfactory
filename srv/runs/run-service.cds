@@ -210,6 +210,100 @@ service RunService {
     };
 
   /**
+   * The requirements ECF has read from the connected projects, each with what ECF did for it
+   * last (requirements D58). The names of Cloud ALM's codes are kept here, in one place.
+   */
+  @readonly
+  entity Requirements as
+    select from ecf.WorkItemStates as w
+    left join ecf.LatestRunStarts as l
+      on  l.kind     = w.kind
+      and l.workItem = w.ID
+    left join ecf.Runs as r
+      on  r.kind      = w.kind
+      and r.workItem  = w.ID
+      and r.startedAt = l.startedAt
+    {
+      key w.ID,
+          w.displayId,
+          w.title,
+          w.project,
+          w.status,
+          w.subStatus,
+          w.approvalState,
+          w.priority,
+          w.assignee,
+          w.lastSeenAt,
+          /** The status in words: the finer one where Cloud ALM gives it. */
+          case coalesce(w.subStatus, w.status)
+            when 'CREATED'        then 'Created'
+            when 'IN_PLANNING'    then 'In Planning'
+            when 'TO_BE_APPROVED' then 'To Be Approved'
+            when 'IN_REALIZATION' then 'In Realization'
+            when 'NOT_PLANNED'    then 'Not Planned'
+            when 'CIPREQUOPEN'    then 'Open'
+            when 'CIPREQUINP'     then 'In Progress'
+            else coalesce(w.subStatus, w.status)
+          end                                        as statusText   : String(60),
+          case w.approvalState
+            when 'READY_4_APPR' then 'Ready for Approval'
+            when 'APPROVED'     then 'Approved'
+            when 'REJECTED'     then 'Rejected'
+            when 'NO_APPR_REQ'  then 'No Approval Required'
+            else w.approvalState
+          end                                        as approvalText : String(60),
+          case w.priority
+            when 10 then 'Very High'
+            when 20 then 'High'
+            when 30 then 'Medium'
+            when 40 then 'Low'
+          end                                        as priorityText : String(20),
+          /** The latest run for the requirement, where ECF worked on it. */
+          r.ID                                       as run          : UUID,
+          r.status                                   as runStatus,
+          r.stage                                    as runStage,
+          coalesce(r.changedAt, r.startedAt)         as runSince     : Timestamp,
+          case when r.ID is null then false else true end as ecfActivity : Boolean,
+          /** Whether a run for it is not ended. */
+          case
+            when r.ID is null then false
+            when r.status in ('completed', 'stopped') then false
+            else true
+          end                                        as ecfOpen      : Boolean,
+          /** What ECF does with it, in plain words. */
+          case r.status
+            when 'awaiting-start'    then 'Waits to be started'
+            when 'awaiting-step'     then 'In work'
+            when 'running'           then 'In work'
+            when 'awaiting-decision' then 'Waits for approval'
+            when 'awaiting-change'   then 'Waits for a change'
+            when 'failed'            then 'Needs attention'
+            when 'paused'            then 'Paused'
+            when 'completed'         then 'Done'
+            when 'stopped'           then 'Stopped'
+          end                                        as ecfState     : String(40),
+          /** 1 red, 2 amber, 3 green, 0 none. */
+          case
+            when r.status = 'failed' then 1
+            when r.status in ('awaiting-start', 'awaiting-decision', 'awaiting-change', 'paused') then 2
+            when r.status = 'completed' then 3
+            else 0
+          end                                        as ecfColour    : Integer,
+          // Filled for each read.
+          virtual null                               as url          : String(500)
+    }
+    where
+          w.kind = 'task'
+      and w.type = 'CALMREQU'
+    actions {
+      /**
+       * What the page of a requirement shows, as JSON: what Cloud ALM says, where the
+       * requirement stands in ECF, the latest review, the features and the runs.
+       */
+      function page() returns LargeString;
+    };
+
+  /**
    * Who is signed in, with which roles of ECF, and what they chose for the UI: the UI shows it
    * and nothing depends on it.
    */
@@ -230,13 +324,17 @@ service RunService {
 
   /**
    * The numbers of the home page, for the person who asks, in the project the request is scoped
-   * to: the runs that wait for them, that wait for anybody, that are not ended, that failed.
+   * to: the runs that wait for them, that wait for anybody, that are not ended, that failed,
+   * and the requirements.
    */
   function overview() returns {
-    forMe   : Integer;
-    waiting : Integer;
-    active  : Integer;
-    failed  : Integer;
+    forMe              : Integer;
+    waiting            : Integer;
+    active             : Integer;
+    failed             : Integer;
+    /** The requirements ECF has read, and those with a run that is not ended. */
+    requirements       : Integer;
+    requirementsInWork : Integer;
   };
 }
 

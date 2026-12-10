@@ -30,6 +30,7 @@ import {
   workItemPort,
 } from './ports.ts';
 import { readinessHandler } from './readiness.ts';
+import { fillListColumns } from './reading/reader.ts';
 import { GenerationExecutor } from './runner/generation.ts';
 import { unsafeSignIn } from './start-up-checks.ts';
 import { configuredDeploymentTargets, configuredSystems } from './systems/connection.ts';
@@ -155,6 +156,16 @@ cds.once('served', async () => {
   const tasks = await cds.connect.to('ReadingTasks');
   await tasks.schedule('readCloudAlm', {}).every(every).as('ecf-cloud-alm-reading');
   LOG.info('scheduled reading of Cloud ALM', { every });
+});
+
+cds.once('served', async () => {
+  // States stored before the lists of the UI had their columns get them now.
+  try {
+    const filled = await fillListColumns();
+    if (filled > 0) LOG.info('filled the list columns of stored work items', { filled });
+  } catch (error) {
+    LOG.warn('the list columns of stored work items could not be filled', error);
+  }
 });
 
 cds.once('served', async () => {

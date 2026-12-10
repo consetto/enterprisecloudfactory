@@ -1,0 +1,346 @@
+<mvc:View
+  xmlns:mvc="sap.ui.core.mvc"
+  xmlns="sap.m"
+  xmlns:core="sap.ui.core"
+  controllerName="ecf.ui.ext.Requirement"
+>
+  <Page id="requirement" title="{page>/heading}" showNavButton="true" navButtonPress=".onBack">
+    <headerContent>
+      <Button id="refresh" icon="sap-icon://refresh" tooltip="{i18n>refresh}" press=".onRefresh" />
+    </headerContent>
+    <content>
+      <VBox id="body" class="ecfReq" visible="{= !${page>/loading} }">
+        <!-- What it is, as Cloud ALM says -->
+        <VBox id="head" class="ecfReqBlock">
+          <Title id="title" text="{page>/requirement/title}" level="H2" titleStyle="H3" wrapping="true" />
+          <HBox id="facts" wrap="Wrap" alignItems="Center" class="sapUiTinyMarginTop">
+            <ObjectStatus
+              id="status"
+              title="{i18n>reqStatus}"
+              text="{page>/requirement/statusText}"
+              class="sapUiMediumMarginEnd"
+            />
+            <ObjectStatus
+              id="approval"
+              title="{i18n>reqApproval}"
+              text="{page>/requirement/approvalText}"
+              visible="{= !!${page>/requirement/approvalText} }"
+              class="sapUiMediumMarginEnd"
+            />
+            <ObjectStatus
+              id="priority"
+              title="{i18n>reqPriority}"
+              text="{page>/requirement/priorityText}"
+              visible="{= !!${page>/requirement/priorityText} }"
+              class="sapUiMediumMarginEnd"
+            />
+            <ObjectStatus
+              id="project"
+              title="{i18n>project}"
+              text="{page>/requirement/project}"
+              class="sapUiMediumMarginEnd"
+            />
+          </HBox>
+          <HBox id="source" wrap="Wrap" alignItems="Center" class="sapUiTinyMarginTop">
+            <Link
+              id="cloudAlm"
+              text="{i18n>openInCloudAlm}"
+              href="{page>/requirement/url}"
+              target="_blank"
+              visible="{= !!${page>/requirement/url} }"
+              class="sapUiSmallMarginEnd"
+            />
+            <Text id="asOf" text="{page>/asOf}" class="ecfMuted" />
+          </HBox>
+        </VBox>
+
+        <!-- Where it stands in ECF -->
+        <Panel id="standing" headerText="{i18n>reqStanding}" class="ecfReqBlock" backgroundDesign="Transparent">
+          <VBox id="none" visible="{= !${page>/progress} }">
+            <Text id="noneText" text="{i18n>reqNoActivity}" />
+            <Button
+              id="start"
+              text="{i18n>reqStart}"
+              type="Emphasized"
+              press=".onStart"
+              visible="{page>/canStart}"
+              class="sapUiSmallMarginTop"
+            />
+          </VBox>
+          <VBox id="some" visible="{= !!${page>/progress} }">
+            <MessageStrip
+              id="forMe"
+              text="{i18n>reqForMe}"
+              type="Warning"
+              showIcon="true"
+              visible="{= ${page>/progress/forMe} === true }"
+              class="sapUiSmallMarginBottom"
+            />
+            <Title id="now" text="{page>/standing}" level="H3" titleStyle="H5" wrapping="true" />
+            <Text
+              id="nowDetail"
+              text="{page>/progress/detail}"
+              visible="{= !!${page>/progress/detail} }"
+              class="sapUiTinyMarginTop"
+            />
+            <Text id="nowSince" text="{page>/since}" class="ecfMuted sapUiTinyMarginTop" />
+            <HBox id="steps" items="{page>/steps}" wrap="Wrap" alignItems="Center" class="sapUiSmallMarginTop">
+              <HBox alignItems="Center" class="ecfStep">
+                <ObjectStatus
+                  text="{page>name}"
+                  icon="{page>icon}"
+                  state="{page>look}"
+                  inverted="{page>strong}"
+                  tooltip="{page>hint}"
+                />
+                <core:Icon
+                  src="sap-icon://navigation-right-arrow"
+                  visible="{= !${page>last} }"
+                  class="ecfStepArrow"
+                  decorative="true"
+                />
+              </HBox>
+            </HBox>
+            <HBox id="go" class="sapUiSmallMarginTop">
+              <Button id="openRun" text="{i18n>reqOpenRun}" press=".onRun" class="sapUiSmallMarginEnd" />
+              <Button
+                id="startAgain"
+                text="{i18n>reqStartAgain}"
+                press=".onStart"
+                visible="{page>/canStart}"
+              />
+            </HBox>
+          </VBox>
+        </Panel>
+
+        <!-- What the review found -->
+        <Panel
+          id="review"
+          headerText="{i18n>reqReview}"
+          class="ecfReqBlock"
+          backgroundDesign="Transparent"
+          visible="{= !!${page>/review} }"
+        >
+          <VBox id="reviewBody">
+            <ObjectStatus
+              id="verdict"
+              text="{page>/review/verdictText}"
+              state="{page>/review/verdictLook}"
+              icon="{page>/review/verdictIcon}"
+              inverted="true"
+            />
+            <Text id="summary" text="{page>/review/summary}" class="sapUiSmallMarginTop" />
+            <Text id="reviewBy" text="{page>/review/by}" class="ecfMuted sapUiTinyMarginTop" />
+
+            <Title
+              id="questionsTitle"
+              text="{i18n>reqQuestions}"
+              level="H4"
+              titleStyle="H6"
+              class="sapUiMediumMarginTop"
+              visible="{= ${page>/review/questions}.length > 0 }"
+            />
+            <List
+              id="questions"
+              items="{page>/review/questions}"
+              showSeparators="None"
+              visible="{= ${page>/review/questions}.length > 0 }"
+            >
+              <CustomListItem>
+                <HBox class="ecfLine">
+                  <core:Icon src="sap-icon://question-mark" class="ecfLineIcon" decorative="true" />
+                  <Text text="{page>}" />
+                </HBox>
+              </CustomListItem>
+            </List>
+
+            <Title
+              id="findingsTitle"
+              text="{i18n>reqFindings}"
+              level="H4"
+              titleStyle="H6"
+              class="sapUiMediumMarginTop"
+              visible="{= ${page>/review/findings}.length > 0 }"
+            />
+            <List
+              id="findings"
+              items="{page>/review/findings}"
+              showSeparators="None"
+              visible="{= ${page>/review/findings}.length > 0 }"
+            >
+              <CustomListItem>
+                <VBox class="ecfLine ecfFindingBox">
+                  <HBox alignItems="Center" wrap="Wrap">
+                    <ObjectStatus text="{page>weight}" state="{page>look}" class="sapUiTinyMarginEnd" />
+                    <Label text="{page>title}" design="Bold" wrapping="true" />
+                  </HBox>
+                  <Text text="{page>detail}" class="sapUiTinyMarginTop" />
+                </VBox>
+              </CustomListItem>
+            </List>
+
+            <Title
+              id="approachTitle"
+              text="{i18n>reqApproach}"
+              level="H4"
+              titleStyle="H6"
+              class="sapUiMediumMarginTop"
+            />
+            <Label id="approach" text="{page>/review/approachText}" design="Bold" wrapping="true" />
+            <Text id="approachWhy" text="{page>/review/approachWhy}" class="sapUiTinyMarginTop" />
+            <List
+              id="toConfirm"
+              headerText="{i18n>reqToConfirm}"
+              items="{page>/review/toConfirm}"
+              showSeparators="None"
+              visible="{= ${page>/review/toConfirm}.length > 0 }"
+              class="sapUiSmallMarginTop"
+            >
+              <CustomListItem>
+                <HBox class="ecfLine">
+                  <core:Icon src="sap-icon://accept" class="ecfLineIcon" decorative="true" />
+                  <Text text="{page>}" />
+                </HBox>
+              </CustomListItem>
+            </List>
+
+            <Panel
+              id="more"
+              headerText="{i18n>reqMore}"
+              expandable="true"
+              expanded="false"
+              backgroundDesign="Transparent"
+              class="sapUiSmallMarginTop"
+            >
+              <VBox id="moreBody">
+                <ObjectStatus id="effort" title="{i18n>reqEffort}" text="{page>/review/effortText}" />
+                <ObjectStatus
+                  id="cleanCore"
+                  title="{i18n>reqCleanCore}"
+                  text="{page>/review/cleanCoreText}"
+                  class="sapUiTinyMarginTop"
+                />
+                <List
+                  id="risks"
+                  headerText="{i18n>reqRisks}"
+                  items="{page>/review/risks}"
+                  showSeparators="None"
+                  visible="{= ${page>/review/risks}.length > 0 }"
+                  class="sapUiSmallMarginTop"
+                >
+                  <CustomListItem><Text text="{page>}" class="ecfLine" /></CustomListItem>
+                </List>
+                <List
+                  id="affected"
+                  headerText="{i18n>reqAffected}"
+                  items="{page>/review/affected}"
+                  showSeparators="None"
+                  visible="{= ${page>/review/affected}.length > 0 }"
+                  class="sapUiSmallMarginTop"
+                >
+                  <CustomListItem><Text text="{page>}" class="ecfLine" /></CustomListItem>
+                </List>
+                <List
+                  id="assumptions"
+                  headerText="{i18n>reqAssumptions}"
+                  items="{page>/review/assumptions}"
+                  showSeparators="None"
+                  visible="{= ${page>/review/assumptions}.length > 0 }"
+                  class="sapUiSmallMarginTop"
+                >
+                  <CustomListItem><Text text="{page>}" class="ecfLine" /></CustomListItem>
+                </List>
+              </VBox>
+            </Panel>
+          </VBox>
+        </Panel>
+
+        <!-- The requirement itself -->
+        <Panel id="description" headerText="{i18n>reqDescription}" class="ecfReqBlock" backgroundDesign="Transparent">
+          <VBox id="descriptionBody">
+            <VBox id="notRead" items="{page>/requirement/notRead}">
+              <MessageStrip text="{page>}" type="Information" showIcon="true" class="sapUiTinyMarginBottom" />
+            </VBox>
+            <Text
+              id="descriptionText"
+              text="{page>/requirement/description}"
+              renderWhitespace="true"
+              visible="{= !!${page>/requirement/description} }"
+            />
+            <Text
+              id="descriptionEmpty"
+              text="{i18n>reqNoDescription}"
+              class="ecfMuted"
+              visible="{= ${page>/requirement/description} === '' }"
+            />
+            <List
+              id="documents"
+              headerText="{i18n>reqDocuments}"
+              items="{page>/requirement/documents}"
+              showSeparators="None"
+              visible="{= ${page>/requirement/documents}.length > 0 }"
+              class="sapUiSmallMarginTop"
+            >
+              <StandardListItem title="{page>title}" description="{page>displayId}" />
+            </List>
+            <List
+              id="links"
+              headerText="{i18n>reqLinks}"
+              items="{page>/requirement/links}"
+              showSeparators="None"
+              visible="{= ${page>/requirement/links}.length > 0 }"
+              class="sapUiSmallMarginTop"
+            >
+              <CustomListItem>
+                <Link text="{page>name}" href="{page>url}" target="_blank" class="ecfLine" />
+              </CustomListItem>
+            </List>
+          </VBox>
+        </Panel>
+
+        <!-- Features -->
+        <Panel
+          id="features"
+          headerText="{i18n>reqFeatures}"
+          class="ecfReqBlock"
+          backgroundDesign="Transparent"
+          visible="{= ${page>/features}.length > 0 }"
+        >
+          <List id="featureList" items="{page>/features}" showSeparators="None">
+            <CustomListItem>
+              <HBox alignItems="Center" wrap="Wrap" class="ecfLine">
+                <Link text="{page>displayId}" href="{page>url}" target="_blank" class="sapUiSmallMarginEnd" />
+                <Text text="{page>title}" class="sapUiSmallMarginEnd" />
+                <ObjectStatus text="{page>status}" visible="{= !!${page>status} }" />
+              </HBox>
+            </CustomListItem>
+          </List>
+        </Panel>
+
+        <!-- For the project team -->
+        <Panel
+          id="runs"
+          headerText="{i18n>reqRuns}"
+          expandable="true"
+          expanded="false"
+          class="ecfReqBlock"
+          backgroundDesign="Transparent"
+          visible="{= ${page>/runs}.length > 0 }"
+        >
+          <List id="runList" items="{page>/runs}" showSeparators="None">
+            <CustomListItem>
+              <HBox alignItems="Center" wrap="Wrap" class="ecfLine">
+                <Link text="{page>started}" href="{page>href}" class="sapUiSmallMarginEnd" />
+                <Text text="{page>template}" class="sapUiSmallMarginEnd" />
+                <ObjectStatus text="{page>statusText}" />
+              </HBox>
+            </CustomListItem>
+          </List>
+        </Panel>
+      </VBox>
+      <VBox id="wait" visible="{page>/loading}" class="sapUiMediumMargin">
+        <Text id="waitText" text="{page>/state}" />
+      </VBox>
+    </content>
+  </Page>
+</mvc:View>

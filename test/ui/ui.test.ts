@@ -261,6 +261,60 @@ describe('the UI of ECF in a browser', () => {
     await again.context.close();
   });
 
+  it('lists the requirements and shows one in plain words: where it stands, what the review found', async () => {
+    const item = (await GET(`${RUNS}/Runs(${approval.ID})?$select=workItem`, as('viewer'))).data
+      .workItem as string;
+    port.details.set(item, { description: 'As a clerk I want the net amount of an invoice.' });
+    const review = JSON.stringify({
+      verdict: 'needs-clarification',
+      summary: 'The rounding rule is missing.',
+      approach: {
+        kind: 'development',
+        reasons: 'No standard function rounds this way.',
+        toConfirm: [],
+      },
+      feasibility: { cleanCoreLevel: 'A', effort: 'small', affected: [], risks: [] },
+      findings: [
+        {
+          severity: 'high',
+          topic: 'clarity',
+          title: 'No rounding rule',
+          detail: 'Say how to round.',
+        },
+      ],
+      questions: ['How is the amount rounded?'],
+      assumptions: [],
+    });
+    await sql(
+      `INSERT INTO ecf_Artifacts (ID, run_ID, stage, round, step, kind, content, hash, aiGenerated, createdAt) VALUES (gen_random_uuid(), '${approval.ID}', 'review', 1, 'look', 'requirement-review', '${review}', 'x', true, now())`,
+    );
+
+    const { context, page } = await signedIn('approver');
+    await page.goto(`${base}/ui/`);
+    const tile = page.locator('.sapMGT').filter({ hasText: 'Requirements' });
+    await tile.getByText('2 in all').waitFor();
+    await tile.click();
+    await page.getByText('With ECF activity (2)').waitFor();
+    await page.getByText('Waits for approval').first().waitFor();
+    await page.getByText('Net amount of an invoice').first().click();
+
+    // What Cloud ALM says, and where the requirement stands.
+    await page.getByText('As a clerk I want the net amount of an invoice.').waitFor();
+    await page.getByText(/^Read from Cloud ALM on /).waitFor();
+    await page.getByText('This waits for you.').waitFor();
+    await page.getByText('Waits for approval: Approver is asked to "Approve"').waitFor();
+    // The review, in words for people who are not technical.
+    await page.getByText('Open points should be clarified first').waitFor();
+    await page.getByText('How is the amount rounded?').waitFor();
+    await page.getByText('No rounding rule').waitFor();
+    await page.getByText('Own development is needed').waitFor();
+    // From here to the run, for the details.
+    await page.getByRole('button', { name: 'Show the details' }).click();
+    await page.getByText('Net amount of an invoice').filter({ visible: true }).first().waitFor();
+    await page.waitForURL(new RegExp(`Runs\\(${approval.ID}\\)`));
+    await context.close();
+  });
+
   it('offers on the page of a run what the person may do now, and does it', async () => {
     const { context, page } = await signedIn('contributor');
     await page.goto(`${base}/runs/${repair.ID}`);

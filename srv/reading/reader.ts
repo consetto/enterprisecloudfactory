@@ -31,6 +31,52 @@ import {
 import cds from '@sap/cds';
 
 const PROJECTS = 'ecf.Projects';
+
+/**
+ * What the lists of the UI show of a work item, as columns beside its fields: a list is
+ * filtered and sorted by the database, which does not look into the fields.
+ */
+export function listColumns(fields: WorkItemFields): {
+  title: string | null;
+  status: string | null;
+  subStatus: string | null;
+  approvalState: string | null;
+  priority: number | null;
+  assignee: string | null;
+} {
+  const text = (name: string, length: number) => {
+    const value = fields[name];
+    return typeof value === 'string' && value !== '' ? value.slice(0, length) : null;
+  };
+  const priority = Number(fields.priority);
+  return {
+    title: text('title', 600),
+    status: text('status', 40),
+    subStatus: text('subStatus', 40),
+    approvalState: text('approvalState', 40),
+    priority: fields.priority != null && Number.isInteger(priority) ? priority : null,
+    assignee: text('assignee', 255),
+  };
+}
+
+/**
+ * Fills the columns for the lists where a state was stored before they existed. A state that
+ * has its columns is left alone, so this does nothing the second time.
+ */
+export async function fillListColumns(): Promise<number> {
+  const { SELECT, UPDATE } = cds.ql;
+  const rows = (await cds.tx(() =>
+    SELECT.from(STATES).columns('kind', 'ID', 'fields').where({ title: null }),
+  )) as { kind: string; ID: string; fields: string }[];
+  let filled = 0;
+  for (const row of rows) {
+    const columns = listColumns(JSON.parse(row.fields) as WorkItemFields);
+    if (columns.title === null) continue;
+    await cds.tx(() => UPDATE.entity(STATES).set(columns).where({ kind: row.kind, ID: row.ID }));
+    filled += 1;
+  }
+  return filled;
+}
 const CURSORS = 'ecf.ReadCursors';
 const STATES = 'ecf.WorkItemStates';
 const TRANSITIONS = 'ecf.WorkItemTransitions';
@@ -156,6 +202,7 @@ async function storeRead(
       fields: canonicalJson(fields),
       hash,
       lastSeenAt: now,
+      ...listColumns(fields),
     };
     if (before) {
       await UPDATE.entity(STATES).set(state).where({ kind, ID: item.id });

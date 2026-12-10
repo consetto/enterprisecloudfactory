@@ -35,6 +35,22 @@
             />
           </TileContent>
         </GenericTile>
+        <GenericTile
+          id="tileRequirements"
+          class="sapUiSmallMarginEnd sapUiSmallMarginBottom"
+          header="{i18n>navRequirements}"
+          subheader="{i18n>tileRequirementsSub}"
+          press=".onRequirements"
+        >
+          <TileContent id="tileRequirementsContent" footer="{home>/requirementsFooter}">
+            <NumericContent
+              id="tileRequirementsNumber"
+              value="{home>/requirementsInWork}"
+              valueColor="Neutral"
+              withMargin="false"
+            />
+          </TileContent>
+        </GenericTile>
       </HBox>
     </VBox>
   </Page>

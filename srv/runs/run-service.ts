@@ -14,6 +14,11 @@ import { gitProvider, workItemPort } from '../ports.ts';
 import { readRunnerJobs } from '../runner/generation.ts';
 import { templateOfRevision } from '../templates/templates.ts';
 import { changeOfRun } from '../ui/change.ts';
+import {
+  registerRequirementViews,
+  requirementNumbers,
+  requirementPage,
+} from '../ui/requirements.ts';
 import { overviewFor, registerRunViews } from '../ui/run-views.ts';
 import { projectScope, saveSettings, settingsOf } from '../ui/settings.ts';
 import { nameFeatureOfRun, SEVERAL_FEATURES } from '../workitems/feature.ts';
@@ -53,7 +58,22 @@ export class RunService extends cds.ApplicationService {
       return kept;
     });
 
-    this.on('overview', (req) => overviewFor(req.user, projectScope(req)));
+    this.on('overview', async (req) => {
+      const project = projectScope(req);
+      const [runs, requirements] = await Promise.all([
+        overviewFor(req.user, project),
+        requirementNumbers(project),
+      ]);
+      return { ...runs, ...requirements };
+    });
+
+    registerRequirementViews(this);
+    this.on('page', 'Requirements', async (req) => {
+      const [{ ID }] = req.params as [{ ID: string }];
+      const page = await requirementPage(this, workItemPort(), ID, req.user);
+      if (!page) return req.reject(404, 'ECF has read no such requirement.');
+      return JSON.stringify(page);
+    });
 
     this.on('change', 'Runs', async (req) => {
       const [{ ID }] = req.params as [{ ID: string }];

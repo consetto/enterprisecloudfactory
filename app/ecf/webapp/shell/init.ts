@@ -60,8 +60,19 @@ interface Me {
 
 /** The entry the address belongs to. */
 const entryOf = (hash: string) =>
-  /^#\/?Runs/.test(hash) ? 'runs' : /^#\/?Work/.test(hash) ? 'work' : 'home';
-const HASH_OF: Record<string, string> = { home: '', work: '/Work', runs: '/Runs' };
+  /^#\/?Runs/.test(hash)
+    ? 'runs'
+    : /^#\/?Work/.test(hash)
+      ? 'work'
+      : /^#\/?Requirements/.test(hash)
+        ? 'requirements'
+        : 'home';
+const HASH_OF: Record<string, string> = {
+  home: '',
+  work: '/Work',
+  requirements: '/Requirements',
+  runs: '/Runs',
+};
 
 /** One or two letters for a person: of the parts of their name, or its beginning. */
 function initialsOf(id: string): string {
@@ -104,6 +115,9 @@ async function json<T>(path: string): Promise<T | null> {
 async function start(): Promise<void> {
   const texts = (await ResourceBundle.create({
     bundleUrl: sap.ui.require.toUrl('ecf/ui/i18n/i18n.properties'),
+    // The texts are English only so far: no other file is asked for.
+    supportedLocales: [''],
+    fallbackLocale: '',
   })) as ResourceBundle;
   const text = (key: string, ...values: string[]) => texts.getText(key, values) ?? key;
 
@@ -138,6 +152,7 @@ async function start(): Promise<void> {
     items: [
       new IconTabFilter({ key: 'home', text: text('navHome') }),
       new IconTabFilter({ key: 'work', text: text('navWork') }),
+      new IconTabFilter({ key: 'requirements', text: text('navRequirements') }),
       new IconTabFilter({ key: 'runs', text: text('navRuns') }),
     ],
     select: (event) => {

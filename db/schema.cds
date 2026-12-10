@@ -179,7 +179,26 @@ entity WorkItemStates {
       hash        : String(64)  not null;
       firstSeenAt : Timestamp   not null;
       lastSeenAt  : Timestamp   not null;
+      // What the lists of the UI show, filter and sort by: taken from the fields at every read.
+      title         : String(600);
+      status        : String(40);
+      subStatus     : String(40);
+      approvalState : String(40);
+      priority      : Integer;
+      /** The id of the assignee in Cloud ALM. Personal data. */
+      assignee      : String(255);
 }
+
+/** When the latest run of each work item started: what the lists of work items join for it. */
+view LatestRunStarts as
+  select from Runs {
+    key kind,
+    key workItem,
+        max(startedAt) as startedAt : Timestamp
+  }
+  group by
+    kind,
+    workItem;
 
 /**
  * Every change of a watched field that a read found. Rows are only added; the run engine notes on

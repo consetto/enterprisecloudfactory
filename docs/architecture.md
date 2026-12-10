@@ -1287,6 +1287,22 @@ This section grows with them.
 | Where a choice is kept | In ECF, per user (`UserSettings`: theme and project), written with `saveSettings` and returned by `me()`, so it follows the person to another browser. The browser keeps a copy of the theme only so that the page does not start in another one. |
 | Project scope | The selector offers "All projects" and the connected projects. The UI names the chosen project in a header of every request, `ECF-Project`; the backend narrows lists and numbers to it. One run read by its key is shown whatever the selector says, so that a link never leads nowhere. A request without the header is not scoped, so other clients of the interface see what they saw. The scope only narrows what a person may read anyway. |
 
+**Slice 2: requirements (built on 2026-12-10).**
+
+| Part | How it is built |
+| --- | --- |
+| The list | A Fiori elements list on `Requirements`, a view of the run service over the stored work item states of type requirement, joined with the latest run of each. Two tabs with counts: "With ECF activity" and "All". Filters for project, status, approval and the state in ECF, and a search. It follows the project of the header. |
+| Columns for the list | The stored state of a work item keeps title, status, sub-status, approval state, priority and assignee as columns beside its fields, so that the database can filter and sort; the reader fills them at every read, and at start-up for states stored before. |
+| Names of Cloud ALM's codes | Kept in one place, the view: the sub-status where Cloud ALM gives one, the approval state and the priority, each in words, and the code itself where ECF knows no name. The names for the status are ECF's rendering of the codes and are not verified against the texts of the Cloud ALM UI; no colour is given to a Cloud ALM status for the same reason (UI-04). |
+| The state in ECF | From the latest run of the requirement, in plain words: in work, waits for approval, waits for a change, needs attention, done, stopped. Coloured as the runs are. |
+| The page of a requirement | A page of ECF's own (`ext/Requirement`), fed by one function, `Requirements(<id>)/page()`. For people who are not technical, in this order: what it is (title, status, approval, priority, project, link to Cloud ALM, when ECF read it); where it stands (one sentence saying what is asked of whom, a line of the stages of the template with their state, and a note when it waits for the person who looks); what the review found (verdict, summary, open questions, points to clarify, the recommended way to meet it, and the rest folded away); the description from Cloud ALM with documents and links; the features; and, folded away for the project team, the runs. |
+| What is read when | Status, approval and priority are as ECF last read them, with that time shown. The description, documents, links and linked features are read from Cloud ALM when the page is opened. When Cloud ALM cannot be asked, the page shows what ECF has and says what is missing. |
+| Read-only | Nothing of the requirement can be changed here (point 104). A contributor can start a run when none is active. |
+| The tile | "Requirements" on the home page: how many are in work in ECF, and how many there are in all. |
+
+Not built in this slice: the names of the assignee (ECF holds the id only), user stories, and
+the feature page the features will link to (slice 3; until then they open in Cloud ALM).
+
 Fiori elements derives the binding of a page from the pattern of its route; a list at an
 address that is no entity set, such as `#/Work`, needs `contextPattern: ""` on its target, or
 the framework asks the backend for a resource of that name.

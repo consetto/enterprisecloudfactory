@@ -326,6 +326,152 @@ describe('the frame of the UI', () => {
   });
 });
 
+describe('requirements as the UI shows them', () => {
+  const requirement = async (id: string, user = 'viewer') =>
+    (await GET(`${RUNS}/Requirements('${id}')`, as(user))).data;
+  const page = async (id: string, user = 'viewer') =>
+    JSON.parse((await GET(`${RUNS}/Requirements('${id}')/page()`, as(user))).data.value);
+
+  it('lists every requirement with its Cloud ALM state in words and what ECF does with it', async () => {
+    const at = await run('passed');
+    expect(await requirement(at.item.id)).toMatchObject({
+      displayId: at.item.displayId,
+      title: `Net amount ${counter}`,
+      status: 'CIPREQUINP',
+      statusText: 'In Progress',
+      ecfActivity: true,
+      ecfOpen: true,
+      ecfState: 'Waits for approval',
+      ecfColour: 2,
+      run: at.run.ID,
+      runStage: 'approval',
+    });
+    // A requirement ECF has read and not worked on, and a work item that is no requirement.
+    const idle = `${at.item.id.slice(0, 20)}aaaa${at.item.id.slice(24)}`;
+    const story = `${at.item.id.slice(0, 20)}bbbb${at.item.id.slice(24)}`;
+    port.put({
+      ...at.item,
+      id: idle,
+      displayId: `13-${counter}-idle`,
+      changedAt: '2026-12-09T12:00:00.000000Z',
+      fields: {
+        title: 'Not started yet',
+        status: 'CIPREQUOPEN',
+        subStatus: 'CREATED',
+        approvalState: 'READY_4_APPR',
+        priority: 20,
+        tags: [],
+      },
+    });
+    port.put({
+      ...at.item,
+      id: story,
+      type: 'CALMUS',
+      displayId: `13-${counter}-story`,
+      changedAt: '2026-12-09T12:00:01.000000Z',
+    });
+    await readAllProjects(port);
+    expect(await requirement(idle)).toMatchObject({
+      statusText: 'Created',
+      approvalText: 'Ready for Approval',
+      priorityText: 'High',
+      ecfActivity: false,
+      ecfOpen: false,
+      ecfState: null,
+      run: null,
+    });
+    await expect(requirement(story)).rejects.toMatchObject({ response: { status: 404 } });
+
+    // The list follows the project of the frame, and the filter "with ECF activity".
+    const inProject = { ...as('viewer'), headers: { 'ECF-Project': at.item.projectId } };
+    const ids = async (filter = '') =>
+      (
+        (await GET(`${RUNS}/Requirements?$select=ID,displayId${filter}`, inProject)).data
+          .value as Run[]
+      )
+        .map((row) => row.displayId)
+        .sort();
+    expect(await ids()).toEqual([at.item.displayId, `13-${counter}-idle`].sort());
+    expect(await ids('&$filter=ecfActivity eq true')).toEqual([at.item.displayId]);
+    const numbers = (await GET(`${RUNS}/overview()`, inProject)).data;
+    expect(numbers).toMatchObject({ requirements: 2, requirementsInWork: 1 });
+  });
+
+  it('shows on the page of a requirement what Cloud ALM says and where it stands', async () => {
+    const at = await run('passed');
+    port.details.set(at.item.id, {
+      description: 'As a clerk I want the net amount.',
+      links: [{ name: 'Process', url: 'https://example.com/process' }],
+    });
+    const shown = await page(at.item.id, 'approver');
+    expect(shown.requirement).toMatchObject({
+      displayId: at.item.displayId,
+      title: `Net amount ${counter}`,
+      status: 'CIPREQUINP',
+      description: 'As a clerk I want the net amount.',
+      links: [{ name: 'Process', url: 'https://example.com/process' }],
+      notRead: [],
+    });
+    expect(shown.progress).toMatchObject({
+      run: at.run.ID,
+      steps: [
+        { id: 'review', state: 'done' },
+        { id: 'approval', state: 'waiting' },
+      ],
+      statusText: 'Waits for approval',
+      asked: 'Approve',
+      askedOf: 'Approver',
+      forMe: true,
+      ended: false,
+    });
+    expect(shown.review).toBeNull();
+    expect(shown.runs).toMatchObject([{ id: at.run.ID, statusText: 'Waits for approval' }]);
+    // A run is active: nobody can start another one.
+    expect(shown.canStart).toBe(false);
+    expect((await page(at.item.id, 'viewer')).progress.forMe).toBe(false);
+
+    // The latest review of the requirement, as the agent wrote it.
+    const review = JSON.stringify({ verdict: 'ready', summary: 'Clear.', questions: [] });
+    await sql(
+      `INSERT INTO ecf_Artifacts (ID, run_ID, stage, round, step, kind, content, hash, aiGenerated, createdAt) VALUES (gen_random_uuid(), '${at.run.ID}', 'review', 1, 'look', 'requirement-review', '${review}', 'x', true, now())`,
+    );
+    expect((await page(at.item.id)).review).toMatchObject({
+      run: at.run.ID,
+      result: { verdict: 'ready', summary: 'Clear.' },
+    });
+  });
+
+  it('shows what ECF has when Cloud ALM cannot be asked, and says so', async () => {
+    const at = await run('fail');
+    const failing = Object.create(port) as typeof port;
+    failing.readDetail = async () => {
+      throw new Error('503');
+    };
+    setWorkItemPort(failing);
+    try {
+      const shown = await page(at.item.id, 'contributor');
+      expect(shown.requirement).toMatchObject({
+        title: `Net amount ${counter}`,
+        description: null,
+        notRead: ['Cloud ALM could not be reached now, so the description is not shown.'],
+      });
+      expect(shown.progress).toMatchObject({
+        steps: [
+          { id: 'review', state: 'failed' },
+          { id: 'approval', state: 'todo' },
+        ],
+        asked: 'Repair the failed step',
+        detail: 'The model did not answer.',
+      });
+    } finally {
+      setWorkItemPort(port);
+    }
+    await expect(page('00000000-0000-0000-0000-000000000000')).rejects.toMatchObject({
+      response: { status: 404 },
+    });
+  });
+});
+
 describe('the change of a run for the diff view', () => {
   const changeOf = async (id: string) =>
     JSON.parse((await GET(`${RUNS}/Runs(${id})/change()`, as('viewer'))).data.value as string);

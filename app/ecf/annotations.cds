@@ -714,3 +714,131 @@ annotate RunService.PastPullRequests with @(UI: {
     SortOrder     : [{Property: retiredAt}]
   }
 });
+
+// Requirements as the UI lists them (requirements D58; architecture, section 7.17).
+
+annotate RunService.Requirements with {
+  ID            @UI.Hidden;
+  displayId     @title: 'Requirement';
+  title         @title: 'Title';
+  project       @title: 'Project'  @Common.Text: project.name  @Common.TextArrangement: #TextOnly;
+  status        @UI.Hidden;
+  subStatus     @UI.Hidden;
+  approvalState @UI.Hidden;
+  priority      @UI.Hidden;
+  statusText    @title: 'Status';
+  approvalText  @title: 'Approval';
+  priorityText  @title: 'Priority';
+  assignee      @title: 'Assignee';
+  lastSeenAt    @title: 'Read from Cloud ALM';
+  ecfState      @title: 'In ECF';
+  ecfActivity   @title: 'With ECF activity';
+  ecfOpen       @title: 'In work in ECF';
+  runSince      @title: 'Since';
+  runStage      @title: 'Stage';
+  runStatus     @UI.Hidden;
+  run           @UI.Hidden;
+  ecfColour     @UI.Hidden;
+  url           @UI.Hidden;
+};
+
+annotate RunService.Requirements with @(
+  UI.HeaderInfo                          : {
+    TypeName      : 'Requirement',
+    TypeNamePlural: 'Requirements',
+    Title         : {Value: displayId},
+    Description   : {Value: title}
+  },
+  UI.SelectionFields                     : [
+    project_ID,
+    statusText,
+    approvalText,
+    ecfState
+  ],
+  UI.LineItem                            : [
+    {
+      Value             : displayId,
+      ![@UI.Importance] : #High
+    },
+    {
+      Value             : title,
+      ![@UI.Importance] : #High
+    },
+    {
+      Value             : statusText,
+      ![@UI.Importance] : #High
+    },
+    {
+      Value             : approvalText,
+      ![@UI.Importance] : #Medium
+    },
+    {
+      Value             : priorityText,
+      ![@UI.Importance] : #Medium
+    },
+    {
+      Value             : ecfState,
+      Criticality       : ecfColour,
+      ![@UI.Importance] : #High
+    },
+    {
+      Value             : runSince,
+      ![@UI.Importance] : #Medium
+    },
+    {
+      Value             : project_ID,
+      ![@UI.Importance] : #Low
+    }
+  ],
+  UI.SelectionPresentationVariant #ecf   : {
+    Text               : 'With ECF activity',
+    SelectionVariant   : {SelectOptions: [{
+      PropertyName: ecfActivity,
+      Ranges      : [{
+        Sign  : #I,
+        Option: #EQ,
+        Low   : true
+      }]
+    }]},
+    PresentationVariant: {
+      Visualizations: ['@UI.LineItem'],
+      SortOrder     : [{
+        Property  : runSince,
+        Descending: true
+      }]
+    }
+  },
+  UI.SelectionPresentationVariant #all   : {
+    Text               : 'All',
+    SelectionVariant   : {SelectOptions: []},
+    PresentationVariant: {
+      Visualizations: ['@UI.LineItem'],
+      SortOrder     : [{
+        Property  : displayId,
+        Descending: true
+      }]
+    }
+  }
+);
+
+annotate RunService.Requirements with {
+  project @Common.ValueListWithFixedValues  @Common.ValueList: {
+    CollectionPath: 'Projects',
+    Parameters    : [
+      {
+        $Type            : 'Common.ValueListParameterInOut',
+        LocalDataProperty: project_ID,
+        ValueListProperty: 'ID'
+      },
+      {
+        $Type            : 'Common.ValueListParameterDisplayOnly',
+        ValueListProperty: 'name'
+      }
+    ]
+  };
+};
+
+annotate RunService.Projects with {
+  ID   @title: 'Project'  @Common.Text: name  @Common.TextArrangement: #TextOnly;
+  name @title: 'Name';
+};
