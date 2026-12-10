@@ -460,13 +460,50 @@ service RunService {
     theme   : String(20);
     /** The project the views are scoped to, or nothing for all projects. */
     project : String(36);
+    /** Which notifications the person wants. */
+    notifyWaiting : Boolean;
+    notifyFailed  : Boolean;
+    notifyDue     : Boolean;
   };
 
-  /** Keeps what the signed-in person chose for the UI (requirements D58). */
-  action saveSettings(theme : String(20) not null, project : String(36)) returns {
-    theme   : String(20);
-    project : String(36);
+  /**
+   * Keeps what the signed-in person chose for the UI (requirements D58). A notification switch
+   * that is not named stays as it is.
+   */
+  action saveSettings(theme : String(20) not null,
+                      project : String(36),
+                      notifyWaiting : Boolean,
+                      notifyFailed : Boolean,
+                      notifyDue : Boolean) returns {
+    theme         : String(20);
+    project       : String(36);
+    notifyWaiting : Boolean;
+    notifyFailed  : Boolean;
+    notifyDue     : Boolean;
   };
+
+  /**
+   * The notifications of the signed-in person now (requirements D58, RUN-06): something waits
+   * for them, a run they answer for failed, a time limit is close. Read from the state of the
+   * runs; one is gone when its run has moved on.
+   */
+  function notifications() returns many {
+    run       : UUID;
+    /** `waiting`, `failed` or `due`. */
+    kind      : String(12);
+    displayId : String(40);
+    title     : String(600);
+    text      : String(40);
+    detail    : String(1000);
+    since     : String(40);
+    dueAt     : String(40);
+    overdue   : Boolean;
+    /** Whether the person has seen it in this state. */
+    seen      : Boolean;
+  };
+
+  /** Notes that the signed-in person has seen their notifications. Returns how many were new. */
+  action notificationsSeen() returns Integer;
 
   /**
    * The numbers of the home page, for the person who asks, in the project the request is scoped

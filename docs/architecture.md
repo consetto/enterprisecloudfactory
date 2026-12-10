@@ -1274,8 +1274,8 @@ requirement in Cloud ALM; the default address of a feature is not verified.
 
 ### 7.17 The UI after the first milestone
 
-Decided on 2026-12-10 (requirements D58; section 11, points 102 to 108) and built in slices.
-This section grows with them.
+Decided on 2026-12-10 (requirements D58; section 11, points 102 to 108) and built in four
+slices, each shown to the product owner before the next.
 
 **Slice 1: home page, settings, project scope (built on 2026-12-10).**
 
@@ -1314,11 +1314,22 @@ Not built in this slice: the names of the assignee (ECF holds the id only) and u
 | The list of pull requests | A list on `PullRequestList`: the pull requests of ECF's runs, the one each run has now and those it had before, each once, for the run it was last attached to. Tabs "Open" and "All"; the number opens the pull request at the provider, the work item opens the run. With the state, how ECF's checks counted, and what the run asks of whom. |
 | Pull requests of ended runs | ECF read a pull request only while its run lived, so one that was open when its run ended stayed "open" for ever. The scheduled reading now also asks the provider what became of such pull requests, at most 20 in a pass, until each is merged or closed. |
 | Tiles | "Features" (in work in ECF, and in all) and "Pull requests" (open, and in all). |
-| Navigation | Every step inside the application goes through the navigation of Fiori elements (`nav.ts`): the framework keeps its own account of the browser's history and rewrites it. The pages of ECF's own are not bound to an entity (`contextPattern: ""`), or the framework waits seven seconds for data nobody asks for. A step that follows another within half a second is held back for that time: a page of ECF's own that is shown again needs a moment before the framework counts it as shown, and a step away within that moment left the next list without its data. |
+| Navigation | Every step inside the application goes through the navigation of Fiori elements (`nav.ts`): the framework keeps its own account of the browser's history and rewrites it. The pages of ECF's own are not bound to an entity (`contextPattern: ""`), or the framework waits seven seconds for data nobody asks for. A step that follows another within half a second is held back for that time: a page of ECF's own that is shown again needs a moment before the framework counts it as shown, and a step away within that moment left the next list without its data. A step the framework has not taken after a second and a half is taken by the browser: called while the application starts, the navigation of the framework can wait for an event that does not come. |
 
 Not built in this slice: the names for the status of a feature beyond "Created" and "In
 Implementation" (other codes are shown as they are), the files of a feature whose code did not
 go through ECF, and reading all pull requests of the repositories (point 107).
+
+**Slice 4: notifications (built on 2026-12-10; point 103).**
+
+| Part | How it is built |
+| --- | --- |
+| What a notification is | Nothing that is kept: it is read from the state of the runs when it is asked for (`notifications()`), and it is gone when its run has moved on. So there is nothing to clean up, and nothing can tell of a state that no longer holds. |
+| The kinds | `waiting`: something is asked of the person, an approval, a start, a change. `failed`: a run they answer for failed. `due`: the time limit of what waits for them ends within 48 hours, or has passed. "For the person" means what it means in the work list: they are accountable for the stage, or hold the role that can act. |
+| New or seen | ECF keeps per person which notification they have seen in which state (`NotificationsSeen`: run, kind, and since when). A run that comes back to a state is new again. Opening the bell notes everything shown as seen. |
+| The bell | In the header, with the number of new notifications; it asks again every minute. Its list shows the work item, what is asked or what happened, and since when; a press opens the run. |
+| The settings | A second area, "Notifications", with a switch per kind, kept per person (`UserSettings`). A kind that is switched off is not told and not counted. |
+| Not built | Email and other channels outside the UI (RUN-06) follow with the deployment. A notification tells of what waits now; it is no history of what happened. |
 
 Fiori elements derives the binding of a page from the pattern of its route; a list at an
 address that is no entity set, such as `#/Work`, needs `contextPattern: ""` on its target, or
@@ -1899,7 +1910,7 @@ Settled while building the deployment step:
 | 100 | **An ATC variant that has nothing for an object type** (found in the real test, confirmed on 2026-12-10). With the classic variant `DEFAULT`, A4H reports no processed object for a CDS view; the check counts as not run and the stage never passes. | The template can name object types the ATC is left out for (`atcExcept: [DDLS]`). ECF does not ask the system for these objects and lists them as left out, never as passed. A setting that lets any check that did not run pass on was not built: ECF cannot tell "nothing to check" from "the run broke". |
 | 101 | **An agent that changes nothing** (found in the real test, confirmed on 2026-12-10). Sent back with findings of the ATC, the agent changed no file and said why: the findings came from what the approved design accepts. ECF refused the empty change, and what the agent said was only in the log of the pipeline. | The step still fails, because a person has to decide. The reason of the step now holds what the agent said, and its account is kept with the step, as for a change that was refused for another reason. |
 | 102 | **Themes** (confirmed on 2026-12-10; UI-02). | Light, dark and the two high-contrast Horizon themes, or "as my device". Kept per user in ECF, so the choice follows the person to another browser. The code editor follows the theme. |
-| 103 | **Notifications in the UI** (confirmed on 2026-12-10; RUN-06). ECF sent none so far. | A bell in the header with a list: a decision waits for me, a run I answer for failed, a time limit is close. The settings switch each kind on or off. Email follows with the deployment, which brings a mail service. |
+| 103 | **Notifications in the UI** (confirmed on 2026-12-10; RUN-06). ECF sent none so far. | A bell in the header with a list: a decision waits for me, a run I answer for failed, a time limit is close. The settings switch each kind on or off. Email follows with the deployment, which brings a mail service. As built, the first kind covers everything that is asked of the person, also a stage to start and a change to push, as the work list does. |
 | 104 | **The requirement page is read-only** (confirmed on 2026-12-10; UI-05). | ECF shows the Cloud ALM data with its "as of" time and a link to Cloud ALM; a requirement is changed in Cloud ALM. The actions on the page are ECF's own, such as starting a run. |
 | 105 | **Which requirements and features are listed** (confirmed on 2026-12-10). | All that ECF reads from the connected projects, with a column for the ECF state and a filter "with ECF activity". The lists can be filtered by project, and follow the project selector of the header. |
 | 106 | **What "versions" of a feature's code are** (confirmed on 2026-12-10). | The files changed for the feature, each with its source as the main branch holds it and its commits. Any two versions can be compared in the diff view. ECF knows only code that went through its runs. |

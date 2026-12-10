@@ -630,6 +630,97 @@ describe('features and pull requests as the UI shows them', () => {
   });
 });
 
+describe('notifications', () => {
+  interface Note {
+    run: string;
+    kind: string;
+    [name: string]: unknown;
+  }
+  const notes = async (user: string, run: string) =>
+    ((await GET(`${RUNS}/notifications()`, as(user))).data.value as Note[]).filter(
+      (note) => note.run === run,
+    );
+
+  it('tells a person what waits for them and what failed, and nobody else', async () => {
+    const approval = await run('passed');
+    const repair = await run('fail');
+    expect(await notes('approver', approval.run.ID)).toMatchObject([
+      {
+        kind: 'waiting',
+        displayId: approval.item.displayId,
+        title: `Net amount ${counter - 1}`,
+        text: 'Approve',
+        seen: false,
+        overdue: false,
+      },
+    ]);
+    expect(await notes('contributor', approval.run.ID)).toEqual([]);
+    expect(await notes('contributor', repair.run.ID)).toMatchObject([
+      { kind: 'failed', text: 'Repair the failed step', detail: 'The model did not answer.' },
+    ]);
+    expect(await notes('approver', repair.run.ID)).toEqual([]);
+    expect(await notes('viewer', approval.run.ID)).toEqual([]);
+  });
+
+  it('counts as new what a person has not seen in the state it is in', async () => {
+    const at = await run('passed');
+    expect(
+      (await POST(`${RUNS}/notificationsSeen`, {}, as('approver'))).data.value,
+    ).toBeGreaterThan(0);
+    expect(await notes('approver', at.run.ID)).toMatchObject([{ kind: 'waiting', seen: true }]);
+    expect((await POST(`${RUNS}/notificationsSeen`, {}, as('approver'))).data.value).toBe(0);
+    // The run moved and waits again: that is new.
+    await sql(
+      `UPDATE ecf_Runs SET changedAt = now() + interval '1 minute' WHERE ID = '${at.run.ID}'`,
+    );
+    expect(await notes('approver', at.run.ID)).toMatchObject([{ kind: 'waiting', seen: false }]);
+  });
+
+  it('tells of a time limit that is close or has passed', async () => {
+    const at = await run('passed');
+    const due = (when: string) =>
+      sql(
+        `UPDATE ecf_StageInstances SET gateDueAt = now() + interval '${when}' WHERE run_ID = '${at.run.ID}' AND stage = 'approval'`,
+      );
+    await due('10 days');
+    expect((await notes('approver', at.run.ID)).map((note) => note.kind)).toEqual(['waiting']);
+    await due('3 hours');
+    expect(await notes('approver', at.run.ID)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'waiting' }),
+        expect.objectContaining({ kind: 'due', overdue: false }),
+      ]),
+    );
+    await due('-1 hour');
+    expect(await notes('approver', at.run.ID)).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: 'due', overdue: true })]),
+    );
+  });
+
+  it('leaves out the kinds a person switched off, and keeps a switch that is not named', async () => {
+    const at = await run('passed');
+    const save = (settings: object) =>
+      POST(`${RUNS}/saveSettings`, { theme: 'device', project: null, ...settings }, as('approver'));
+    try {
+      expect((await save({ notifyWaiting: false })).data).toMatchObject({
+        notifyWaiting: false,
+        notifyFailed: true,
+        notifyDue: true,
+      });
+      expect(await notes('approver', at.run.ID)).toEqual([]);
+      // Saving the theme alone changes no switch.
+      expect((await save({})).data).toMatchObject({ notifyWaiting: false });
+      expect((await GET(`${RUNS}/me()`, as('approver'))).data).toMatchObject({
+        notifyWaiting: false,
+        notifyDue: true,
+      });
+    } finally {
+      await save({ notifyWaiting: true });
+    }
+    expect(await notes('approver', at.run.ID)).toMatchObject([{ kind: 'waiting' }]);
+  });
+});
+
 describe('the change of a run for the diff view', () => {
   const changeOf = async (id: string) =>
     JSON.parse((await GET(`${RUNS}/Runs(${id})/change()`, as('viewer'))).data.value as string);

@@ -797,5 +797,23 @@ entity UserSettings {
       theme     : String(20)  not null default 'device';
       /** The project the views are scoped to, or none for all projects. */
       project   : String(36);
+      /** Which notifications the person wants: something waits for them, a run they answer for failed, a time limit is close. */
+      notifyWaiting : Boolean not null default true;
+      notifyFailed  : Boolean not null default true;
+      notifyDue     : Boolean not null default true;
       changedAt : Timestamp   not null;
+}
+
+/**
+ * What a person has seen of their notifications (requirements D58). A notification is not kept:
+ * it is read from the state of a run. This only says which of them are no longer new.
+ */
+entity NotificationsSeen {
+  key user   : String(255);
+  key run    : UUID;
+      /** `waiting`, `failed` or `due`. */
+  key kind   : String(12);
+      /** The state that was seen: since when the run waited, or when its time limit ends. */
+      since  : String(40);
+      seenAt : Timestamp not null;
 }

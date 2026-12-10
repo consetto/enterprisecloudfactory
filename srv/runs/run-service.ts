@@ -25,13 +25,14 @@ import {
   featureVersion,
   registerFeatureViews,
 } from '../ui/features.ts';
+import { markNotificationsSeen, notificationsOf } from '../ui/notifications.ts';
 import {
   registerRequirementViews,
   requirementNumbers,
   requirementPage,
 } from '../ui/requirements.ts';
 import { overviewFor, registerRunViews } from '../ui/run-views.ts';
-import { projectScope, saveSettings, settingsOf } from '../ui/settings.ts';
+import { projectScope, saveSettings, settingsOf, type UserSettings } from '../ui/settings.ts';
 import { nameFeatureOfRun, SEVERAL_FEATURES } from '../workitems/feature.ts';
 import { runStep } from './steps.ts';
 import { applyRunEvent, type RunRow } from './store.ts';
@@ -47,6 +48,14 @@ export class RunService extends cds.ApplicationService {
       this.run(cds.ql.SELECT.one.from('RunService.Runs').where({ ID }));
     registerRunViews(this);
 
+    /** The settings as the interface names them. */
+    const flat = (settings: UserSettings) => ({
+      theme: settings.theme,
+      project: settings.project,
+      notifyWaiting: settings.notify.waiting,
+      notifyFailed: settings.notify.failed,
+      notifyDue: settings.notify.due,
+    });
     this.on('me', async (req) => ({
       id: req.user.id,
       roles: [
@@ -57,7 +66,7 @@ export class RunService extends cds.ApplicationService {
         'Administrator',
         'Auditor',
       ].filter((role) => req.user.is(role)),
-      ...(await settingsOf(req.user.id)),
+      ...flat(await settingsOf(req.user.id)),
     }));
 
     this.on('saveSettings', async (req) => {
@@ -66,8 +75,11 @@ export class RunService extends cds.ApplicationService {
         req.data as { theme: unknown; project: unknown },
       );
       if ('problem' in kept) return req.reject(400, kept.problem);
-      return kept;
+      return flat(kept);
     });
+
+    this.on('notifications', (req) => notificationsOf(this, req.user));
+    this.on('notificationsSeen', (req) => markNotificationsSeen(this, req.user));
 
     this.on('overview', async (req) => {
       const project = projectScope(req);

@@ -22,12 +22,27 @@ let lastAt = 0;
  * person does not notice the wait: it only holds back a step that follows another at once.
  */
 const SETTLE_MS = 500;
+/**
+ * How long a step of the framework may take. Called while the application starts, its
+ * navigation can wait for an event that does not come, and the step would never be taken; then
+ * the browser takes it.
+ */
+const STEP_MS = 1500;
+
+/** What a promise gives, or nothing when it takes too long. */
+const within = (promise: Promise<unknown> | undefined, ms: number): Promise<unknown> =>
+  Promise.race([
+    Promise.resolve(promise).catch(() => undefined),
+    new Promise((resolve) => {
+      window.setTimeout(resolve, ms);
+    }),
+  ]);
 
 const step = (go: (proxy: RouterProxy) => Promise<unknown>): void => {
   const router = proxy;
   if (!router) return;
   steps = steps
-    .then(() => router.waitForNavigation?.())
+    .then(() => within(router.waitForNavigation?.(), STEP_MS))
     .then(
       () =>
         new Promise((resolve) => {
@@ -48,11 +63,21 @@ export default {
   },
   /** Goes to an address of the application, written like `/Runs` or `/Runs(<id>)`. */
   to(hash: string): void {
-    if (proxy) step((router) => router.navToHash(hash));
-    else window.location.hash = hash;
+    if (!proxy) {
+      window.location.hash = hash;
+      return;
+    }
+    step(async (router) => {
+      await within(router.navToHash(hash), STEP_MS);
+      // The address says whether the step was taken; if not, the browser takes it.
+      const bare = (text: string) => text.replace(/^#?\/?/, '');
+      if (bare(window.location.hash).split('?')[0] !== bare(hash).split('?')[0]) {
+        window.location.hash = hash;
+      }
+    });
   },
   back(): void {
-    if (proxy) step((router) => router.navBack());
+    if (proxy) step((router) => within(router.navBack(), STEP_MS));
     else window.history.back();
   },
   /**

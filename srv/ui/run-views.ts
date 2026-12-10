@@ -59,7 +59,7 @@ export function workItemUrl(kind: string, id: string): string | null {
  * person, or one that waits for nobody, counts as not waiting for the person: without that, the
  * opposite of the condition would be unknown to the database instead of true.
  */
-function forPerson(user: cds.User): Token {
+export function forPerson(user: cds.User): Token {
   const filled = (name: string): Token => ({
     func: 'coalesce',
     args: [{ ref: [name] }, { val: '' }],

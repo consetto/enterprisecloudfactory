@@ -424,6 +424,40 @@ describe('the UI of ECF in a browser', () => {
     await context.close();
   });
 
+  it('tells a person at the bell what waits for them, and lets them switch that off', async () => {
+    const { context, page } = await signedIn('approver');
+    await page.goto(`${base}/ui/`);
+    // One thing is new: the approval that waits.
+    await page.locator('.ecfBell .sapMBadgeIndicator[data-badge="1"]').waitFor();
+    await page.locator('.ecfBell').click();
+    const note = page.locator('.sapMNLI').filter({ hasText: 'Net amount of an invoice' });
+    await note.getByText(/^Approve: Pull request \d+/).waitFor();
+    // Seen now: the bell counts what comes after.
+    await until(
+      async () =>
+        (
+          (await GET(`${RUNS}/notifications()`, as('approver'))).data.value as { seen: boolean }[]
+        ).every((entry) => entry.seen),
+      'the notifications to be noted as seen',
+    );
+    await note.click();
+    await page.waitForURL(new RegExp(`Runs\\(${approval.ID}\\)`));
+
+    // Switched off in the settings, it is no longer told.
+    await page.locator('.ecfUser').click();
+    await page.locator('.sapMPopover').getByText('Settings', { exact: true }).click();
+    await page.locator('.ecfSettingsAreas').getByText('Notifications', { exact: true }).click();
+    await page.getByText('Something waits for me: an approval, a start, a change').click();
+    await page.getByRole('button', { name: 'Save' }).click();
+    await until(
+      async () => (await GET(`${RUNS}/me()`, as('approver'))).data.notifyWaiting === false,
+      'the switch to be kept',
+    );
+    await page.locator('.ecfBell').click();
+    await page.locator('.sapMListNoDataText').getByText('Nothing to tell you now').waitFor();
+    await context.close();
+  });
+
   it('is refused nothing by the content security policy', () => {
     expect([...new Set(refused.map((text) => text.slice(0, 300)))]).toEqual([]);
   });

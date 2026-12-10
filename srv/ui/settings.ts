@@ -15,6 +15,8 @@ export interface UserSettings {
   theme: Theme;
   /** The project the views are scoped to, or null for all projects. */
   project: string | null;
+  /** Which notifications the person wants. All of them without a choice. */
+  notify: { waiting: boolean; failed: boolean; due: boolean };
 }
 
 /** The header with which the UI names the project its requests are scoped to. */
@@ -29,10 +31,24 @@ const projectExists = async (id: string): Promise<boolean> =>
 /** What the person chose, or what holds without a choice. A project that is gone counts as none. */
 export async function settingsOf(user: string): Promise<UserSettings> {
   const row = (await cds.tx(() => cds.ql.SELECT.one.from(SETTINGS).where({ user }))) as
-    | { theme: string; project: string | null }
+    | {
+        theme: string;
+        project: string | null;
+        notifyWaiting: boolean | null;
+        notifyFailed: boolean | null;
+        notifyDue: boolean | null;
+      }
     | undefined;
   const project = row?.project && (await projectExists(row.project)) ? row.project : null;
-  return { theme: isTheme(row?.theme) ? row.theme : 'device', project };
+  return {
+    theme: isTheme(row?.theme) ? row.theme : 'device',
+    project,
+    notify: {
+      waiting: row?.notifyWaiting !== false,
+      failed: row?.notifyFailed !== false,
+      due: row?.notifyDue !== false,
+    },
+  };
 }
 
 /**
@@ -42,7 +58,13 @@ export async function settingsOf(user: string): Promise<UserSettings> {
  */
 export async function saveSettings(
   user: string,
-  wanted: { theme: unknown; project: unknown },
+  wanted: {
+    theme: unknown;
+    project: unknown;
+    notifyWaiting?: unknown;
+    notifyFailed?: unknown;
+    notifyDue?: unknown;
+  },
 ): Promise<UserSettings | { problem: string }> {
   if (!isTheme(wanted.theme)) {
     return { problem: `There is no such theme. Possible: ${THEMES.join(', ')}.` };
@@ -51,11 +73,26 @@ export async function saveSettings(
   if (project !== null && (typeof project !== 'string' || !(await projectExists(project)))) {
     return { problem: 'There is no such project connected to this installation.' };
   }
-  const settings: UserSettings = { theme: wanted.theme, project };
+  // A switch that is not named stays as it is.
+  const before = await settingsOf(user);
+  const chosen = (value: unknown, kept: boolean) => (typeof value === 'boolean' ? value : kept);
+  const settings: UserSettings = {
+    theme: wanted.theme,
+    project,
+    notify: {
+      waiting: chosen(wanted.notifyWaiting, before.notify.waiting),
+      failed: chosen(wanted.notifyFailed, before.notify.failed),
+      due: chosen(wanted.notifyDue, before.notify.due),
+    },
+  };
   await cds.tx(() =>
     cds.ql.UPSERT.into(SETTINGS).entries({
       user,
-      ...settings,
+      theme: settings.theme,
+      project: settings.project,
+      notifyWaiting: settings.notify.waiting,
+      notifyFailed: settings.notify.failed,
+      notifyDue: settings.notify.due,
       changedAt: new Date().toISOString(),
     }),
   );

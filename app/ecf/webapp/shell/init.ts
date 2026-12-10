@@ -1,6 +1,8 @@
 import ResourceBundle from 'sap/base/i18n/ResourceBundle';
 import Avatar from 'sap/m/Avatar';
+import BadgeCustomData from 'sap/m/BadgeCustomData';
 import Button from 'sap/m/Button';
+import CheckBox from 'sap/m/CheckBox';
 import Dialog from 'sap/m/Dialog';
 import HBox from 'sap/m/HBox';
 import IconTabFilter from 'sap/m/IconTabFilter';
@@ -8,6 +10,7 @@ import IconTabHeader from 'sap/m/IconTabHeader';
 import Image from 'sap/m/Image';
 import List from 'sap/m/List';
 import MessageToast from 'sap/m/MessageToast';
+import NotificationListItem from 'sap/m/NotificationListItem';
 import Page from 'sap/m/Page';
 import Popover from 'sap/m/Popover';
 import Select from 'sap/m/Select';
@@ -19,6 +22,7 @@ import ToolHeader from 'sap/tnt/ToolHeader';
 import type Component from 'sap/ui/core/Component';
 import ComponentContainer from 'sap/ui/core/ComponentContainer';
 import EventBus from 'sap/ui/core/EventBus';
+import DateFormat from 'sap/ui/core/format/DateFormat';
 import Item from 'sap/ui/core/Item';
 import Theming from 'sap/ui/core/Theming';
 import type ODataModel from 'sap/ui/model/odata/v4/ODataModel';
@@ -56,7 +60,28 @@ interface Me {
   roles?: string[];
   theme?: string;
   project?: string | null;
+  notifyWaiting?: boolean;
+  notifyFailed?: boolean;
+  notifyDue?: boolean;
 }
+
+/** A notification, as the backend returns it (`notifications()`). */
+interface Note {
+  run: string;
+  kind: 'waiting' | 'failed' | 'due';
+  displayId: string;
+  title: string | null;
+  text: string | null;
+  detail: string | null;
+  since: string | null;
+  dueAt: string | null;
+  overdue: boolean;
+  seen: boolean;
+}
+/** The kinds of notifications, with the switch of each in the settings. */
+const NOTE_KINDS = ['waiting', 'failed', 'due'] as const;
+/** How often the bell asks whether there is something new. */
+const NOTES_EVERY_MS = 60_000;
 
 /** The entry the address belongs to. */
 const ENTRIES: readonly (readonly [key: string, hash: string, text: string])[] = [
@@ -133,13 +158,26 @@ async function start(): Promise<void> {
   const chosen = THEMES.find((name) => name === me?.theme) ?? 'device';
   if (me) applyTheme(chosen);
 
+  // Which notifications the person wants: all of them without a choice.
+  const notify = {
+    waiting: me?.notifyWaiting !== false,
+    failed: me?.notifyFailed !== false,
+    due: me?.notifyDue !== false,
+  };
+
   /** Keeps the choice of the person in ECF, and says so when that did not work. */
   const save = async (): Promise<void> => {
     try {
       const answer = await fetch(`${SERVICE}saveSettings`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({ theme, project: scope.project() === '' ? null : scope.project() }),
+        body: JSON.stringify({
+          theme,
+          project: scope.project() === '' ? null : scope.project(),
+          notifyWaiting: notify.waiting,
+          notifyFailed: notify.failed,
+          notifyDue: notify.due,
+        }),
       });
       if (!answer.ok) MessageToast.show(text('settingsNotSaved'));
     } catch {
@@ -208,8 +246,9 @@ async function start(): Promise<void> {
     endButton: new Button({ text: text('close'), press: () => about.close() }),
   });
 
-  // The settings: areas on the left, the area chosen on the right. One area so far.
+  // The settings: areas on the left, the area chosen on the right.
   let before: Theme = theme;
+  let notifyBefore = { ...notify };
   const themes = new List({
     mode: 'SingleSelectLeft',
     includeItemInSelection: true,
@@ -224,6 +263,36 @@ async function start(): Promise<void> {
       applyTheme(event.getParameter('listItem')?.data('theme') as Theme);
     },
   });
+  const switches = NOTE_KINDS.map(
+    (kind) =>
+      new CheckBox({
+        text: text(`notifyKind.${kind}`),
+        selected: notify[kind],
+        select: (event) => {
+          notify[kind] = event.getParameter('selected') === true;
+        },
+      }),
+  );
+  const appearance = new VBox({
+    items: [
+      new Title({ text: text('settingsTheme'), level: 'H3' }).addStyleClass(
+        'sapUiSmallMarginBegin sapUiSmallMarginTop',
+      ),
+      themes,
+    ],
+  }).addStyleClass('ecfSettingsArea');
+  const notifications = new VBox({
+    visible: false,
+    items: [
+      new Title({ text: text('settingsNotify'), level: 'H3' }).addStyleClass(
+        'sapUiSmallMarginBegin sapUiSmallMarginTop',
+      ),
+      new Text({ text: text('settingsNotifyHint') }).addStyleClass(
+        'sapUiSmallMarginBegin sapUiTinyMarginTop ecfUserRoles',
+      ),
+      new VBox({ items: switches }).addStyleClass('sapUiTinyMarginBegin sapUiTinyMarginTop'),
+    ],
+  }).addStyleClass('ecfSettingsArea');
   const areas = new List({
     mode: 'SingleSelectMaster',
     items: [
@@ -231,8 +300,17 @@ async function start(): Promise<void> {
         title: text('settingsAppearance'),
         icon: 'sap-icon://palette',
         selected: true,
-      }),
+      }).data('area', 'appearance'),
+      new StandardListItem({
+        title: text('settingsNotifications'),
+        icon: 'sap-icon://bell',
+      }).data('area', 'notifications'),
     ],
+    selectionChange: (event) => {
+      const area = event.getParameter('listItem')?.data('area');
+      appearance.setVisible(area === 'appearance');
+      notifications.setVisible(area === 'notifications');
+    },
   }).addStyleClass('ecfSettingsAreas');
   const settings = new Dialog({
     title: text('settings'),
@@ -241,17 +319,7 @@ async function start(): Promise<void> {
     content: [
       new HBox({
         height: '100%',
-        items: [
-          areas,
-          new VBox({
-            items: [
-              new Title({ text: text('settingsTheme'), level: 'H3' }).addStyleClass(
-                'sapUiSmallMarginBegin sapUiSmallMarginTop',
-              ),
-              themes,
-            ],
-          }).addStyleClass('ecfSettingsArea'),
-        ],
+        items: [areas, appearance, notifications],
       }),
     ],
     beginButton: new Button({
@@ -259,7 +327,8 @@ async function start(): Promise<void> {
       type: 'Emphasized',
       press: () => {
         before = theme;
-        void save();
+        notifyBefore = { ...notify };
+        void save().then(() => loadNotes());
         settings.close();
       },
     }),
@@ -267,14 +336,95 @@ async function start(): Promise<void> {
     // Closed without saving, also with the escape key: the theme the person had.
     afterClose: () => {
       if (theme !== before) applyTheme(before);
+      Object.assign(notify, notifyBefore);
     },
   });
   const openSettings = () => {
     before = theme;
+    notifyBefore = { ...notify };
     const item = themes.getItems().find((candidate) => candidate.data('theme') === theme);
     if (item) themes.setSelectedItem(item);
+    NOTE_KINDS.forEach((kind, index) => {
+      switches[index]?.setSelected(notify[kind]);
+    });
     settings.open();
   };
+
+  // The bell: what the person should know of without looking for it (requirements D58).
+  const when = (time: string | null) =>
+    time ? DateFormat.getDateTimeInstance({ style: 'medium' }).format(new Date(time)) : '';
+  const noteList = new List({ noDataText: text('notesNone'), showSeparators: 'Inner' });
+  const badge = new BadgeCustomData({ key: 'badge', value: '', visible: false });
+  const notes = new Popover({
+    title: text('notes'),
+    placement: 'Bottom',
+    contentWidth: '28rem',
+    content: [noteList],
+    // The number at the bell goes when the list closes: the bell is not drawn again while the
+    // list hangs on it.
+    afterClose: () => {
+      badge.setVisible(false);
+    },
+  });
+  const bell = new Button({
+    icon: 'sap-icon://bell',
+    type: 'Transparent',
+    tooltip: text('notes'),
+    customData: [badge],
+    press: () => {
+      void loadNotes().then(() => {
+        notes.openBy(bell);
+        // What is shown now counts as seen: the bell counts what comes after.
+        void fetch(`${SERVICE}notificationsSeen`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: '{}',
+        }).catch(() => undefined);
+      });
+    },
+  }).addStyleClass('ecfBell');
+  /** Reads the notifications, fills the list and counts what is new at the bell. */
+  async function loadNotes(): Promise<void> {
+    const answer = await json<{ value: Note[] }>('notifications()');
+    if (!answer) return;
+    const fresh = answer.value.filter((note) => !note.seen).length;
+    badge.setValue(fresh > 99 ? '99+' : String(fresh));
+    badge.setVisible(fresh > 0);
+    noteList.destroyItems();
+    for (const note of answer.value) {
+      const description =
+        note.kind === 'due'
+          ? note.overdue
+            ? text('noteOverdue')
+            : text('noteDue', when(note.dueAt))
+          : [note.text, note.detail].filter((part) => part).join(': ');
+      noteList.addItem(
+        new NotificationListItem({
+          title: [note.displayId, note.title].filter((part) => part).join(' · '),
+          description,
+          datetime: note.kind === 'due' ? '' : when(note.since),
+          priority:
+            note.kind === 'failed' || note.overdue
+              ? 'High'
+              : note.kind === 'due'
+                ? 'Medium'
+                : 'None',
+          unread: !note.seen,
+          showCloseButton: false,
+          // A press opens the run the notification is about.
+          type: 'Active',
+          press: () => {
+            notes.close();
+            nav.to(`/Runs(${note.run})`);
+          },
+        }),
+      );
+    }
+  }
+  void loadNotes();
+  window.setInterval(() => {
+    if (!document.hidden && !notes.isOpen()) void loadNotes();
+  }, NOTES_EVERY_MS);
 
   // The person who is signed in: their menu holds the settings, as in Cloud ALM.
   const id = me?.id ?? '';
@@ -333,6 +483,7 @@ async function start(): Promise<void> {
       // The entries take the room up to the project selector.
       entries,
       project,
+      bell,
       user,
     ],
   });
