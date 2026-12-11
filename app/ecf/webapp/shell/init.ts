@@ -26,6 +26,7 @@ import DateFormat from 'sap/ui/core/format/DateFormat';
 import Item from 'sap/ui/core/Item';
 import Theming from 'sap/ui/core/Theming';
 import type ODataModel from 'sap/ui/model/odata/v4/ODataModel';
+import call from '../call';
 import nav from '../nav';
 import scope from '../scope';
 
@@ -168,16 +169,12 @@ async function start(): Promise<void> {
   /** Keeps the choice of the person in ECF, and says so when that did not work. */
   const save = async (): Promise<void> => {
     try {
-      const answer = await fetch(`${SERVICE}saveSettings`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({
-          theme,
-          project: scope.project() === '' ? null : scope.project(),
-          notifyWaiting: notify.waiting,
-          notifyFailed: notify.failed,
-          notifyDue: notify.due,
-        }),
+      const answer = await call.post(SERVICE, 'saveSettings', {
+        theme,
+        project: scope.project() === '' ? null : scope.project(),
+        notifyWaiting: notify.waiting,
+        notifyFailed: notify.failed,
+        notifyDue: notify.due,
       });
       if (!answer.ok) MessageToast.show(text('settingsNotSaved'));
     } catch {
@@ -375,11 +372,7 @@ async function start(): Promise<void> {
       void loadNotes().then(() => {
         notes.openBy(bell);
         // What is shown now counts as seen: the bell counts what comes after.
-        void fetch(`${SERVICE}notificationsSeen`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', accept: 'application/json' },
-          body: '{}',
-        }).catch(() => undefined);
+        void call.post(SERVICE, 'notificationsSeen').catch(() => undefined);
       });
     },
   }).addStyleClass('ecfBell');

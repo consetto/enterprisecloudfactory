@@ -1,0 +1,182 @@
+<mvc:View
+  xmlns:mvc="sap.ui.core.mvc"
+  xmlns="sap.m"
+  xmlns:core="sap.ui.core"
+  controllerName="ecf.ui.ext.Admin"
+>
+  <Page id="admin" title="{i18n>adminTitle}" showNavButton="true" navButtonPress=".onBack">
+    <headerContent>
+      <Button id="adminRefresh" icon="sap-icon://refresh" tooltip="{i18n>refresh}" press=".onRefresh" />
+    </headerContent>
+    <content>
+      <MessageStrip
+        id="adminNotAllowed"
+        class="sapUiSmallMargin"
+        type="Information"
+        showIcon="true"
+        text="{admin>/state}"
+        visible="{= !!${admin>/state} }"
+      />
+      <VBox id="adminBody" class="ecfAdmin" visible="{admin>/allowed}">
+        <!-- The projects ECF works in, and what each is connected to -->
+        <Table
+          id="adminProjects"
+          class="sapUiMediumMarginBottom"
+          items="{admin>/projects}"
+          noDataText="{i18n>adminNoProjects}"
+          fixedLayout="false"
+        >
+          <headerToolbar>
+            <OverflowToolbar id="adminProjectsBar">
+              <Title id="adminProjectsTitle" text="{i18n>adminProjects}" level="H3" />
+              <ToolbarSpacer id="adminProjectsSpace" />
+              <Button
+                id="adminConnectProject"
+                text="{i18n>adminConnectProject}"
+                type="Emphasized"
+                press=".onConnectProject"
+                visible="{admin>/isAdmin}"
+              />
+            </OverflowToolbar>
+          </headerToolbar>
+          <columns>
+            <Column id="colProject"><Text id="hProject" text="{i18n>project}" /></Column>
+            <Column id="colRepository" visible="{admin>/isAdmin}"><Text id="hRepository" text="{i18n>adminRepository}" /></Column>
+            <Column id="colSystems" visible="{admin>/isAdmin}"><Text id="hSystems" text="{i18n>adminSystems}" /></Column>
+            <Column id="colTemplate" visible="{admin>/isOwner}"><Text id="hTemplate" text="{i18n>adminTemplate}" /></Column>
+            <Column id="colReading" visible="{admin>/isAdmin}"><Text id="hReading" text="{i18n>adminReading}" /></Column>
+            <Column id="colActions" hAlign="End" width="3rem"><Text id="hActions" text="" /></Column>
+          </columns>
+          <items>
+            <ColumnListItem id="projectRow" vAlign="Middle">
+              <cells>
+                <ObjectIdentifier id="cProject" title="{admin>name}" text="{admin>ID}" />
+                <VBox id="cRepository">
+                  <Text id="cRepositoryName" text="{admin>repositoryText}" />
+                </VBox>
+                <VBox id="cSystems">
+                  <Text id="cDevelopment" text="{admin>developmentText}" />
+                  <Text id="cSandbox" text="{admin>sandboxText}" />
+                </VBox>
+                <VBox id="cTemplate">
+                  <ObjectStatus
+                    id="cTemplateName"
+                    text="{admin>templateText}"
+                    state="{= ${admin>templates/length} > 0 ? 'Success' : 'None' }"
+                  />
+                  <Text id="cTemplateNote" text="{admin>templateNote}" visible="{= !!${admin>templateNote} }" class="ecfAdminNote" />
+                </VBox>
+                <ObjectStatus id="cReading" text="{admin>readingText}" state="{admin>readingState}" />
+                <MenuButton id="projectMenu" icon="sap-icon://overflow" type="Transparent" tooltip="{i18n>adminActions}">
+                  <menu>
+                    <Menu id="projectMenuItems">
+                      <MenuItem id="miRepository" text="{i18n>adminSetRepository}" press=".onRepository" visible="{admin>/isAdmin}" />
+                      <MenuItem id="miSystems" text="{i18n>adminSetSystems}" press=".onSystems" visible="{admin>/isAdmin}" />
+                      <MenuItem id="miTemplate" text="{i18n>adminSetTemplate}" press=".onTemplate" visible="{admin>/isOwner}" />
+                      <MenuItem id="miDisconnect" text="{i18n>adminDisconnect}" press=".onDisconnect" visible="{admin>/isAdmin}" startsSection="true" />
+                    </Menu>
+                  </menu>
+                </MenuButton>
+              </cells>
+            </ColumnListItem>
+          </items>
+        </Table>
+
+        <!-- Whose approval in a pull request counts -->
+        <Table
+          id="adminAccounts"
+          class="sapUiMediumMarginBottom"
+          items="{admin>/accounts}"
+          noDataText="{i18n>adminNoAccounts}"
+          visible="{admin>/isAdmin}"
+          fixedLayout="false"
+        >
+          <headerToolbar>
+            <OverflowToolbar id="adminAccountsBar">
+              <Title id="adminAccountsTitle" text="{i18n>adminAccounts}" level="H3" />
+              <ToolbarSpacer id="adminAccountsSpace" />
+              <Button id="adminAddAccount" text="{i18n>adminAddAccount}" press=".onAddAccount" />
+            </OverflowToolbar>
+          </headerToolbar>
+          <columns>
+            <Column id="colLogin"><Text id="hLogin" text="{i18n>adminLogin}" /></Column>
+            <Column id="colPerson"><Text id="hPerson" text="{i18n>adminPerson}" /></Column>
+            <Column id="colRoles"><Text id="hRoles" text="{i18n>adminRoles}" /></Column>
+            <Column id="colMapped"><Text id="hMapped" text="{i18n>adminMapped}" /></Column>
+            <Column id="colAccountActions" hAlign="End" width="3rem"><Text id="hAccountActions" text="" /></Column>
+          </columns>
+          <items>
+            <ColumnListItem id="accountRow" vAlign="Middle">
+              <cells>
+                <ObjectIdentifier id="cLogin" title="{admin>login}" text="{admin>accountId}" />
+                <Text id="cPerson" text="{admin>person}" />
+                <Text id="cRoles" text="{admin>roles}" />
+                <Text id="cMapped" text="{admin>mappedText}" />
+                <Button id="removeAccount" icon="sap-icon://delete" type="Transparent" tooltip="{i18n>adminRemoveAccount}" press=".onRemoveAccount" />
+              </cells>
+            </ColumnListItem>
+          </items>
+        </Table>
+
+        <!-- The switch that stops all agents -->
+        <VBox id="adminAgents" class="sapUiMediumMarginBottom ecfAdminBox" visible="{admin>/isAdmin}">
+          <Title id="adminAgentsTitle" text="{i18n>adminAgents}" level="H3" />
+          <HBox id="adminAgentsRow" alignItems="Center" wrap="Wrap" class="sapUiTinyMarginTop">
+            <ObjectStatus
+              id="adminAgentsState"
+              class="sapUiMediumMarginEnd"
+              icon="{= ${admin>/agentsStopped} ? 'sap-icon://stop' : 'sap-icon://sys-enter-2' }"
+              text="{= ${admin>/agentsStopped} ? ${i18n>adminAgentsStopped} : ${i18n>adminAgentsAllowed} }"
+              state="{= ${admin>/agentsStopped} ? 'Error' : 'Success' }"
+            />
+            <Button
+              id="adminStopAgents"
+              text="{i18n>adminStopAgents}"
+              type="Reject"
+              press=".onStopAgents"
+              visible="{= !${admin>/agentsStopped} }"
+            />
+            <Button
+              id="adminAllowAgents"
+              text="{i18n>adminAllowAgents}"
+              type="Accept"
+              press=".onAllowAgents"
+              visible="{admin>/agentsStopped}"
+            />
+          </HBox>
+          <Text id="adminAgentsHelp" text="{i18n>adminAgentsHelp}" class="ecfAdminNote sapUiTinyMarginTop" />
+        </VBox>
+
+        <!-- What the installation is connected to -->
+        <Table
+          id="adminConnections"
+          class="sapUiMediumMarginBottom"
+          items="{admin>/connections}"
+          visible="{admin>/isAdmin}"
+          fixedLayout="false"
+        >
+          <headerToolbar>
+            <OverflowToolbar id="adminConnectionsBar">
+              <Title id="adminConnectionsTitle" text="{i18n>adminConnections}" level="H3" />
+            </OverflowToolbar>
+          </headerToolbar>
+          <columns>
+            <Column id="colConnection"><Text id="hConnection" text="{i18n>adminConnection}" /></Column>
+            <Column id="colConnectionState"><Text id="hConnectionState" text="{i18n>adminConnectionState}" /></Column>
+            <Column id="colConnectionDetail"><Text id="hConnectionDetail" text="{i18n>adminConnectionDetail}" /></Column>
+          </columns>
+          <items>
+            <ColumnListItem id="connectionRow" vAlign="Middle">
+              <cells>
+                <Text id="cConnection" text="{admin>what}" />
+                <ObjectStatus id="cConnectionState" text="{admin>stateText}" state="{admin>state}" icon="{admin>icon}" />
+                <Text id="cConnectionDetail" text="{admin>detail}" />
+              </cells>
+            </ColumnListItem>
+          </items>
+        </Table>
+        <core:InvisibleText id="adminEnd" text="" />
+      </VBox>
+    </content>
+  </Page>
+</mvc:View>

@@ -6,6 +6,7 @@ import type Event from 'sap/ui/base/Event';
 import DateFormat from 'sap/ui/core/format/DateFormat';
 import JSONModel from 'sap/ui/model/json/JSONModel';
 import type ResourceModel from 'sap/ui/model/resource/ResourceModel';
+import call from '../call';
 import nav from '../nav';
 
 const SERVICE = '/odata/v4/run/';
@@ -138,16 +139,9 @@ export default class RequirementController extends PageController {
     const id = idOfAddress();
     if (!id) return;
     try {
-      const answer = await fetch(`${SERVICE}start`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({ kind: 'task', workItem: id }),
-      });
+      const answer = await call.post(SERVICE, 'start', { kind: 'task', workItem: id });
       if (!answer.ok) {
-        const problem = (await answer.json().catch(() => null)) as {
-          error?: { message?: string };
-        } | null;
-        MessageBox.error(problem?.error?.message ?? this.text('reqNotStarted'));
+        MessageBox.error((await call.problemOf(answer)) ?? this.text('reqNotStarted'));
         return;
       }
       await this.show(true);

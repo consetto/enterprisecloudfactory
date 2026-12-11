@@ -1,8 +1,17 @@
 import cds from '@sap/cds';
-import { setAgentsStopped } from '../agents/settings.ts';
+import { configuredClaude, publicUrl } from '../agents/claude.ts';
+import { agentsStopped, setAgentsStopped } from '../agents/settings.ts';
 import { recordAuditEvent } from '../audit/audit-store.ts';
+import { configuredGitHub } from '../git/connection.ts';
 import { connectRepository, GitError, mapAccount, unmapAccount } from '../git/repositories.ts';
-import { deploymentTargetNames, gitProvider, systemNames, workItemPort } from '../ports.ts';
+import {
+  deploymentTarget,
+  deploymentTargetNames,
+  gitProvider,
+  stepExecutor,
+  systemNames,
+  workItemPort,
+} from '../ports.ts';
 import { handleTransitions } from '../runs/transitions.ts';
 import { connectProject, disconnectProject, ProjectError } from './projects.ts';
 import { readAllProjects } from './reader.ts';
@@ -36,6 +45,38 @@ export class AdminService extends cds.ApplicationService {
     });
 
     this.on('sapSystems', () => systemNames());
+
+    this.on('installation', async () => {
+      const port = workItemPort();
+      const git = gitProvider();
+      const model = configuredClaude();
+      // Whether deliveries of the git provider are taken: only with the secret they are signed with.
+      let deliveries = false;
+      try {
+        deliveries = configuredGitHub()?.webhookSecret !== undefined;
+      } catch {
+        // A key file that cannot be read: start-up has said so.
+      }
+      const names = [...new Set([...systemNames(), ...deploymentTargetNames()])].sort();
+      return JSON.stringify({
+        cloudAlm: { connected: port !== undefined, writes: port?.writer !== undefined },
+        git: { connected: git !== undefined, provider: git?.label ?? null, deliveries },
+        model: {
+          // Agent steps in the backend can run: something is installed that carries them out.
+          connected: stepExecutor('agent:backend') !== undefined,
+          product: model?.product ?? null,
+          model: model?.model ?? null,
+          endpoint: model?.endpoint ?? null,
+        },
+        systems: names.map((name) => ({
+          name,
+          reads: systemNames().includes(name),
+          deploysAs: deploymentTarget(name)?.role ?? null,
+        })),
+        address: publicUrl() ?? null,
+        agentsStopped: await agentsStopped(),
+      });
+    });
 
     this.on('nameSapSystem', 'Projects', async (req) => {
       const [{ ID }] = req.params as [{ ID: string }];

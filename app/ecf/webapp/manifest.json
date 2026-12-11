@@ -134,6 +134,11 @@
           "pattern": "PullRequests:?query:",
           "name": "PullRequests",
           "target": "PullRequests"
+        },
+        {
+          "pattern": "Administration:?query:",
+          "name": "Administration",
+          "target": "Administration"
         }
       ],
       "targets": {
@@ -363,6 +368,17 @@
                 ],
                 "showCounts": true
               }
+            }
+          }
+        },
+        "Administration": {
+          "type": "Component",
+          "id": "Administration",
+          "name": "sap.fe.core.fpm",
+          "options": {
+            "settings": {
+              "viewName": "ecf.ui.ext.Admin",
+              "contextPath": "/Runs"
             }
           }
         }

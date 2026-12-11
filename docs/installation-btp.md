@@ -215,71 +215,48 @@ every connected project: access per project is not built yet.
 
 ## 9. Step 7: the first project
 
-Sign in at the address of ECF as an administrator. What follows is done once per project.
+Sign in at the address of ECF as a person with the role collections of the administrator and the
+process owner. The home page then shows the tile **Administration**. What follows is done once
+per project, on that page.
 
-> The UI has no pages for these steps yet. Until it has, an administrator calls the actions of
-> the services directly, with a token of their own. Get one like this: open
-> `https://<subdomain>.authentication.<region>.hana.ondemand.com/passcode`, sign in, and copy
-> the passcode. Then, with the client of a service key of `ecf-auth`
-> (`cf create-service-key ecf-auth installer`, `cf service-key ecf-auth installer`):
->
->     TOKEN=$(curl -s '<url of the key>/oauth/token' -u '<clientid>:<clientsecret>' \
->       -d grant_type=password -d passcode=<passcode> | jq -r .access_token)
->     call() { curl -s -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
->       -d "$2" "https://<route of the backend>/odata/v4/$1"; }
->
-> The token carries your roles and is valid for an hour. Delete the service key when you are
-> done: `cf delete-service-key ecf-auth installer`.
-
-1. **Connect the Cloud ALM project.** Its id is in the address of the project in Cloud ALM.
-
-       call admin/connectProject '{"projectId":"<project id>"}'
-
-   From now on ECF reads the requirements and features of the project once a minute.
-   `admin/ReadingStatus` shows how far it has come.
-2. **Connect the repository**, with the branch that pull requests go to. The branch must be
-   protected: a pull request and at least one approval before a merge.
-
-       call "admin/Projects('<project id>')/connectRepository" \
-         '{"repository":"<owner>/<name>","branch":"main"}'
-
-3. **Name the SAP systems** of the project, by the names of step 4.
-
-       call "admin/Projects('<project id>')/nameSapSystem" '{"system":"<SYSTEM>","role":"development"}'
-       call "admin/Projects('<project id>')/nameSapSystem" '{"system":"<SANDBOX>","role":"sandbox"}'
-
-4. **Say who the approvers are at GitHub.** ECF counts an approval in a pull request only from
-   an account it knows as a person with the role. The account id is the number GitHub shows at
-   `https://api.github.com/users/<login>`.
-
-       call admin/mapGitAccount \
-         '{"accountId":"<id>","login":"<login>","person":"<user in ECF>","roles":["Approver"]}'
-
-5. **Prepare the repository.** On its default branch:
+1. **Look at the connections** at the bottom of the page. Cloud ALM, the git provider, the model
+   and each SAP system of step 4 must say "Connected"; the address of ECF must be the one you
+   opened. What is missing there was not bound in step 5: `cf logs ecf-srv --recent` says at
+   start which connections the backend found.
+2. **Connect the Cloud ALM project** with "Connect project". Its id is in the address of the
+   project in Cloud ALM. From now on ECF reads the requirements and features of the project once
+   a minute; the column "Reading of Cloud ALM" shows when it last did, or why it could not.
+3. **Connect the repository**: in the row of the project, the menu at the right, "Repository".
+   Give the repository as `owner/name` and the branch that pull requests go to. The branch must
+   be protected: a pull request and at least one approval before a merge. The page says what it
+   found.
+4. **Name the SAP systems** of the project in the same menu, "SAP systems": the development
+   system and, where the project has one, the sandbox.
+5. **Say who the approvers are at GitHub** with "Add account". ECF counts an approval in a pull
+   request only from an account it knows as a person with the role Approver. The number of an
+   account is shown at `https://api.github.com/users/<login>` as `id`.
+6. **Prepare the repository.** On its default branch:
    - the pipelines and the step programs, as `runner/github/README.md` of ECF says, with the
      model key as the Actions secret `ANTHROPIC_API_KEY`;
    - the manifest `.ecf/manifest.yaml`, which names the package of the repository in the systems
      (README of ECF, "the manifest");
    - optionally the project's own copies of the process templates under `.ecf/templates/`. Without
      them the templates delivered with ECF are used.
-6. **Activate a process template** for the requirements of the project, as a process owner:
-
-       call template/activate '{"project":"<project id>","template":"abap-feature"}'
-
-   ECF checks the template against the installation first and says what is missing: a system, a
-   key, a pipeline, the protection of the branch.
+7. **Activate a process template** as a process owner: in the row of the project, "Process
+   template". Choose the template, for example `abap-feature`, and press "Check". ECF checks the
+   template against the installation and says what is missing: a system, a key, a pipeline, the
+   protection of the branch. Then "Activate".
 
 ## 10. Step 8: check the installation
 
 1. `https://<route of the backend>/ready` answers `{"status":"UP"}`: the backend runs and its
    database is deployed completely.
 2. `https://<address of ECF>/` asks you to sign in and then shows the home page.
-3. `call admin/ReadingStatus` shows the connected project with a time of the last reading and no
-   error.
-4. `call admin/sapSystems` lists the systems of step 4.
-5. In Cloud ALM, set a requirement of the project to "Ready for Approval". Within two minutes ECF
+3. The page "Administration" shows the project with a time of the last reading and no error, and
+   every connection as connected.
+4. In Cloud ALM, set a requirement of the project to "Ready for Approval". Within two minutes ECF
    shows a run for it, and a little later the requirement carries the review as a comment.
-6. As an auditor: `call audit/verify '{}'` answers with `"intact": true`.
+5. As an auditor, have the audit record verified (section 13): the answer says `"intact": true`.
 
 The end-to-end script of ECF (`dev/end-to-end.ts`) acts as the test users of a developer machine
 and does not work against this installation.
@@ -291,9 +268,9 @@ and does not work against this installation.
 | Update ECF | Check out the new version, `mbt build`, `cf deploy` as in step 5. The deployment stops the backend briefly, brings the database up to date, and starts it again. Runs in flight go on: they are rows in the database |
 | Read the log | `cf logs ecf-srv --recent`. One JSON object per line |
 | Replace a key | `cf update-user-provided-service <service> -p ...`, then `cf restage ecf-srv`. For a key of ARC-1 change it at ARC-1 first, with the old and the new key side by side |
-| Stop all agents at once | `call admin/stopAgents '{}'` as an administrator; `allowAgents` lifts it. Every use is in the audit record |
-| See what the backend still has to do | `call admin/QueueMessages`: the scheduled tasks and the steps that wait. A message with ten attempts is parked and needs a look |
-| Back up and restore | The backups of the PostgreSQL service. After a restore, have the audit record verified (step 8, point 6): it says where the record ends |
+| Stop all agents at once | The page "Administration", "Stop all agents"; "Allow agents again" lifts it. Every use is in the audit record |
+| See what the backend still has to do | `call admin/QueueMessages` (section 13): the scheduled tasks and the steps that wait. A message with ten attempts is parked and needs a look |
+| Back up and restore | The backups of the PostgreSQL service. After a restore, have the audit record verified (section 13): it says where the record ends |
 | Add an SAP system | Step 4 for the system, then bind its service and restart the backend (step 5, point 4) |
 
 The backend runs with two instances. One can die or be restarted at any point of a run without
@@ -305,11 +282,29 @@ minutes.
 - **The Credential Store.** The keys are in user-provided services, encrypted by the platform and
   visible to every Space Developer. The SAP Credential Store, with rotation and a record of who
   read a key, is the next step.
-- **Pages for the administrator.** Connecting projects, repositories and systems, mapping GitHub
-  accounts and activating templates are calls with a token (step 7), not pages of the UI.
+- **Pages for the auditor and for the queue.** The audit record and the queue of the backend have
+  no page yet: they are read by calls with a token (section 13).
 - **Access per project.** Every signed-in person with a role sees every connected project.
 - **Email.** ECF notifies in its UI only.
 - **A report of the job with its identity.** ECF fetches the result of a job at GitHub and checks
   its digest, its commit and its pinned pipeline; the job does not yet sign in to ECF itself.
 - **Blue-green deployment.** Untested with two versions of ECF on one database. Deploy with a
   short stop.
+
+## 13. Calling a service without the UI
+
+For what has no page yet, a person calls a service of the backend directly, with a token of
+their own. Open `https://<subdomain>.authentication.<region>.hana.ondemand.com/passcode`, sign
+in, and copy the passcode. Then, with the client of a service key of `ecf-auth`
+(`cf create-service-key ecf-auth installer`, `cf service-key ecf-auth installer`):
+
+    TOKEN=$(curl -s '<url of the key>/oauth/token' -u '<clientid>:<clientsecret>' \
+      -d grant_type=password -d passcode=<passcode> | jq -r .access_token)
+    call() { curl -s -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+      ${2:+-d "$2"} "https://<route of the backend>/odata/v4/$1"; }
+
+    call audit/verify '{}'         # as an auditor: verifies the audit record
+    call admin/QueueMessages       # as an administrator: what the backend still has to do
+
+The token carries your roles and is valid for an hour. Delete the service key when you are done:
+`cf delete-service-key ecf-auth installer`.

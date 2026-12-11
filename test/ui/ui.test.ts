@@ -458,6 +458,109 @@ describe('the UI of ECF in a browser', () => {
     await context.close();
   });
 
+  it('lets an administrator set the installation up, and a process owner activate a template', async () => {
+    // Nobody else is offered the page, and the page says so to who opens it by its address.
+    const viewer = await signedIn('viewer');
+    await viewer.page.goto(`${base}/ui/`);
+    await viewer.page.locator('.sapMGT').filter({ hasText: 'My work' }).waitFor();
+    expect(await viewer.page.locator('.sapMGT').filter({ hasText: 'Administration' }).count()).toBe(
+      0,
+    );
+    await viewer.page.goto(`${base}/ui/#/Administration`);
+    await viewer.page.getByText('This page is for administrators and process owners.').waitFor();
+    await viewer.context.close();
+
+    const { context, page } = await signedIn('administrator');
+    await page.goto(`${base}/ui/`);
+    await page.locator('.sapMGT').filter({ hasText: 'Administration' }).click();
+    await page.getByText('Connections of the installation').waitFor();
+    const connection = (name: string) => page.locator('tr').filter({ hasText: name });
+    await connection('SAP Cloud ALM').getByText('Connected', { exact: true }).waitFor();
+    await connection('Model for agents in the backend')
+      .getByText('Connected', { exact: true })
+      .waitFor();
+    await page.getByText('No system is connected').waitFor();
+
+    // A project of Cloud ALM is connected by its id, and then its repository.
+    const projectId = '00000000-0000-0000-0014-000000000099';
+    port.projects.set(projectId, { id: projectId, name: 'Orders' });
+    await page.getByRole('button', { name: 'Connect project' }).click();
+    const dialog = page.locator('.sapMDialog');
+    await dialog.locator('input').fill('not-a-project');
+    await dialog.getByRole('button', { name: 'Connect' }).click();
+    // What ECF refuses, it says, and the dialog stays.
+    await page.locator('.sapMMessageBoxError').waitFor();
+    await page.locator('.sapMMessageBoxError').getByRole('button').first().click();
+    await dialog.locator('input').fill(projectId);
+    await dialog.getByRole('button', { name: 'Connect' }).click();
+    // By its id: the name of the repository of the other projects says "orders" as well.
+    const row = page.locator('tr').filter({ hasText: projectId });
+    await row.waitFor();
+    await row.getByRole('button').click();
+    await page.locator('.sapMMenu, .sapUiMnu').getByText('Repository', { exact: true }).click();
+    await dialog.locator('input').first().fill(REPOSITORY);
+    await dialog.getByRole('button', { name: 'Connect' }).click();
+    await page
+      .getByText(/Connected\. A change to main needs a pull request and 1 approval/)
+      .waitFor();
+    await page.locator('.sapMMessageBoxInfo').getByRole('button').first().click();
+    await row.getByText(`${REPOSITORY}, pull requests go to main`).waitFor();
+
+    // Whose approval counts in a pull request.
+    await page.getByRole('button', { name: 'Add account' }).click();
+    const fields = dialog.locator('input');
+    await fields.nth(0).fill('octo-approver');
+    await fields.nth(1).fill('4711');
+    await fields.nth(2).fill('approver');
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    const account = page.locator('tr').filter({ hasText: 'octo-approver' });
+    await account.getByText('4711').waitFor();
+    await account.getByText('Approver', { exact: true }).waitFor();
+    await account.getByRole('button').click();
+    await page.locator('.sapMMessageBox').getByRole('button', { name: 'Remove' }).click();
+    await account.waitFor({ state: 'detached' });
+
+    // The switch that stops all agents, and back.
+    await page.getByRole('button', { name: 'Stop all agents' }).click();
+    await page.locator('.sapMMessageBox').getByRole('button', { name: 'Stop all agents' }).click();
+    await page.getByText('All agents are stopped').waitFor();
+    expect(
+      (await sql("SELECT value FROM ecf_Settings WHERE name = 'agents.stopped'")).rows,
+    ).toEqual([{ value: 'true' }]);
+    await page.getByRole('button', { name: 'Allow agents again' }).click();
+    await page
+      .locator('.sapMMessageBox')
+      .getByRole('button', { name: 'Allow agents again' })
+      .click();
+    await page.getByText('Agents may run').waitFor();
+    await context.close();
+
+    // A process owner sees the projects with their templates, checks one and activates it.
+    const owner = await signedIn('process-owner');
+    await owner.page.goto(`${base}/ui/#/Administration`);
+    const orders = owner.page.locator('tr').filter({ hasText: projectId });
+    await orders.waitFor();
+    expect(await owner.page.getByText('Connections of the installation').count()).toBe(0);
+    await orders.getByRole('button').click();
+    await owner.page
+      .locator('.sapMMenu, .sapUiMnu')
+      .getByText('Process template', { exact: true })
+      .click();
+    const template = owner.page.locator('.sapMDialog');
+    await template.getByRole('button', { name: 'Check' }).click();
+    await template.getByText('The template can be activated.').waitFor();
+    await template.getByRole('button', { name: 'Activate' }).click();
+    await orders.getByText('views (requirement)').waitFor();
+    expect(
+      (
+        await sql(
+          `SELECT template FROM ecf_TemplateActivations WHERE project_ID = '${projectId}' AND active`,
+        )
+      ).rows,
+    ).toEqual([{ template: 'views' }]);
+    await owner.context.close();
+  });
+
   it('is refused nothing by the content security policy', () => {
     expect([...new Set(refused.map((text) => text.slice(0, 300)))]).toEqual([]);
   });

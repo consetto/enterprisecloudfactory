@@ -54,10 +54,13 @@ export default class HomeController extends PageController {
         requirementsFooter: '',
         featuresFooter: '',
         pullsFooter: '',
+        admin: false,
+        adminFooter: '',
       }),
       'home',
     );
     void this.load();
+    void this.loadRoles();
     // The page stays alive when the person leaves it: each visit reads the numbers again.
     window.addEventListener('hashchange', () => {
       if (atHome()) void this.load();
@@ -68,6 +71,22 @@ export default class HomeController extends PageController {
     }, EVERY_MS);
   }
 
+  /** The tile of the administration is for those who can do something there. */
+  private async loadRoles(): Promise<void> {
+    const model = this.getView()?.getModel('home') as JSONModel | undefined;
+    try {
+      const answer = await fetch(`${SERVICE}me()`, { headers: { accept: 'application/json' } });
+      if (!answer.ok) return;
+      const roles = ((await answer.json()) as { roles?: string[] }).roles ?? [];
+      model?.setProperty(
+        '/admin',
+        roles.includes('Administrator') || roles.includes('ProcessOwner'),
+      );
+    } catch {
+      // Without the roles the tile stays away; the address of the page still works.
+    }
+  }
+
   private async load(): Promise<void> {
     const model = this.getView()?.getModel('home') as JSONModel | undefined;
     if (!model) return;
@@ -76,6 +95,8 @@ export default class HomeController extends PageController {
       if (!answer.ok) return;
       const numbers = (await answer.json()) as Overview;
       model.setData({
+        // What does not come with the numbers stays as it is.
+        ...(model.getData() as object),
         ...numbers,
         workFooter: this.text('tileWorkFooter', String(numbers.waiting)),
         runsFooter: numbers.failed > 0 ? this.text('tileRunsFailed', String(numbers.failed)) : '',
@@ -106,5 +127,9 @@ export default class HomeController extends PageController {
 
   onPullRequests(): void {
     nav.to('/PullRequests');
+  }
+
+  onAdmin(): void {
+    nav.to('/Administration');
   }
 }

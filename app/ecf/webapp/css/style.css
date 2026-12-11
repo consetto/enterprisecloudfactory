@@ -172,3 +172,21 @@ body {
 .ecfZoneEarlier {
   opacity: 0.7;
 }
+
+/* The page of the administrator: blocks under each other, as on the page of a requirement. */
+.ecfAdmin {
+  padding: 1rem 2rem 2rem;
+}
+.ecfAdminBox {
+  padding: 1rem;
+  background: var(--sapGroup_ContentBackground);
+  border-radius: var(--sapElement_BorderCornerRadius);
+}
+.ecfAdminNote {
+  color: var(--sapContent_LabelColor);
+  font-size: var(--sapFontSmallSize);
+}
+.ecfAdminCheck {
+  white-space: pre-wrap;
+  margin-top: 0.5rem;
+}

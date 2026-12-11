@@ -58,6 +58,36 @@ beforeEach(() => {
   port.asked = [];
 });
 
+describe('the overview of the installation, for the page of the administrator', () => {
+  it('says what the installation is connected to, and holds no key and no address of a system', async () => {
+    const read = async () =>
+      JSON.parse((await GET('/odata/v4/admin/installation()', as('administrator'))).data.value);
+    expect(await read()).toEqual({
+      // The stand-in for Cloud ALM of this file writes; no git provider, model or system is set.
+      cloudAlm: { connected: true, writes: true },
+      git: { connected: false, provider: null, deliveries: false },
+      model: { connected: false, product: null, model: null, endpoint: null },
+      systems: [],
+      address: null,
+      agentsStopped: false,
+    });
+    await POST('/odata/v4/admin/stopAgents', {}, as('administrator'));
+    try {
+      expect((await read()).agentsStopped).toBe(true);
+    } finally {
+      await POST('/odata/v4/admin/allowAgents', {}, as('administrator'));
+    }
+    // Only an administrator reads it.
+    for (const user of ['viewer', 'contributor', 'approver', 'process-owner', 'auditor']) {
+      const answer = await GET('/odata/v4/admin/installation()', {
+        ...as(user),
+        validateStatus: () => true,
+      });
+      expect(answer.status, user).toBe(403);
+    }
+  });
+});
+
 describe('connecting a project', () => {
   it('stores the project with a reading position per kind of work item, and who did it', async () => {
     const id = await connectedProject();

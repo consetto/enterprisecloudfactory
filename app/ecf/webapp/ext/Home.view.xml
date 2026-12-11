@@ -83,6 +83,18 @@
             />
           </TileContent>
         </GenericTile>
+        <GenericTile
+          id="tileAdmin"
+          class="sapUiSmallMarginEnd sapUiSmallMarginBottom"
+          header="{i18n>navAdmin}"
+          subheader="{i18n>tileAdminSub}"
+          press=".onAdmin"
+          visible="{home>/admin}"
+        >
+          <TileContent id="tileAdminContent" footer="{home>/adminFooter}">
+            <ImageContent id="tileAdminIcon" src="sap-icon://action-settings" />
+          </TileContent>
+        </GenericTile>
       </HBox>
     </VBox>
   </Page>

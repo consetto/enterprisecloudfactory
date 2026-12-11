@@ -48,6 +48,14 @@ service AdminService {
   /** The names of the SAP systems this installation is connected to. */
   function sapSystems() returns many String;
 
+  /**
+   * What this installation is connected to, as JSON, for the page of the administrator: Cloud
+   * ALM and whether ECF writes there, the git provider, the model, the SAP systems with what ECF
+   * may do in each, the address people reach ECF at, and whether agents are stopped. No key and
+   * no address of a system is in it.
+   */
+  function installation() returns LargeString;
+
   /** Settings an administrator changes while the installation runs. */
   @readonly
   entity Settings      as projection on ecf.Settings;

@@ -1430,6 +1430,21 @@ go through ECF, and reading all pull requests of the repositories (point 107).
 | The settings | A second area, "Notifications", with a switch per kind, kept per person (`UserSettings`). A kind that is switched off is not told and not counted. |
 | Not built | Email and other channels outside the UI (RUN-06) follow with the deployment. A notification tells of what waits now; it is no history of what happened. |
 
+**The page of the administrator and the process owner (built on 2026-12-11; point 118; UI-15
+and the activation part of UI-14).** Until then everything on it was a call to the backend, which
+on BTP needs a token of the person.
+
+| Part | How it is built |
+| --- | --- |
+| Where | One page, `#/Administration`, behind a tile of the home page that only administrators and process owners see. The services check the role themselves; the page only hides what a person may not do, and says so to who opens it by its address |
+| Projects | The connected Cloud ALM projects with their repository and branch, their two SAP systems, their active templates and how the reading of Cloud ALM is doing. An administrator connects and disconnects a project, sets its repository (the page then says how the branch is protected) and names its systems from those the installation is connected to |
+| Process templates | A process owner chooses among the templates the project's repository or the installation has, has one checked, and activates or deactivates it. What the check finds is shown as the backend says it |
+| Accounts at the git provider | Whose approval in a pull request counts: login, number of the account, person and roles. The administrator types the number; ECF does not look it up (point 118) |
+| Agents | The switch that stops all agents, with a question before it is used |
+| Connections | Read-only, from `installation()` of the administrator's service: Cloud ALM and whether ECF writes there, the git provider and whether it takes deliveries, the model, each SAP system with what ECF may do there, and the address of ECF. No key and no address of a system is in the answer |
+| Changing calls | All changing calls of the UI go through one helper (`call.ts`). On BTP the application router takes a change only with a token it handed out before; the helper fetches it when the router asks for it. Before, the calls the UI made itself (settings, notifications seen, start of a run) would have been refused there |
+| Not built | The remaining parts of UI-14 and UI-15: a list and comparison of template versions, roles, budgets. A process owner who is no administrator sees the projects by name only |
+
 Fiori elements derives the binding of a page from the pattern of its route; a list at an
 address that is no entity set, such as `#/Work`, needs `contextPattern: ""` on its target, or
 the framework asks the backend for a resource of that name.
@@ -2097,6 +2112,7 @@ Settled while building the deployment step:
 | 115 | **How the backend on BTP reaches the SAP system** (confirmed on 2026-12-11; target architecture). | ARC-1 is installed on BTP as well, in the same account, and reaches the system through the Cloud Connector. ECF calls ARC-1 by its address on BTP with its keys, as before (D17: ARC-1 unchanged). One ARC-1 instance per system, set up for automation: keys, one technical SAP user through a destination, its own limits. |
 | 116 | **Where the secrets are on BTP** (confirmed on 2026-12-11; changes section 8.3 for the first deployment). | In user-provided services bound to the backend, one per connection. The Credential Store follows; it is needed, not optional. |
 | 117 | **How the UI is served on BTP** (confirmed on 2026-12-11, after the product owner asked for the usual practice). | From the HTML5 application repository behind the standalone application router, as SAP's guides and generators for CAP applications do it and as section 5.1 shows. The router carrying the files itself was the simpler alternative. |
+| 118 | **A page for the administrator** (confirmed on 2026-12-11). Without it an installation on BTP is set up by calls with a personal token. | One page with everything the installation guide needs: projects with repository, systems and reading status, process templates for process owners, the accounts of approvers at the git provider, the switch that stops all agents, and a read-only overview of the connections. For an account the administrator types its number at the git provider; a lookup by ECF was not chosen. |
 
 Chosen while building the generating step, within these points and for the product owner to
 see: the change travels from the job as the changed files with their whole content, and ECF
