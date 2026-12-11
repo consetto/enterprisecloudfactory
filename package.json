@@ -111,6 +111,27 @@
             }
           }
         }
+      },
+      "cloudAlm": {
+        "[production]": {
+          "vcap": {
+            "name": "ecf-cloud-alm"
+          }
+        }
+      },
+      "github": {
+        "[production]": {
+          "vcap": {
+            "name": "ecf-github"
+          }
+        }
+      },
+      "claude": {
+        "[production]": {
+          "vcap": {
+            "name": "ecf-model"
+          }
+        }
       }
     },
     "log": {

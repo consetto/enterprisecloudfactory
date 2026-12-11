@@ -33,6 +33,44 @@ describe('the SAP systems agents may read (D44)', () => {
     expect(configuredSystems({}).size).toBe(0);
   });
 
+  it('are on Cloud Foundry the bound services with the tag of a system, each under its name', () => {
+    const VCAP_SERVICES = JSON.stringify({
+      'user-provided': [
+        {
+          name: 'ecf-system-a4h',
+          tags: ['ecf-sap-system'],
+          credentials: {
+            name: 'A4H',
+            url: 'https://arc1-a4h.example.com/mcp',
+            apiKey: 'read',
+            deployKey: 'write',
+            role: 'sandbox',
+          },
+        },
+        // Reading only: no key for deployment, so no target.
+        {
+          name: 'ecf-system-s4d',
+          tags: ['ecf-sap-system'],
+          credentials: { name: 'S4D', url: 'https://arc1-s4d.example.com/mcp', apiKey: 'read' },
+        },
+        // No system: another service, a system without a name, a name that is none.
+        { name: 'ecf-model', tags: [], credentials: { apiKey: 'k' } },
+        { name: 'x', tags: ['ecf-sap-system'], credentials: { url: 'https://x', apiKey: 'k' } },
+        {
+          name: 'y',
+          tags: ['ecf-sap-system'],
+          credentials: { name: 'not a name', url: 'https://y', apiKey: 'k' },
+        },
+      ],
+    });
+    expect([...configuredSystems({ VCAP_SERVICES }).keys()].sort()).toEqual(['A4H', 'S4D']);
+    const { targets, problems } = configuredDeploymentTargets({ VCAP_SERVICES });
+    expect(problems).toEqual([]);
+    expect([...targets].map(([name, target]) => `${name} ${target.role}`)).toEqual(['A4H sandbox']);
+    // What the platform hands over and cannot be read is no system, and no failure.
+    expect(configuredSystems({ VCAP_SERVICES: '{' }).size).toBe(0);
+  });
+
   it('are reached by one package only: nothing else speaks to ARC-1', () => {
     const files = ['srv', 'db', 'packages'].flatMap((folder) => sourceFiles(join(ROOT, folder)));
     const importers = files

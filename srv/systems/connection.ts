@@ -17,6 +17,10 @@
  * ECF_ARC1_URL_<NAME>, ECF_ARC1_KEY_<NAME>, ECF_ARC1_DEPLOY_KEY_<NAME>, ECF_ARC1_DEPLOY_URL_<NAME>
  * where deployments use another address of ARC-1 than reading, and ECF_SYSTEM_ROLE_<NAME>. The
  * name is what people call the system, for example its system id.
+ *
+ * On Cloud Foundry an installation has as many systems as it binds: every bound service with
+ * the tag `ecf-sap-system` is one, with `name` beside the other values in its credentials. So a
+ * system is added by creating and binding a service, without a change to ECF's configuration.
  */
 import type { AbapSystemPort } from '@ecf/abap-deploy';
 import { Arc1Deployment, Arc1System } from '@ecf/adapter-arc1';
@@ -37,6 +41,43 @@ interface Configuration {
   };
 }
 
+/** The tag of a bound service that holds the connection to one SAP system. */
+export const SYSTEM_TAG = 'ecf-sap-system';
+
+/** The systems among the services the platform bound to the backend, by name. */
+function boundSystems(env: Readonly<Record<string, string | undefined>>): Map<string, Credentials> {
+  const systems = new Map<string, Credentials>();
+  let services: Record<
+    string,
+    { tags?: string[]; credentials?: Credentials & { name?: string } }[]
+  >;
+  try {
+    services = JSON.parse(env.VCAP_SERVICES ?? '{}');
+  } catch {
+    return systems;
+  }
+  for (const instance of Object.values(services).flat()) {
+    const name = instance.credentials?.name;
+    if (!instance.tags?.includes(SYSTEM_TAG) || typeof name !== 'string') continue;
+    if (!/^[A-Z0-9_]{1,40}$/.test(name)) continue;
+    const { url, apiKey, deployKey, deployUrl, role } = instance.credentials ?? {};
+    systems.set(name, { url, apiKey, deployKey, deployUrl, role } as Credentials);
+  }
+  return systems;
+}
+
+/** What the configuration and the bound services say of each system; the bound ones win. */
+function configured(env: Readonly<Record<string, string | undefined>>): Map<string, Credentials> {
+  const found = new Map<string, Credentials>();
+  const bound = (cds.env as unknown as Configuration).requires?.sapSystems ?? {};
+  for (const [name, system] of Object.entries(bound)) found.set(name, { ...system.credentials });
+  for (const [name, system] of boundSystems(env)) {
+    const given = Object.fromEntries(Object.entries(system).filter(([, value]) => value));
+    found.set(name, { ...found.get(name), ...given });
+  }
+  return found;
+}
+
 /** The systems that are configured completely, by name. */
 export function configuredSystems(
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -50,10 +91,7 @@ export function configuredSystems(
     else entry.apiKey = value;
     found.set(match[2] as string, entry);
   }
-  const bound = (cds.env as unknown as Configuration).requires?.sapSystems ?? {};
-  for (const [name, system] of Object.entries(bound)) {
-    found.set(name, { ...found.get(name), ...system.credentials });
-  }
+  for (const [name, system] of configured(env)) found.set(name, { ...found.get(name), ...system });
   const systems = new Map<string, SystemPort>();
   for (const [name, { url, apiKey }] of found) {
     if (url && apiKey) systems.set(name, new Arc1System({ url, apiKey, label: name }));
@@ -95,10 +133,7 @@ export function configuredDeploymentTargets(
     const role = /^ECF_SYSTEM_ROLE_([A-Z0-9_]{1,40})$/.exec(name);
     if (role) entry(role[1] as string).role = value;
   }
-  const bound = (cds.env as unknown as Configuration).requires?.sapSystems ?? {};
-  for (const [name, system] of Object.entries(bound)) {
-    found.set(name, { ...found.get(name), ...system.credentials });
-  }
+  for (const [name, system] of configured(env)) found.set(name, { ...found.get(name), ...system });
   const targets = new Map<string, DeploymentTarget>();
   const problems: string[] = [];
   for (const [name, { url, deployUrl, deployKey, role }] of [...found].sort(([a], [b]) =>
