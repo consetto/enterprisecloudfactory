@@ -220,6 +220,25 @@ and they close and delete all of it again:
 With `ECF_CONTRACT_GITHUB_PIPELINE` set to the file name of a workflow on the default branch that
 can be started by hand without inputs, they also start that workflow once and read its run.
 
+The end-to-end run (`dev/end-to-end.ts`) carries one requirement through the delivered template
+`abap-feature` on real systems, and plays the people: it writes the requirement into Cloud ALM and
+sets it to "Ready for Approval", approves it there, starts the stages a contributor starts,
+approves and merges the two pull requests, and at the end checks what the run left behind in ECF,
+Cloud ALM, GitHub and the SAP system. It needs a running backend with all its connections (Cloud
+ALM with writing, the GitHub App, a model key, ARC-1 with the development system), a connected
+project with repository and development system, and the `gh` command signed in as a person ECF
+knows as an approver:
+
+    node --env-file=/path/to/cloud-alm-env --env-file=/path/to/arc1-env \
+      dev/end-to-end.ts --approve
+
+Without `--approve` it prints the address of each pull request and waits for a person. With
+`--check <run id>` it starts nothing and checks again what an earlier run left behind. Every run
+costs money, four tasks for a model, and takes about 20 minutes. It leaves a requirement and a
+feature in Cloud ALM, two merged pull requests, and a class `ZCL_ECF_E2E_…` on a transport request
+in the development system. It acts in ECF as the users of the development profile: use it against
+a test installation only.
+
 `/health` says that the process lives, `/ready` that it can work: the database answers and is
 deployed completely. Both answer without sign-in and without detail.
 

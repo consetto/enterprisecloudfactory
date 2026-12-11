@@ -369,6 +369,14 @@ describe('the draft of a design by an agent', () => {
     );
 
     const [record] = await artifacts(run.ID, 'design');
+    // The record of the design names the call of the agent it came from, as its draft does.
+    const origins = await rows(
+      `SELECT kind, invocation_ID FROM ecf_Artifacts WHERE run_ID = '${run.ID}' ORDER BY kind`,
+    );
+    expect(origins).toEqual([
+      { kind: 'design', invocation_id: expect.stringMatching(/^[0-9a-f-]{36}$/) },
+      { kind: 'design-draft', invocation_id: origins[0]?.invocation_id },
+    ]);
     expect(record).toMatchObject({
       design: DESIGN,
       repository: REPOSITORY,

@@ -524,9 +524,17 @@ export const THREATS: readonly Threat[] = [
           ...proof(`${CORE}/architecture.test.ts`, 'imports only its own files and Node built-ins'),
         ],
       },
+      {
+        attack: 'The version tag of an action a pipeline uses is moved to other code',
+        refusedBy: [
+          ...proof(
+            `${UNIT}/pinned-actions.test.ts`,
+            'name every action of others by its commit, in the pipelines ECF delivers and in its own',
+          ),
+        ],
+      },
     ],
     open: [
-      'The pipelines ECF delivers (runner/github/workflows) name the actions of others by version tag, not by commit, so a moved tag changes what runs. The pipeline of ECF itself pins by commit.',
       'The image of the step runner, pinned by digest, is not built: jobs install the agent product at a version the pipeline names.',
       'A bill of materials and provenance for a release are not produced.',
     ],

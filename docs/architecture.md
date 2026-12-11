@@ -1543,7 +1543,6 @@ What the controls of section 8.1 still lack. Each line is an entry `open` of the
 | A person's or the agent's approval is abused | Separation of duties as a setting (GOV-02: the approver differs from the requester and from the person who started the agent step) belongs to release 1. Built is: the author of a pull request cannot approve it. |
 | Stolen long-lived credential | The secret store of the platform (SAP Credential Store, or a user-provided service) is not connected: until the deployment the keys come from the environment of the process. |
 | Data leaves to a model endpoint the customer did not approve | The allow-list of agent products, models and endpoints per installation and project (AI-10) belongs to release 1 and is not built. Today the endpoint is the one of the installation, and it is recorded with every call. |
-| A compromised dependency or image | The pipelines ECF delivers (runner/github/workflows) name the actions of others by version tag, not by commit, so a moved tag changes what runs. The pipeline of ECF itself pins by commit. |
 | A compromised dependency or image | The image of the step runner, pinned by digest, is not built: jobs install the agent product at a version the pipeline names. |
 | A compromised dependency or image | A bill of materials and provenance for a release are not produced. |
 | The backend is asked without a sign-in, or by a person without the role | Which projects a person may see is not limited: every signed-in person with a role reads every connected project. Access per project from the Cloud ALM team (D30) belongs to release 1. The project selector of the UI is a filter, not a protection. |
@@ -1838,7 +1837,7 @@ Each package ends with something that runs and is tested.
 | 8 | ABAP offline | abaplint, transpiled unit tests, common finding format. Built on 2026-12-09 (section 7.15): abaplint in the backend, the unit tests in a job of the pipeline. Open: the ABAP cleaner, a standard export | 7 |
 | 9 | ABAP system | abapGit translator, deploy through ARC-1, activation, ATC, ABAP Unit, transport request. The step that deploys in a run, with the manifest, was built on 2026-12-05 (section 7.11) | 4; 6 for revisions from git |
 | 10 | UI | Work list, run view, diff view with findings. Built on 2026-12-09 (section 7.16), after spike SP-5 (section 12.7). Open: sign-in through the application router, the UI5 tooling for deployment | 4, 6 |
-| 11 | Hardening and end to end | Security tests, end-to-end run, installation guide. The security tests were built on 2026-12-10 (section 8.7), the test that kills an instance during a run on 2026-12-11 (section 7.1). Open: the end-to-end run as a script, the deployment to BTP (decided on 2026-12-10: to the BTP account of consetto, at a later time), the installation guide | all |
+| 11 | Hardening and end to end | Security tests, end-to-end run, installation guide. The security tests were built on 2026-12-10 (section 8.7), the test that kills an instance during a run (section 7.1) and the end-to-end run as a script (section 10.5) on 2026-12-11. Open: the deployment to BTP (decided on 2026-12-10: to the BTP account of consetto, at a later time), the installation guide | all |
 
 The order after part one of the GitHub adapter is the code review (6a, built), then the deployment
 step (section 11, point 33). Package 9 no longer depends on the step runner: deployment runs in the backend (section 11,
@@ -1858,6 +1857,42 @@ package 5: a requirement reviewed in Cloud ALM without any code.
 - Killing a backend instance at any point of the run changes nothing in the outcome.
 - The audit record of the run verifies, and the run view shows every artifact, finding and decision with its origin.
 - A second person can install ECF from the guide.
+
+**The end-to-end run as a script** (built on 2026-12-11, work package 11; `dev/end-to-end.ts`,
+README). It carries one requirement through the template `abap-feature` of the project on the
+real systems: the test tenant of Cloud ALM, the test repository with its pipelines, the model,
+and A4H through ARC-1, in the roles sandbox and development. The script plays the people and
+nothing else. It writes a requirement for a class of a new name into Cloud ALM and sets it to
+"Ready for Approval", approves it there, approves and merges the pull requests of the design and
+of the code with the GitHub account of a person ECF knows as an approver, and waits for ECF in
+between. Two things it does in ECF itself: it starts the design stage and the implementation
+stage as a contributor, because ECF has no directory of persons yet by which it could take the
+assignee of the requirement for that (section 11, point 113). So the first sentence above holds
+with these two starts.
+
+At the end the script checks what the run left behind, each point against the system that holds
+it:
+
+| Where | What is checked |
+| --- | --- |
+| ECF | The run completed. The audit record verifies. Three decisions of people: the requirement in Cloud ALM, the design and the code in pull requests. A record of every result: requirement review, design, code change, offline check, code review, system check. Every result of an agent names the call it came from. The class is noted as deployed by the run |
+| Cloud ALM | The requirement is approved, carries ECF's review as a comment and links to the run. One feature is linked to it and is in implementation |
+| GitHub | Two pull requests, both merged into the governing branch. The pull request of the code shows the three checks of ECF as passed |
+| SAP system | The approved commit was deployed to the development system on a transport request and its checks passed. Read through ARC-1, the system holds the class |
+
+Run twice on 2026-12-11 against the local backend. Each run took 9 minutes and four calls of
+agents, for 0.73 and 0.69 US dollars: the requirement review, the design, the code in a job of the
+pipeline, the code review. The template of the test project also checks in the sandbox before the
+approval, so each run deployed twice: to the sandbox with a restore, and to the development
+system on a transport request.
+
+| Run | Result |
+| --- | --- |
+| First | Completed, 13 of 14 points. The record of the design did not name the call of the agent it came from; its draft did. Repaired: the record carries the call of its draft. |
+| Second | Completed, all 14 points. |
+
+Both runs used the pipelines with the actions pinned by commit (section 8.7), so that change is
+proven with them. `--check <run>` checks a finished run again without starting one.
 
 ## 11. Points confirmed by the product owner
 
@@ -2032,6 +2067,8 @@ Settled while building the deployment step:
 | 109 | **What a kill of the backend may leave behind** (confirmed on 2026-12-11; section 7.1, the kill test). | The four things ECF cannot find again are accepted: an answer of the model paid twice, a job of the pipeline that runs unread, an empty transport request in the SAP system, and the missing note that ECF set the feature to "in implementation". The empty transport request is not repaired by a search in the system: transport requests will mostly be created from features in Cloud ALM. |
 | 110 | **When the kill test runs** (confirmed on 2026-12-11). | By hand, with `npm run test:kill`. It is not part of the build pipeline. |
 | 111 | **The actions of the delivered pipelines are pinned by commit** (confirmed on 2026-12-11; section 8.7). | Yes, together with the end-to-end run as a script, so that the test repository is changed once. |
+| 112 | **Who approves the pull requests in the end-to-end run** (confirmed on 2026-12-11). | The script, with the GitHub account of the person who runs it, through the `gh` command, and only when it is started with `--approve`. Without it the script waits for a person. |
+| 113 | **Who starts the stages in the end-to-end run** (confirmed on 2026-12-11). | The script, as a contributor in ECF. ECF has no directory of persons yet, so it cannot take the assignee of the requirement as the accountable person (RUN-11); that comes with the sign-in on BTP. Building the mapping first was not chosen. |
 
 Chosen while building the generating step, within these points and for the product owner to
 see: the change travels from the job as the changed files with their whole content, and ECF

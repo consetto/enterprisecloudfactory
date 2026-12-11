@@ -545,6 +545,11 @@ export class DesignExecutor implements StepExecutor {
     )) as { ID: string } | undefined;
     if (!already) {
       await cds.tx(async () => {
+        // The design is what the agent drafted: its record names the same call (VIS-18).
+        const drafted = (await SELECT.one
+          .from(ARTIFACTS)
+          .columns('invocation_ID')
+          .where({ ...at, kind: DESIGN_DRAFT })) as { invocation_ID: string | null } | undefined;
         await INSERT.into(ARTIFACTS).entries({
           ID: cds.utils.uuid(),
           ...at,
@@ -552,6 +557,7 @@ export class DesignExecutor implements StepExecutor {
           content: recorded,
           hash: sha256(recorded),
           aiGenerated: true,
+          invocation_ID: drafted?.invocation_ID ?? null,
           createdAt: new Date().toISOString(),
         });
         await recordAuditEvent({

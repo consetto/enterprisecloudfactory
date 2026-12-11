@@ -48,7 +48,7 @@ jobs:
       contents: read
     steps:
       - name: The step program, at the commit of this workflow
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
@@ -56,13 +56,13 @@ jobs:
           sparse-checkout: .github/ecf
           persist-credentials: false
       - name: The commit to work on, as data
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ inputs.head_sha }}
           path: work
           persist-credentials: false
       - name: The governing files, from the protected branch
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ inputs.governing_sha }}
           path: governing
@@ -71,7 +71,7 @@ jobs:
             abaplint.json
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
       - name: What the agent's sandbox needs
@@ -101,7 +101,7 @@ jobs:
           node runner/.github/ecf/main.ts
       - name: Store the result
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ecf-result
           path: ${{ runner.temp }}/ecf/out
