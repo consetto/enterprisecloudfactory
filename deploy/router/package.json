@@ -1,0 +1,16 @@
+{
+  "name": "ecf-router",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The application router of Enterprise Cloud Factory on SAP BTP: sign-in, sessions, and the way to the backend and the UI",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": "^22.0.0 || ^24.0.0"
+  },
+  "scripts": {
+    "start": "node node_modules/@sap/approuter/approuter.js"
+  },
+  "dependencies": {
+    "@sap/approuter": "23.5.0"
+  }
+}

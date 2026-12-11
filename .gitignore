@@ -8,3 +8,7 @@ gen/
 *.env
 !.env.example
 logs/
+archive/
+mta_archives/
+.*_mta_build_tmp/
+Makefile_*.mta

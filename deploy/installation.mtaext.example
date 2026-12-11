@@ -1,0 +1,24 @@
+# What one installation changes of the deployment of ECF. Copy it, without ".example", to a place
+# outside the repository, adapt it, and pass it to "cf deploy" with -e.
+#
+# No secret belongs here: keys are in the services the guide has you create.
+_schema-version: "3.3"
+ID: ecf-installation
+extends: ecf
+
+parameters:
+  # The host name of the address people open, where the default (<org>-<space>-ecf) does not fit.
+  # ecf-host: ecf-example
+
+modules:
+  - name: ecf-srv
+    properties:
+      # publicUrl must be the address people open. "write": false makes ECF read Cloud ALM only.
+      CDS_CONFIG: >-
+        {"ecf":{"publicUrl":"https://${ecf-host}.${default-domain}","cloudAlm":{"write":true}}}
+
+resources:
+  - name: ecf-db
+    parameters:
+      # The plan your subaccount offers: cf marketplace -e postgresql-db
+      service-plan: standard

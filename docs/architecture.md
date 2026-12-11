@@ -131,6 +131,30 @@ flowchart TB
 | ARC-1 server | ARC-1 at a pinned version, operated by the customer where it reaches the SAP systems; used unchanged (D17) | Holds the SAP credentials and the limits of ECF's keys; one address per system |
 | Workflows | Reusable pipeline definitions in a central repository of the customer's organisation, pinned by commit | Versioned with the step runner image |
 
+**The deployment on BTP as built** (2026-12-11, work package 11; not deployed yet, section 11,
+point 114). `mta.yaml` describes three modules and the services they need; the installation
+guide is `docs/installation-btp.md`.
+
+| Part | How it is built | Why so |
+| --- | --- | --- |
+| Backend, `ecf-srv` | The sources of the repository, run by Node.js as on a developer machine. The platform installs the dependencies when it stages the application. The packages of the repository are resolved from their sources by a small program loaded first (`srv/packages.ts`), not through `node_modules` | The build of Cloud Foundry moves `node_modules` away after installing, and the links of the package manager to the packages then point nowhere; copies in `node_modules` would not start, because Node.js does not run TypeScript from there |
+| Database program | A task of the backend's own application, before the new version starts: `node db/deploy.ts`, the program the tests deploy with | No second application with the same code |
+| Application router, `ecf-router` | `deploy/router`, outside the workspaces of the repository, with its own lock file | Its dependencies stay out of the backend |
+| UI, `ecf-ui` | The built UI as one archive in the HTML5 application repository; the router serves it under `/ui/`, where the links of the backend point | Point 117 |
+| Routes of the router | `/odata/` and `/runs/` to the backend with sign-in, `/odata/` also with the token against forged requests; `/webhooks/github` to the backend without sign-in; `/ui/` from the repository. The router sends the content security policy the backend sends locally | One address without sign-in, and a test keeps it at one |
+| Connections | Services the installer creates and the deployment binds: `ecf-cloud-alm`, `ecf-github`, `ecf-model`. Every bound service with the tag `ecf-sap-system` is one SAP system; the installer binds these by hand and a deployment leaves them bound | Point 116. A system is added without a new deployment |
+| Address | One host name on the shared domain, a parameter of the deployment. The backend is told the same address for the links it writes | The backend and the router would otherwise each need the other's address before it exists |
+| Roles | One role collection per role, created by the deployment. All but the auditor's also carry the viewer's role | An auditor reads the record and nothing else |
+
+Proven locally: the archive builds, and tests hold the descriptor and the routes of the router
+against the backend's settings, the roles and the guide. The backend was unpacked from the
+archive, installed as the build of Cloud Foundry installs it, and its `node_modules` moved away
+as that build moves it: without the resolver it does not start (a package of the repository is
+not found), with it the database program runs and the backend answers. The details of the
+platform were checked against SAP's documentation and the sources of the build on 2026-12-11.
+Not proven: anything that only a deployment shows, such as the sign-in through the router, the UI
+from the repository, the task before the start, and the bindings.
+
 ### 5.2 Modules of the backend
 
 ```mermaid

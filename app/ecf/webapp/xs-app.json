@@ -1,0 +1,30 @@
+{
+  "welcomeFile": "/index.html",
+  "authenticationMethod": "route",
+  "routes": [
+    {
+      "source": "^(.*)$",
+      "target": "$1",
+      "service": "html5-apps-repo-rt",
+      "authenticationType": "xsuaa"
+    }
+  ],
+  "responseHeaders": [
+    {
+      "name": "Content-Security-Policy",
+      "value": "default-src 'self'; script-src 'self' https://ui5.sap.com; style-src 'self' https://ui5.sap.com 'unsafe-inline'; font-src 'self' https://ui5.sap.com data:; img-src 'self' https://ui5.sap.com data:; connect-src 'self' https://ui5.sap.com; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+    },
+    {
+      "name": "X-Content-Type-Options",
+      "value": "nosniff"
+    },
+    {
+      "name": "Referrer-Policy",
+      "value": "same-origin"
+    },
+    {
+      "name": "X-Frame-Options",
+      "value": "DENY"
+    }
+  ]
+}

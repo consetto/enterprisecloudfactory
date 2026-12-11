@@ -1,0 +1,210 @@
+_schema-version: "3.3"
+ID: ecf
+version: 0.0.0
+description: Enterprise Cloud Factory
+
+# The deployment of ECF on SAP BTP Cloud Foundry (architecture, section 5.1; the guide is
+# docs/installation-btp.md).
+#
+#   ecf-srv      the backend, from the sources of this repository, as Node.js runs them
+#   ecf-router   the application router: sign-in, sessions, the way to the backend and the UI
+#   ecf-ui       the UI, deployed to the HTML5 application repository
+#
+# The connections to the outside are services the installer creates before the deployment
+# (ecf-cloud-alm, ecf-github, ecf-model) and services with the tag ecf-sap-system, one per SAP
+# system, which the installer binds to the backend. What an installation changes of this file
+# it changes in an extension file (deploy/installation.mtaext.example). No secret is in this
+# file or in an extension of it.
+#
+#   npm ci && mbt build
+#   cf deploy mta_archives/ecf_<version>.mtar -e <your extension>.mtaext
+
+parameters:
+  enable-parallel-deployments: true
+  # The host name of the address people open, on the shared domain of the region. It must be
+  # unique there, across all subaccounts. An extension file may set another one.
+  ecf-host: ${org}-${space}-ecf
+
+build-parameters:
+  before-all:
+    - builder: custom
+      commands:
+        - npm ci
+        - npm run ui:archive
+
+modules:
+  - name: ecf-srv
+    type: nodejs
+    path: .
+    parameters:
+      memory: 1G
+      disk-quota: 2G
+      instances: 2
+      buildpack: nodejs_buildpack
+      # The packages of this repository are resolved from their sources: see srv/packages.ts.
+      command: node --import ./srv/packages.ts node_modules/@sap/cds/bin/serve.js
+      health-check-type: http
+      health-check-http-endpoint: /health
+      # The SAP systems are services the installer binds by hand, one per system (the guide,
+      # step 5): a deployment leaves them bound.
+      keep-existing:
+        service-bindings: true
+    build-parameters:
+      # The platform installs the dependencies when it stages the application. Nothing is
+      # installed here, so that the archive carries the sources only.
+      builder: custom
+      commands: []
+      ignore:
+        - node_modules/
+        - .git/
+        - .DS_Store
+        - .github/
+        - app/ecf/node_modules/
+        - app/ecf/webapp/
+        - app/ecf/editor/
+        - app/ecf/dist/
+        - app/ecf/archive/
+        - deploy/
+        - dev/
+        - docs/
+        - spikes/
+        - test/
+        - mta_archives/
+        - Makefile_*.mta
+        - "*.mtaext"
+        - "*.env"
+        - "*.pem"
+        - "*.key"
+        - default-env*.json
+        - .env*
+    properties:
+      NODE_ENV: production
+      # What the installation says of itself. An extension file changes it (see the example).
+      CDS_CONFIG: >-
+        {"ecf":{"publicUrl":"https://${ecf-host}.${default-domain}","cloudAlm":{"write":true}}}
+    hooks:
+      # The database is brought up to date before the new version of the backend starts.
+      - name: deploy-database
+        type: task
+        phases:
+          - deploy.application.before-start
+          - blue-green.application.before-start.idle
+        parameters:
+          name: deploy-database
+          command: node --import ./srv/packages.ts db/deploy.ts
+          memory: 512M
+          disk-quota: 2G
+    requires:
+      - name: ecf-db
+      - name: ecf-auth
+      - name: ecf-cloud-alm
+      - name: ecf-github
+      - name: ecf-model
+    provides:
+      - name: ecf-backend
+        properties:
+          url: ${default-url}
+
+  - name: ecf-router
+    type: approuter.nodejs
+    path: deploy/router
+    parameters:
+      memory: 256M
+      disk-quota: 512M
+      instances: 2
+      buildpack: nodejs_buildpack
+      routes:
+        - route: ${ecf-host}.${default-domain}
+    properties:
+      # These first parts of an address are routes of the router itself, never the name of an
+      # application in the HTML5 repository: the router does not look there for them.
+      DIRECT_ROUTING_URI_PATTERNS: '["ui", "odata", "runs", "webhooks"]'
+    build-parameters:
+      ignore:
+        - default-env*.json
+    requires:
+      - name: ecf-auth
+      - name: ecf-ui-runtime
+      - name: ecf-backend
+        group: destinations
+        properties:
+          name: ecf-backend
+          url: ~{url}
+          forwardAuthToken: true
+          timeout: 120000
+
+  - name: ecf-ui
+    type: com.sap.application.content
+    path: app/ecf/archive
+    requires:
+      - name: ecf-ui-host
+        parameters:
+          content-target: true
+    build-parameters:
+      builder: custom
+      commands: []
+
+resources:
+  - name: ecf-db
+    type: org.cloudfoundry.managed-service
+    parameters:
+      service: postgresql-db
+      service-plan: standard
+
+  - name: ecf-auth
+    type: org.cloudfoundry.managed-service
+    parameters:
+      service: xsuaa
+      service-plan: application
+      path: xs-security.json
+      config:
+        # One installation per space; the name must be unique in the subaccount.
+        xsappname: ecf-${space}
+        tenant-mode: dedicated
+        oauth2-configuration:
+          redirect-uris:
+            - https://${ecf-host}.${default-domain}/login/callback
+        role-collections:
+          - name: "ECF Viewer (${space})"
+            description: Sees runs, results and findings
+            role-template-references: ["$XSAPPNAME.Viewer"]
+          - name: "ECF Contributor (${space})"
+            description: Starts stages, retries, pauses and cancels runs
+            role-template-references: ["$XSAPPNAME.Viewer", "$XSAPPNAME.Contributor"]
+          - name: "ECF Approver (${space})"
+            description: Decides at approval gates
+            role-template-references: ["$XSAPPNAME.Viewer", "$XSAPPNAME.Approver"]
+          - name: "ECF Process Owner (${space})"
+            description: Activates process templates
+            role-template-references: ["$XSAPPNAME.Viewer", "$XSAPPNAME.ProcessOwner"]
+          - name: "ECF Administrator (${space})"
+            description: Connects projects, repositories and systems; holds the switch that stops all agents
+            role-template-references: ["$XSAPPNAME.Viewer", "$XSAPPNAME.Administrator"]
+          - name: "ECF Auditor (${space})"
+            description: Reads the audit record and has it verified
+            role-template-references: ["$XSAPPNAME.Auditor"]
+
+  - name: ecf-ui-host
+    type: org.cloudfoundry.managed-service
+    parameters:
+      service: html5-apps-repo
+      service-plan: app-host
+      config:
+        # The UI with its diff editor is larger than the default of the repository.
+        sizeLimit: 10
+
+  - name: ecf-ui-runtime
+    type: org.cloudfoundry.managed-service
+    parameters:
+      service: html5-apps-repo
+      service-plan: app-runtime
+
+  # Created by the installer before the deployment (the guide, steps 1 to 3).
+  - name: ecf-cloud-alm
+    type: org.cloudfoundry.existing-service
+  - name: ecf-github
+    type: org.cloudfoundry.existing-service
+    optional: true
+  - name: ecf-model
+    type: org.cloudfoundry.existing-service
+    optional: true
