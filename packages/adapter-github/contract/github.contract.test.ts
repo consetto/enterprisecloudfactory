@@ -159,6 +159,9 @@ describe.skipIf(!configured)('GitHub, as the App of ECF', () => {
     // The same comment is changed in place; one that is not there says so.
     expect(await repo().updateComment(comment, 'The comment, changed in place.')).toBe(true);
     expect(await repo().updateComment('1', 'No such comment.')).toBe(false);
+    // A comment ECF could not note is found again by what it contains.
+    expect(await repo().findComment(pull, 'changed in place')).toBe(comment);
+    expect(await repo().findComment(pull, 'a text no comment contains')).toBeUndefined();
     expect(await repo().reviews(pull)).toEqual([]);
   });
 

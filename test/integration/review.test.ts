@@ -261,6 +261,46 @@ beforeEach(() => {
 });
 
 describe('a requirement review', () => {
+  it('does not count the link to a run of ECF among the links of the requirement', async () => {
+    const id = await project();
+    const item = requirement(id, 'Price promotions');
+    // What a run before this one, or an attempt of this step that died, left on the requirement.
+    port.links.set(item.id, [
+      { name: 'ECF run', url: `${PUBLIC_URL}/runs/1b4e28ba-2fa1-41d2-883f-0016d3cca427` },
+    ]);
+    await sync();
+    change(item, { approvalState: 'READY_4_APPR' });
+    await sync();
+    await runIn(item, 'awaiting-decision');
+    const [task] = agent.tasks as [AgentTask];
+    // It is no material for the agent, and nothing the review left unread.
+    expect(task.sections.map((section) => section.title)).not.toContain(
+      'Work items and links attached to the requirement',
+    );
+    const entry = [...port.comments.values()].find((comment) => comment.workItem === item.id);
+    expect(entry?.text).toContain('Not read by the review');
+    expect(entry?.text).not.toContain('web links');
+
+    // A link someone else put there still is both.
+    const other = requirement(id, 'Rebates at year end');
+    port.links.set(other.id, [
+      { name: 'ECF run', url: `${PUBLIC_URL}/runs/1b4e28ba-2fa1-41d2-883f-0016d3cca427` },
+      { name: 'Specification', url: 'https://example.com/spec' },
+    ]);
+    await sync();
+    change(other, { approvalState: 'READY_4_APPR' });
+    await sync();
+    await runIn(other, 'awaiting-decision');
+    const second = agent.tasks.at(-1) as AgentTask;
+    expect(
+      second.sections.find((section) => section.title.startsWith('Work items and links'))?.text,
+    ).toBe('- link: Specification <https://example.com/spec>');
+    const entryOfOther = [...port.comments.values()].find(
+      (comment) => comment.workItem === other.id,
+    );
+    expect(entryOfOther?.text).toContain('web links');
+  });
+
   it('reads the requirement and what is linked to it, and what the template gives it', async () => {
     const id = await project();
     const other = requirement(id, 'Discounts for key accounts', { status: 'IN_PROGRESS' });

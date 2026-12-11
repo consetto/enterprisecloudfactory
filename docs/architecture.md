@@ -319,12 +319,87 @@ Rules that make this reliable:
 | State and intent change together | The handler updates run tables and enqueues the next events in one transaction, using CAP's persistent event queue. |
 | Work is done at least once, effects once | Every outbound action carries an idempotency key derived from run, step and attempt. Adapters look for the effect before repeating it: an existing branch, pull request, comment marker or check run. |
 | One reader of Cloud ALM | Reading at intervals is a named scheduled task, which the platform keeps single across instances. Its handler still tolerates overlap. |
+| Scheduled work goes on when its instance dies | The queue runs a scheduled task on one instance, and which one is in the memory of that instance. The others look for due tasks at start-up and once an hour, and a task that was being carried out when its instance died is not taken again until someone asks for it again. So every instance looks at ECF's tasks every 30 seconds (`ecf.tasks.watchEvery`) and asks again for one that is overdue by more than two minutes (`ecf.tasks.overdueAfterSeconds`). The instance that asked carries it out. A task that is only slow then runs twice at once, which every task of ECF tolerates. |
 | Nothing waits in memory | A run that waits for a person or a job is only a row. It resumes on an event: a decision, a webhook, a callback, or a state read from Cloud ALM. |
 | Every wait has a limit | Each step execution and each open gate has its time written next to it. A scheduled task, the sweep, turns a time that has passed into an event for the engine (RUN-06, TPL-04). |
 | Failures are visible | A message that keeps failing is parked after the retry limit and shown in an administrator view with the reason; nothing is dropped silently. |
 | An instance that dies mid-step does not strand the step | The queue does not recover such a message by itself (spike SP-1, section 12.2). Recovery is the engine's, from its own tables: the instance that runs a step writes a sign of life at intervals; the sweep hands a step to the queue again that nobody took from it, and gives up one whose instance is silent, which the engine then starts as a new attempt, up to three attempts in all. A step is therefore carried out at least once; its executor looks for the effect under the key of the attempt before it repeats it, and the engine takes one result per attempt. The queue's own table is not touched. |
-| Two instances give failover, not throughput | The instance that enqueues a message processes it; the other instance takes over only what is left behind (SP-1). Sizing is by instance size, not instance count. |
+| What belongs together is written together | The start of a job with the step that waits for it; the result of a job with the record of its work and the end of the job; a decision in a pull request with what follows from it for that pull request. Each is one transaction: an instance that dies leaves all of it or none of it, and what is left undone is done again. |
+| Two instances give failover, not throughput | The instance that enqueues a message processes it; the other instance takes over only what is left behind (SP-1): steps through the sweep, scheduled tasks through the watch of the row above. Sizing is by instance size, not instance count. |
 | External calls are bounded | Cloud ALM calls pass a request budget set to a share of the tenant limit (CALM-11): at most a given number of requests in any window of five seconds. It is a sliding window and not a token bucket, because a bucket lets through up to twice its size within one window. The budget is per process; with several instances each gets its part of the share. Git provider calls respect primary and secondary limits and use conditional requests. |
+
+How long a step may lie in the queue untaken, and how long a running step may give no sign of
+life, before the sweep acts, is a minute each (`ecf.runs.untakenAfterSeconds`,
+`ecf.runs.lostAfterSeconds`). A job whose result an instance began to take is taken by another
+after five minutes without a sign (`ecf.runner.takingGraceSeconds`).
+
+**The kill test** (built on 2026-12-11, work package 11; `npm run test:kill`,
+`test/kill/kill.test.ts`). It proves the sentence of section 10.5: killing a backend instance at
+any point of a run changes nothing in the outcome. The backend runs as a real process, with its
+real steps and its own schedules. Only what lies outside ECF is replaced, and it lives in the test
+process, so that it survives the kill: Cloud ALM, the repository with its pipeline, the SAP system,
+the model, and the people who approve. Every call of the backend to the outside passes the test
+process, and the backend tells it before and after every transaction of the database that wrote
+something. These are the points at which a kill leaves a different state behind.
+
+A run of the delivered template `abap-feature` is carried out once without a kill, from the
+requirement in Cloud ALM to the code in the development system on a transport request. Then it is
+carried out once for each point, with the backend killed there by the operating system and a new
+process started, and what it left behind is compared with the first run: the state and the stages
+of the run, the decisions, the kinds of records, the audit record and its verification, the
+requirement, its comment, its links and the feature in Cloud ALM, the branches, pull requests,
+comments and checks in the repository, and the objects and the transport request in the SAP
+system. For every seventh point the run is carried out once more with two backend processes, of
+which the one that is killed is not replaced.
+
+| Points | How many | Result on 2026-12-11 |
+| --- | --- | --- |
+| Before and after each change ECF makes outside itself | 44, for 22 changes | The same outcome at every point |
+| Before and after each answer of the model | 6, for 3 answers | The same outcome at every point |
+| Before and after each transaction that wrote something | about 240, for about 125 transactions; the number depends on timing | The same outcome at every point |
+| The same with two processes, one killed and not replaced | 44 | The same outcome at every point |
+
+One killed run is not explained. After the last repair, about 1,300 runs were killed in all. One
+of them, killed before a transaction right after a contributor had started the implementation
+stage, ended at once and without the code. It did not happen again in the about 980 kills after
+it, about 450 of them at that place and around it, so its cause is not known. The test did not
+yet say what differed; it does now, with the history of the run. Until the cause is found, the
+sentence of section 10.5 holds with this one exception. The last complete run of the test, with
+326 kills, passed.
+
+While it was built, the test found nine faults. They are repaired. Seven of them can be shown
+without a kill and have a test of their own among the integration tests; the status of the
+feature and the job that was started are guarded by the kill test alone.
+
+| Fault | Effect | Repair |
+| --- | --- | --- |
+| A system check that was repeated for the same commit compared the commit with itself. It found nothing to deploy and nothing to check. | A check that had blocked passed when its step was repeated. No kill is needed for that: a report to the git provider that fails after the result was kept, and a retry, were enough. | The commit is compared with what it was compared with before. Its objects are checked and judged again. |
+| The end of a job, the record of its work and the result of its step were three transactions. | Killed between them, the job was done and its step waited for it until the time limit, 30 minutes, and then failed. Or the record of the change was kept twice. | One transaction (`reportStepResult` takes what belongs to the result). |
+| The decision in a pull request and the setting aside of that pull request were two transactions, and the second was committed first. | Killed between them, the run waited for ever for a pull request it no longer knew. | One transaction. |
+| The note that a job of the pipeline was started, and the note that its step waits for it, were two transactions. | Killed between them, the step seemed lost while its job ran. Its result was committed and then not counted, and the new attempt committed on top of it. | One transaction (`stepWaits`). |
+| ECF did not recognise the commit it had written itself when it died before it noted it. | The run failed with "the branch got another commit". | A branch that is one commit further, with exactly this change, is taken as that commit. |
+| ECF noted the comment of the code review after it wrote it, and did not look for it. | A second comment in the pull request. | The comment is found by its mark, as in Cloud ALM (`findComment` of the git port). |
+| The feature was set to "in implementation" only by the attempt that deployed. | An attempt that found the code deployed left the feature as it was. | The system is asked whether the transport request holds an object of the change. |
+| The requirement review counted ECF's own link to the run among the links it did not open. | The entry in Cloud ALM said so, on every review after the first. | Links to runs of ECF are no material and nothing unread. |
+| With two instances, nothing took over the scheduled tasks of the one that died: reading Cloud ALM, reading pull requests and jobs, the sweep. | Runs stood still until an instance was started. A platform that restarts a dead instance hides this; an instance that is taken away does not come back. | The watch over the scheduled tasks (`srv/tasks.ts`, and the rule above). |
+
+What a kill can still leave behind, because ECF cannot find what it did a moment before it died.
+The test allows exactly these, and nothing else: no second comment, feature, pull request or
+commit. They are accepted (section 11, point 109). The test is run by hand and is not part of the
+build pipeline (point 110).
+
+| What | When | Effect |
+| --- | --- | --- |
+| An answer of the model is paid twice | The instance dies after the model answered and before the answer was kept | Cost for the same work twice; the cost limit holds per attempt |
+| A job of the pipeline runs unread | The instance dies after the provider started the job and before ECF noted its number | The new attempt starts its own job. The first runs to its end, and costs up to the limit of the step |
+| An empty transport request stays in the SAP system | The instance dies after the system created the request and before ECF noted its number | The new attempt creates its own. A person deletes the empty one |
+| ECF's note that it set the feature to "in implementation" is missing, and the audit event with it | The instance dies after Cloud ALM took the status and before ECF noted it | The feature is in implementation. The new attempt finds it so and cannot tell who set it |
+| The record of a check is kept twice | A check without a model is made again by the new attempt | Both records are true: the check was made twice |
+
+Not covered by the test: a deployment with two versions of the backend at once, a kill while the
+schema is deployed, the death of the database, and the behaviour of the real adapters when their
+caller dies (for ARC-1, section 12.4). A request of the UI that dies with the instance is answered
+with an error, and the person repeats it.
 
 ### 7.2 Reading Cloud ALM
 
@@ -1763,7 +1838,7 @@ Each package ends with something that runs and is tested.
 | 8 | ABAP offline | abaplint, transpiled unit tests, common finding format. Built on 2026-12-09 (section 7.15): abaplint in the backend, the unit tests in a job of the pipeline. Open: the ABAP cleaner, a standard export | 7 |
 | 9 | ABAP system | abapGit translator, deploy through ARC-1, activation, ATC, ABAP Unit, transport request. The step that deploys in a run, with the manifest, was built on 2026-12-05 (section 7.11) | 4; 6 for revisions from git |
 | 10 | UI | Work list, run view, diff view with findings. Built on 2026-12-09 (section 7.16), after spike SP-5 (section 12.7). Open: sign-in through the application router, the UI5 tooling for deployment | 4, 6 |
-| 11 | Hardening and end to end | Security tests, end-to-end run, installation guide. The security tests were built on 2026-12-10 (section 8.7). Open: the test that kills an instance during a run, the end-to-end run as a script, the deployment to BTP (decided on 2026-12-10: to the BTP account of consetto, at a later time), the installation guide | all |
+| 11 | Hardening and end to end | Security tests, end-to-end run, installation guide. The security tests were built on 2026-12-10 (section 8.7), the test that kills an instance during a run on 2026-12-11 (section 7.1). Open: the end-to-end run as a script, the deployment to BTP (decided on 2026-12-10: to the BTP account of consetto, at a later time), the installation guide | all |
 
 The order after part one of the GitHub adapter is the code review (6a, built), then the deployment
 step (section 11, point 33). Package 9 no longer depends on the step runner: deployment runs in the backend (section 11,
@@ -1954,6 +2029,9 @@ Settled while building the deployment step:
 | 106 | **What "versions" of a feature's code are** (confirmed on 2026-12-10). | The files changed for the feature, each with its source as the main branch holds it and its commits. Any two versions can be compared in the diff view. ECF knows only code that went through its runs. |
 | 107 | **Which pull requests are listed** (confirmed on 2026-12-10). | Those of ECF's runs, open ones first, with the state of the checks and who must act. Reading all pull requests of the repositories may follow. |
 | 108 | **The project selector** (confirmed on 2026-12-10; UI-03). | In the header, with "All projects" as the default. It scopes the numbers of the tiles and every list. |
+| 109 | **What a kill of the backend may leave behind** (confirmed on 2026-12-11; section 7.1, the kill test). | The four things ECF cannot find again are accepted: an answer of the model paid twice, a job of the pipeline that runs unread, an empty transport request in the SAP system, and the missing note that ECF set the feature to "in implementation". The empty transport request is not repaired by a search in the system: transport requests will mostly be created from features in Cloud ALM. |
+| 110 | **When the kill test runs** (confirmed on 2026-12-11). | By hand, with `npm run test:kill`. It is not part of the build pipeline. |
+| 111 | **The actions of the delivered pipelines are pinned by commit** (confirmed on 2026-12-11; section 8.7). | Yes, together with the end-to-end run as a script, so that the test repository is changed once. |
 
 Chosen while building the generating step, within these points and for the product owner to
 see: the change travels from the job as the changed files with their whole content, and ECF
@@ -2398,7 +2476,7 @@ is to open from the list takes that address.
 | The where-used list of the system follows the version saved last (section 12.4). | A deletion is carried out although the active version of an object still uses what is deleted, when someone saved a version of that object and did not activate it. | ECF leaves no such versions behind itself; the syntax check of step 8 does not cover objects outside the revision, so this stays a known limit until a check of the users' active versions is added. |
 | Deletions in transportable packages leave directory entries until their transport is released (SP-2). | A sandbox cannot be restored cleanly by deleting; an abandoned run leaves traces. | Sandbox packages are local; deletions stay in the work item's transport request; ECF lists what an abandoned run left behind. |
 | CAP's event queue does not recover a message whose first attempt was cut off by the death of its instance (SP-1). | A step would wait forever. | The sweep recovers it from ECF's own tables, by the sign of life of the instance; a step runs at least once and counts once. Report to the CAP project. |
-| A step that is carried out again after its instance died repeats its call to a model. | Cost for the same work twice. | Three attempts at most before a person has to look; a living instance is never given up, because it writes its sign of life; the cost limit holds per attempt. |
+| A step that is carried out again after its instance died repeats what ECF cannot find again: a call to a model, a job of the pipeline, the creation of a transport request (section 7.1, the kill test). | Cost for the same work twice; an empty transport request in the SAP system. | Three attempts at most before a person has to look; a living instance is never given up, because it writes its sign of life; the cost limit holds per attempt. Everything else is looked for before it is done again. |
 | A programming error in a handler that the queue calls stops the instance: CAP treats it as unrecoverable. | An instance restarts instead of failing one message. | The handlers of ECF catch everything and turn it into the result of the step or leave it to the sweep; nothing is thrown at the queue. |
 | Behaviour of the queue with two application versions during a blue-green deployment is untested. | Double execution or stalls during a deployment. | Test before the first productive deployment; until then deploy with a short stop. |
 | The patch round trip makes the generation loop slow. | Longer runs, higher cost. | The inner loop stays inside the job; only its result travels. |

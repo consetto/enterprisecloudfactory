@@ -383,6 +383,43 @@ describe('a system check in the sandbox', () => {
     });
   });
 
+  it('judges the same commit again when the step is repeated: a check that blocked still blocks', async () => {
+    const files = changed('  " changed', {
+      [TESTS]:
+        'CLASS ltc DEFINITION FOR TESTING.\nENDCLASS.\nCLASS ltc IMPLEMENTATION.\n  " FAILS\nENDCLASS.\n',
+      'src/zcl_order.clas.xml': classXml('ZCL_ORDER', 'Orders').replace(
+        '<UNICODE>X</UNICODE>',
+        '<UNICODE>X</UNICODE>\n    <WITH_UNIT_TESTS>X</WITH_UNIT_TESTS>',
+      ),
+    });
+    // The commit is deployed and its unit test fails. Then the git provider does not take the
+    // check, and the step fails after it kept the result.
+    git.checkFailure = new Error('GitHub answered 503');
+    const at = await run(files, 'failed');
+    expect(await reasonOf(at.run.ID)).toContain('GitHub answered 503');
+    expect(await kept(at.run.ID)).toMatchObject([{ outcome: 'blocked', deployment: 'deployed' }]);
+
+    // A contributor lets the step run again. The sandbox holds the commit already: the objects
+    // of the change are checked again all the same, and the failing test blocks as before.
+    await POST(`${RUNS}/Runs(${at.run.ID})/retry`, {}, as('contributor'));
+    await runOf(at.item, 'awaiting-change');
+    const [, again] = await kept(at.run.ID);
+    expect(again).toMatchObject({ outcome: 'blocked', deployment: 'unchanged', base: BASE });
+    expect(again.objects).toEqual([
+      { object: 'CLAS ZCL_ORDER', package: '$ORDERS', result: 'unchanged' },
+    ]);
+    expect(again.checks).toContainEqual({
+      check: 'unit-tests',
+      object: 'CLAS ZCL_ORDER',
+      status: 'failed',
+    });
+    expect(git.checks.at(-1)).toMatchObject({ commit: commitOf(1), state: 'failed' });
+    // What the sandbox holds of the run is still noted.
+    expect(
+      await rows(`SELECT name FROM ecf_DeployedObjects WHERE run_ID = '${at.run.ID}'`),
+    ).toEqual([{ name: 'ZCL_ORDER' }]);
+  });
+
   it('works against what the run deployed before: what a later commit drops is deleted again', async () => {
     const at = await run(changed('  " first', NEW_CLASS), 'awaiting-decision');
     expect(sandbox.objects.has('CLAS ZCL_NEW')).toBe(true);

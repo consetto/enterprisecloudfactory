@@ -33,6 +33,7 @@ Node.js 24 or newer, and Docker for the local PostgreSQL.
 
     npm run ui:build   # the web UI, then on http://localhost:4004/ui/
     npm run test:ui    # the UI in Chrome against the backend (needs Chrome and the internet)
+    npm run test:kill  # a whole run, with the backend killed at every point of it (a quarter of an hour)
 
 To look at the UI as one of the mocked users without the browser asking for a sign-in:
 

@@ -443,6 +443,29 @@ describe('a code review', () => {
     });
   });
 
+  it('finds its comment again when it could not note it, and writes no second one', async () => {
+    agent.answer = doubled;
+    const { run, item, number } = await reviewed(
+      changed('    result = sum * 2.'),
+      'awaiting-change',
+    );
+    const commentId = (await link(run))?.commentid as string;
+    const comments = git.comments.size;
+    // As after an instance that wrote the comment and died before it noted it.
+    await sql(`UPDATE ecf_RunPullRequests SET commentId = NULL WHERE run_ID = '${run.ID}'`);
+
+    agent.answer = pass;
+    git.push(number, commitOf(2), changed('    result = sum.'));
+    expect(await readPullRequests(git)).toMatchObject({ returned: 1 });
+    await runOf(item, 'awaiting-decision');
+    // The comment that carries the mark of the run is changed in place, and noted now.
+    expect(git.comments.size).toBe(comments);
+    expect(git.comments.get(commentId)?.body).toContain(
+      'AI code review of commit `2222222222`: Passed',
+    );
+    expect(await link(run)).toMatchObject({ commentid: commentId });
+  });
+
   it('blocks on an error, waits for a commit, and reviews that one', async () => {
     agent.answer = doubled;
     const { run, item, number } = await reviewed(

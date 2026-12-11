@@ -439,6 +439,18 @@ export class GitHubRepository implements GitRepository {
     return answer.status !== 404;
   }
 
+  async findComment(pullNumber: number, containing: string): Promise<string | undefined> {
+    const { entries } = await this.api.list<Json>(
+      `${this.root}/issues/${pullNumber}/comments`,
+      await this.call('read'),
+    );
+    const found = entries.filter(
+      (entry) => typeof entry.body === 'string' && entry.body.includes(containing),
+    );
+    const newest = found.at(-1);
+    return newest === undefined ? undefined : String(newest.id);
+  }
+
   async reviews(pullNumber: number): Promise<readonly Review[]> {
     const { entries } = await this.api.list<Json>(
       `${this.root}/pulls/${pullNumber}/reviews`,

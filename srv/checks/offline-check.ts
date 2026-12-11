@@ -49,6 +49,7 @@ import cds from '@sap/cds';
 import { mappedFolders } from '../git/folders.ts';
 import { gitProvider } from '../ports.ts';
 import { type RunnerSettings, runnerSettings } from '../runner/settings.ts';
+import { stepWaits } from '../runs/steps.ts';
 import { NO_PULL_REQUEST } from '../systems/system-check.ts';
 import { placeOfFinding } from '../ui/links.ts';
 import { lintInThread } from './lint.ts';
@@ -565,11 +566,13 @@ export class OfflineCheckExecutor implements StepExecutor {
       );
       return failed(reason);
     }
-    await cds.tx(() =>
-      UPDATE.entity(JOBS)
+    // The job runs, and the step waits for it: noted together.
+    await cds.tx(async () => {
+      await UPDATE.entity(JOBS)
         .set({ state: 'started', pipelineRun: started.id, url: started.url })
-        .where({ stepKey: request.key }),
-    );
+        .where({ stepKey: request.key });
+      await stepWaits(request);
+    });
     return 'accepted';
   }
 }

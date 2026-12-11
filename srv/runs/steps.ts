@@ -83,11 +83,19 @@ function installedResults(): Record<string, ResultDefinition> {
  *
  * A result for an execution that is no longer open is not taken: it arrived twice, after the time
  * limit, or after the run was cancelled.
+ *
+ * All of it is one transaction. An instance that dies leaves a result taken with all that belongs
+ * to it, or not taken at all, and then it is taken again.
  */
 export async function reportStepResult(
   executionId: string,
   result: StepResult,
   actor: Actor = ENGINE,
+  /**
+   * What belongs to the result and is written with it or not at all: the record of the work, and
+   * the note that its result was taken. Not called for a result that is not taken.
+   */
+  together?: () => Promise<void>,
 ): Promise<Applied & { taken: boolean }> {
   return cds.tx(async () => {
     const { SELECT, UPDATE } = cds.ql;
@@ -107,6 +115,7 @@ export async function reportStepResult(
       };
     }
 
+    await together?.();
     const template = await templateOfRevision(run.revision_ID);
     const step = findStep(template, row.step)?.step;
     // An invalid result is a failed step (AI-02).
@@ -160,6 +169,23 @@ export async function giveUpStep(
       actor: ENGINE,
     });
     return applied.ignored === undefined;
+  });
+}
+
+/**
+ * Notes that the work of a step goes on elsewhere and reports back, in the transaction it is
+ * called in. An executor calls it together with its own note that the work was started: an
+ * instance that dies right after leaves a step that waits for its work, and not one that seems
+ * lost while its work goes on and is then done a second time.
+ */
+export function stepWaits(request: StepRequest) {
+  return cds.ql.UPDATE.entity(STEPS).set({ state: 'waiting' }).where({
+    run_ID: request.run.id,
+    stage: request.stage,
+    round: request.round,
+    step: request.step.id,
+    attempt: request.attempt,
+    state: 'running',
   });
 }
 

@@ -66,8 +66,39 @@ export async function ownBranch(
 }
 
 /**
+ * Whether a commit is exactly this change on the commit the change was made on: the commit ECF
+ * wrote itself, when the instance that wrote it died before it could note it.
+ */
+async function isThisChange(
+  repository: GitRepository,
+  head: string,
+  commit: string,
+  changes: readonly FileChange[],
+): Promise<boolean> {
+  try {
+    const compared = await repository.compare(head, commit);
+    if (compared.mergeBase !== head || compared.ahead !== 1 || compared.behind !== 0) return false;
+    if (!compared.complete) return false;
+    const paths = new Set(changes.map((change) => change.path));
+    if (compared.files.some((file) => !paths.has(file.path))) return false;
+    for (const change of changes) {
+      if ((await repository.file(commit, change.path)) !== change.content) return false;
+    }
+    return true;
+  } catch (error) {
+    LOG.warn('whether the branch holds the change already could not be read', {
+      repository: repository.name,
+      commit,
+      reason: (error as Error).message.slice(0, 300),
+    });
+    return false;
+  }
+}
+
+/**
  * Adds one commit to a branch, creating the branch from the commit the work was done on when it
- * does not exist yet.
+ * does not exist yet. A repetition that finds the branch one commit further, with exactly this
+ * change, returns that commit and writes nothing.
  *
  * @param input.head The commit the change was made on. The branch must point to it.
  * @returns The commit, or why nothing was written, in a sentence for people.
@@ -88,6 +119,11 @@ export async function commitOnBranch(
       return { refused: `The branch ${input.branch} could not be created: ${created.message}` };
     }
     current = input.head;
+  } else if (
+    current !== input.head &&
+    (await isThisChange(repository, input.head, current, input.changes))
+  ) {
+    return { commit: current };
   }
   const written = await repository.commit({
     branch: input.branch,

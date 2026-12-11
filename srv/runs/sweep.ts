@@ -46,13 +46,22 @@ export interface SweepResult {
   gatesOverdue: number;
 }
 
+/**
+ * How long a step may lie in the queue untaken, or run without a sign of life, before the sweep
+ * acts. A minute each, unless the installation says otherwise under `ecf.runs`.
+ */
+function graceMs(setting: 'untakenAfterSeconds' | 'lostAfterSeconds'): number {
+  const seconds = (cds.env as { ecf?: { runs?: Record<string, unknown> } }).ecf?.runs?.[setting];
+  return typeof seconds === 'number' && seconds > 0 ? seconds * 1000 : 60_000;
+}
+
 export async function sweepRuns(options: SweepOptions = {}): Promise<SweepResult> {
   const { SELECT, UPDATE } = cds.ql;
   const now = options.now ?? new Date();
   // Times are compared as moments, not as text: the database may write more digits than ECF does.
   const moment = (time: string | Date) => new Date(time).getTime();
-  const pendingSince = now.getTime() - (options.pendingGraceMs ?? 60_000);
-  const silentSince = now.getTime() - (options.heartbeatGraceMs ?? 60_000);
+  const pendingSince = now.getTime() - (options.pendingGraceMs ?? graceMs('untakenAfterSeconds'));
+  const silentSince = now.getTime() - (options.heartbeatGraceMs ?? graceMs('lostAfterSeconds'));
   const result: SweepResult = { redispatched: 0, lost: 0, overdue: 0, gatesOverdue: 0 };
 
   const open = (await cds.tx(() =>

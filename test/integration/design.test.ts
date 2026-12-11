@@ -524,6 +524,40 @@ describe('the pull request of a design', () => {
     );
   });
 
+  it('is set aside with the decision or not at all: one without the other leaves a run that waits for ever', async () => {
+    const { run, item } = await started();
+    const design = git.opened[0]?.number as number;
+    // The pull request cannot be set aside: the table refuses the row.
+    await sql(
+      `CREATE FUNCTION refuse_past() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'no room'; END $$ LANGUAGE plpgsql`,
+    );
+    await sql(
+      'CREATE TRIGGER refuse_past BEFORE INSERT ON ecf_RunPullRequestsPast FOR EACH ROW EXECUTE FUNCTION refuse_past()',
+    );
+    try {
+      expect(await approveAndMerge(design)).toMatchObject({ decided: 0, failed: 1 });
+    } finally {
+      await sql('DROP TRIGGER refuse_past ON ecf_RunPullRequestsPast');
+      await sql('DROP FUNCTION refuse_past()');
+    }
+    // Neither happened: the run still waits at the gate, with its pull request.
+    await runOf(item, 'awaiting-decision', 'design');
+    expect(await rows(`SELECT outcome FROM ecf_Decisions WHERE run_ID = '${run.ID}'`)).toEqual([]);
+    expect(await rows(`SELECT number FROM ecf_RunPullRequests WHERE run_ID = '${run.ID}'`)).toEqual(
+      [{ number: design }],
+    );
+
+    // The next reading does both.
+    expect(await readPullRequests(git)).toMatchObject({ decided: 1 });
+    await runOf(item, 'awaiting-start', 'implementation');
+    expect(await rows(`SELECT number FROM ecf_RunPullRequests WHERE run_ID = '${run.ID}'`)).toEqual(
+      [],
+    );
+    expect(
+      await rows(`SELECT number FROM ecf_RunPullRequestsPast WHERE run_ID = '${run.ID}'`),
+    ).toEqual([{ number: design }]);
+  });
+
   it('stops the run when it is closed without a merge', async () => {
     const { item } = await started();
     const number = git.opened[0]?.number as number;

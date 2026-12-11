@@ -39,6 +39,8 @@ export class MemoryGit implements GitProviderPort {
   /** The pull requests ECF opened, with what it wrote into them. */
   opened: { number: number; body: string }[] = [];
   commentFailure: Error | undefined;
+  /** Makes the next report of a check fail, once. */
+  checkFailure: Error | undefined;
   protection: BranchProtection = {
     known: true,
     pullRequestRequired: true,
@@ -242,6 +244,11 @@ export class MemoryGit implements GitProviderPort {
       pullRequest: async (number) => this.pulls.get(number) ?? null,
       reviews: async (number) => this.reviews.get(number) ?? [],
       reportCheck: async (report) => {
+        if (this.checkFailure) {
+          const failure = this.checkFailure;
+          this.checkFailure = undefined;
+          throw failure;
+        }
         this.checks.push(report);
       },
       comment: async (number, body) => {
@@ -254,6 +261,10 @@ export class MemoryGit implements GitProviderPort {
         this.comments.set(id, { number, body });
         return id;
       },
+      findComment: async (number, containing) =>
+        [...this.comments.entries()]
+          .filter(([, comment]) => comment.number === number && comment.body.includes(containing))
+          .at(-1)?.[0],
       updateComment: async (id, body) => {
         const comment = this.comments.get(id);
         if (!comment) return false;

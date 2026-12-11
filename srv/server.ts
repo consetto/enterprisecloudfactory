@@ -35,6 +35,7 @@ import { GenerationExecutor } from './runner/generation.ts';
 import { unsafeSignIn } from './start-up-checks.ts';
 import { configuredDeploymentTargets, configuredSystems } from './systems/connection.ts';
 import { SystemCheckExecutor } from './systems/system-check.ts';
+import { scheduleTask } from './tasks.ts';
 import { FolderTemplates } from './templates/source.ts';
 import { runAddress, serveUi } from './ui/static.ts';
 import { FeatureExecutor } from './workitems/feature.ts';
@@ -77,8 +78,12 @@ cds.once('served', async () => {
   const every = settings().audit?.verifyEvery ?? '24h';
   if (every === false) return;
   // Every instance asks for the same named task; the queue keeps one.
-  const tasks = await cds.connect.to('AuditTasks');
-  await tasks.schedule('verifyRecord', {}).every(every).as('ecf-audit-verification');
+  await scheduleTask({
+    service: 'AuditTasks',
+    event: 'verifyRecord',
+    every,
+    name: 'ecf-audit-verification',
+  });
   LOG.info('scheduled verification of the audit record', { every });
 });
 
@@ -153,8 +158,12 @@ cds.once('served', async () => {
     return;
   }
   if (every === false) return;
-  const tasks = await cds.connect.to('ReadingTasks');
-  await tasks.schedule('readCloudAlm', {}).every(every).as('ecf-cloud-alm-reading');
+  await scheduleTask({
+    service: 'ReadingTasks',
+    event: 'readCloudAlm',
+    every,
+    name: 'ecf-cloud-alm-reading',
+  });
   LOG.info('scheduled reading of Cloud ALM', { every });
 });
 
@@ -178,8 +187,7 @@ cds.once('served', async () => {
   // How often the sweep looks at what runs wait for. `false` switches it off.
   const every = settings().runs?.sweepEvery ?? '30s';
   if (every === false) return;
-  const tasks = await cds.connect.to('RunTasks');
-  await tasks.schedule('sweep', {}).every(every).as('ecf-run-sweep');
+  await scheduleTask({ service: 'RunTasks', event: 'sweep', every, name: 'ecf-run-sweep' });
   LOG.info('scheduled the sweep of runs', { every });
 });
 
@@ -203,14 +211,23 @@ cds.once('served', async () => {
   LOG.info('ECF works with repositories as an App', { provider: provider.label, readEvery: every });
   // Agents that generate work in jobs of the provider's pipeline (architecture, section 7.4).
   if (!stepExecutor('agent:runner')) setStepExecutor('agent:runner', new GenerationExecutor());
-  const tasks = await cds.connect.to('RunTasks');
   if (every !== false) {
-    await tasks.schedule('readPullRequests', {}).every(every).as('ecf-pull-request-reading');
+    await scheduleTask({
+      service: 'RunTasks',
+      event: 'readPullRequests',
+      every,
+      name: 'ecf-pull-request-reading',
+    });
   }
   // How often the jobs of agents are read. A job takes minutes; its result is not urgent.
   const jobsEvery = settings().git?.readJobsEvery ?? '20s';
   if (jobsEvery !== false) {
-    await tasks.schedule('readRunnerJobs', {}).every(jobsEvery).as('ecf-runner-job-reading');
+    await scheduleTask({
+      service: 'RunTasks',
+      event: 'readRunnerJobs',
+      every: jobsEvery,
+      name: 'ecf-runner-job-reading',
+    });
   }
 });
 

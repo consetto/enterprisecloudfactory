@@ -281,6 +281,80 @@ describe('an agent that generates a change in a job of the pipeline', () => {
     expect(await readRunnerJobs(git)).toEqual({ read: 1, taken: 0, failed: 0, abandoned: 0 });
   });
 
+  it('takes the commit it wrote itself and could not note, and commits nothing twice', async () => {
+    const { run, job, item, branch } = await started();
+    // An instance committed the change of the agent and died before it noted the commit.
+    const repository = git.repository(REPOSITORY);
+    await repository.createBranch(branch, BASE);
+    const written = await repository.commit({
+      branch,
+      expectedHead: BASE,
+      message: 'The commit of the instance that died',
+      changes: [{ path: CLASS, content: NEW_SOURCE }],
+    });
+    git.finish(job.pipelinerun as string, { 'result.json': resultOf(job.pipelinerun as string) });
+    expect(await readRunnerJobs(git)).toEqual({ read: 1, taken: 1, failed: 0, abandoned: 0 });
+    await runOf(item, 'awaiting-decision');
+    expect(git.commits).toHaveLength(1);
+    const [record] = await artifacts(run.ID, 'code-change');
+    expect(record.commit).toBe(written.ok && written.commit);
+    expect(git.pulls.get(git.opened[0]?.number as number)?.head.commit).toBe(record.commit);
+
+    // A branch that holds something else is not ECF's change: nothing is committed over it.
+    const other = await started();
+    await repository.createBranch(other.branch, BASE);
+    await repository.commit({
+      branch: other.branch,
+      expectedHead: BASE,
+      message: 'The commit of someone else',
+      changes: [
+        { path: CLASS, content: 'CLASS zcl_tax DEFINITION PUBLIC.\n  METHODS other.\nENDCLASS.\n' },
+      ],
+    });
+    git.finish(other.job.pipelinerun as string, {
+      'result.json': resultOf(other.job.pipelinerun as string),
+    });
+    expect(await readRunnerJobs(git)).toMatchObject({ taken: 0, failed: 1 });
+    expect(await reasonOf(other.run.ID)).toContain('got another commit in the meantime');
+    expect(git.commits).toHaveLength(2);
+  });
+
+  it('keeps the record of a change, ends the job and gives the step its result together or not at all', async () => {
+    const { run, job, item } = await started();
+    git.finish(job.pipelinerun as string, { 'result.json': resultOf(job.pipelinerun as string) });
+    // The result of the step cannot be noted: the history of the run takes no line.
+    await sql(
+      `CREATE FUNCTION refuse_event() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'no room'; END $$ LANGUAGE plpgsql`,
+    );
+    await sql(
+      'CREATE TRIGGER refuse_event BEFORE INSERT ON ecf_RunEvents FOR EACH ROW EXECUTE FUNCTION refuse_event()',
+    );
+    try {
+      expect(await readRunnerJobs(git)).toMatchObject({ taken: 0 });
+    } finally {
+      await sql('DROP TRIGGER refuse_event ON ecf_RunEvents');
+      await sql('DROP FUNCTION refuse_event()');
+    }
+    // None of it stayed. A job that were done, with a step that never hears of it, would leave
+    // the run waiting until the time limit of the step.
+    expect(await rows(`SELECT state FROM ecf_RunnerJobs WHERE run_ID = '${run.ID}'`)).toEqual([
+      { state: 'started' },
+    ]);
+    expect(await artifacts(run.ID, 'code-change')).toEqual([]);
+    expect(
+      await rows(`SELECT outcome FROM ecf_AgentInvocations WHERE run_ID = '${run.ID}'`),
+    ).toEqual([]);
+
+    // The next reading does all of it, once. The commit is there already and is not written again.
+    expect(await readRunnerJobs(git)).toMatchObject({ taken: 1 });
+    await runOf(item, 'awaiting-decision');
+    expect(await artifacts(run.ID, 'code-change')).toHaveLength(1);
+    expect(
+      await rows(`SELECT outcome FROM ecf_AgentInvocations WHERE run_ID = '${run.ID}'`),
+    ).toEqual([{ outcome: 'answered' }]);
+    expect(git.commits).toHaveLength(1);
+  });
+
   it('gets its change committed by ECF on the branch of the work item, with a pull request', async () => {
     const { run, job, item, branch } = await started();
     git.finish(job.pipelinerun as string, { 'result.json': resultOf(job.pipelinerun as string) });

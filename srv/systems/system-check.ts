@@ -536,15 +536,18 @@ export class SystemCheckExecutor implements StepExecutor {
     const before = (await cds.tx(() =>
       SELECT.one
         .from(DEPLOYMENTS)
-        .columns('commit')
+        .columns('commit', 'base')
         .where({
           run_ID: request.run.id,
           system: systemName,
           outcome: { in: ['deployed', 'unchanged'] },
         })
         .orderBy('endedAt desc'),
-    )) as { commit: string } | undefined;
-    let base = before?.commit;
+    )) as { commit: string; base: string | null } | undefined;
+    // The same commit again: the step is repeated, after it failed or its instance died. The
+    // commit is compared with what it was compared with before, so that its objects are checked
+    // and judged again. Against itself it would hold nothing, and nothing would be checked.
+    let base = before?.commit === commit ? (before.base ?? undefined) : before?.commit;
     if (base === undefined) {
       const reviewed = (await cds.tx(() =>
         SELECT.one
@@ -805,6 +808,8 @@ export class SystemCheckExecutor implements StepExecutor {
     }
     let report: DeploymentReport;
     let transport: string | undefined;
+    /** Whether code of the run is on the transport request. */
+    let onRequest = false;
     let restored: { record: SandboxRestore; report: DeploymentReport | null } | undefined;
     try {
       const settled = await this.transportFor(
@@ -823,6 +828,21 @@ export class SystemCheckExecutor implements StepExecutor {
         ...(newPackages ? { newPackages } : {}),
         checks,
       });
+      if (transport !== undefined && report.outcome === 'deployed') {
+        onRequest = true;
+      } else if (transport !== undefined && report.outcome === 'unchanged') {
+        // The system held the commit already. An attempt before this one may have brought it
+        // there, on the request, and died before it could say so: the system tells.
+        for (const object of touched) {
+          const holder = await session
+            .heldBy({ type: object.type, name: object.name })
+            .catch(() => null);
+          if (holder?.request === transport) {
+            onRequest = true;
+            break;
+          }
+        }
+      }
       // A sandbox goes back to what it held before, whatever the check said (COD-07, DEP-10):
       // the result is kept in the run, and the sandbox is free for the next check and holds no
       // name the delivery needs. A deployment that was refused wrote nothing.
@@ -880,7 +900,7 @@ export class SystemCheckExecutor implements StepExecutor {
       );
     }
     // Code of the run is on a transport request: its feature is in implementation from now on.
-    if (report.outcome === 'deployed' && transport !== undefined) {
+    if (onRequest && transport !== undefined) {
       await startImplementationOfRun(request.run.id, request.stage, transport);
     }
     if (report.outcome === 'deployed' || report.outcome === 'unchanged') {

@@ -13,7 +13,7 @@
 import { type GitProviderPort, judgePullRequest, openGate, type RunState } from '@ecf/core';
 import cds from '@sap/cds';
 import { recordAuditEvent } from '../audit/audit-store.ts';
-import { applyRunEvent, ENGINE, type RunRow } from '../runs/store.ts';
+import { applyRunEvent, ENGINE, inTransaction, type RunRow } from '../runs/store.ts';
 import { NO_PULL_REQUEST } from '../systems/system-check.ts';
 import { templateOfRevision } from '../templates/templates.ts';
 import { baseOf } from './own-changes.ts';
@@ -252,45 +252,48 @@ export async function readPullRequests(
         continue;
       }
       await note(null);
-      const applied = await applyRunEvent(
-        run.ID,
-        {
-          type: 'decision',
-          stage: state.stage,
-          round: state.rounds[state.stage] ?? 0,
-          outcome: verdict.outcome,
-          by: verdict.outcome === 'approved' ? verdict.by.join(', ') : verdict.by,
-          channel: 'pull-request',
-        },
-        ENGINE,
-        {
-          revision: verdict.revision,
-          comment:
-            verdict.outcome === 'approved'
-              ? `Merged pull request ${link.number} of ${link.repository}.`
-              : `${verdict.reason} Pull request ${link.number} of ${link.repository}.`,
-        },
-      );
-      if (applied && applied.ignored === undefined) {
-        result.decided += 1;
+      // The decision, and what follows from it for the pull request, are one transaction: an
+      // instance that dies leaves both or neither. A run whose pull request was set aside
+      // without the decision would wait for a pull request it no longer knows.
+      const applied = await inTransaction(async () => {
+        const applied = await applyRunEvent(
+          run.ID,
+          {
+            type: 'decision',
+            stage: state.stage,
+            round: state.rounds[state.stage] ?? 0,
+            outcome: verdict.outcome,
+            by: verdict.outcome === 'approved' ? verdict.by.join(', ') : verdict.by,
+            channel: 'pull-request',
+          },
+          ENGINE,
+          {
+            revision: verdict.revision,
+            comment:
+              verdict.outcome === 'approved'
+                ? `Merged pull request ${link.number} of ${link.repository}.`
+                : `${verdict.reason} Pull request ${link.number} of ${link.repository}.`,
+          },
+        );
         // One pull request at a time: one that is merged while the run goes on has done its
         // part, and the run is free for the next, as after the design (point 70).
         if (
+          applied &&
+          applied.ignored === undefined &&
           verdict.outcome === 'approved' &&
           applied.status !== 'completed' &&
           applied.status !== 'stopped'
         ) {
-          await cds.tx(async () => {
-            const kept = (await SELECT.one.from(LINKS).where({ run_ID: link.run_ID })) as
-              | {
-                  attachedAt: string;
-                  attachedBy: string;
-                  branch: string;
-                  url: string;
-                  baseCommit: string | null;
-                }
-              | undefined;
-            if (!kept) return;
+          const kept = (await SELECT.one.from(LINKS).where({ run_ID: link.run_ID })) as
+            | {
+                attachedAt: string;
+                attachedBy: string;
+                branch: string;
+                url: string;
+                baseCommit: string | null;
+              }
+            | undefined;
+          if (kept) {
             await INSERT.into('ecf.RunPullRequestsPast').entries({
               ID: cds.utils.uuid(),
               run_ID: link.run_ID,
@@ -306,9 +309,11 @@ export async function readPullRequests(
               retiredAt: new Date().toISOString(),
             });
             await DELETE.from(LINKS).where({ run_ID: link.run_ID });
-          });
+          }
         }
-      }
+        return applied;
+      });
+      if (applied && applied.ignored === undefined) result.decided += 1;
     } catch (error) {
       result.failed += 1;
       // The next reading tries again. The message of a provider holds no token.

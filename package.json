@@ -25,7 +25,8 @@
     "test:integration": "vitest run --project integration",
     "test:contract": "vitest run --project contract",
     "ui:build": "npm run build --workspace @ecf/ui",
-    "test:ui": "npm run ui:build && vitest run --project ui"
+    "test:ui": "npm run ui:build && vitest run --project ui",
+    "test:kill": "vitest run --project kill"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",

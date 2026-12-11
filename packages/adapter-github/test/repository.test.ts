@@ -411,6 +411,23 @@ describe('pull requests at GitHub', () => {
     expect(work()[0]?.token).toMatch(/^ghs_contents\+metadata\+pull_requests_/);
   });
 
+  it('finds the comment that carries a mark, the newest of several, and none without', async () => {
+    const { repository } = fakeGitHub({
+      [`GET ${ROOT}/issues/12/comments`]: () => ({
+        json: [
+          { id: 70, body: 'A comment of a person.' },
+          { id: 71, body: '<!-- ecf:code-review:r1 -->\nThe first review.' },
+          { id: 72, body: '<!-- ecf:code-review:r1 -->\nWritten again.' },
+          { id: 73, body: null },
+        ],
+      }),
+      [`GET ${ROOT}/issues/13/comments`]: () => ({ json: [] }),
+    });
+    expect(await repository.findComment(12, '<!-- ecf:code-review:r1 -->')).toBe('72');
+    expect(await repository.findComment(12, '<!-- ecf:code-review:r2 -->')).toBeUndefined();
+    expect(await repository.findComment(13, '<!-- ecf:code-review:r1 -->')).toBeUndefined();
+  });
+
   it('changes a comment of its own in place, and says when it is gone', async () => {
     const { repository, work } = fakeGitHub({
       [`PATCH ${ROOT}/issues/comments/77`]: () => ({ json: { id: 77 } }),

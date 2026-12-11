@@ -275,6 +275,13 @@ export interface GitRepository {
    * @returns Whether the comment was there to change. A comment someone deleted is gone.
    */
   updateComment(commentId: string, body: string): Promise<boolean>;
+  /**
+   * The comment on the pull request as a whole that contains a text, the newest when there are
+   * several. For a comment ECF wrote and could not note: it carries a mark of ECF.
+   *
+   * @returns The id of the comment, or nothing when the pull request has none.
+   */
+  findComment(number: number, containing: string): Promise<string | undefined>;
   /** The reviews of a pull request, in the order they were given. */
   reviews(number: number): Promise<readonly Review[]>;
 

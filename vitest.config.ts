@@ -40,6 +40,17 @@ export default defineConfig({
           hookTimeout: 120_000,
         },
       },
+      {
+        test: {
+          // Kills the backend during a run, again and again: needs the local PostgreSQL, and
+          // takes minutes. See test/kill/kill.test.ts.
+          name: 'kill',
+          include: ['test/kill/**/*.test.ts'],
+          environment: 'node',
+          testTimeout: 3_600_000,
+          hookTimeout: 300_000,
+        },
+      },
     ],
   },
 });

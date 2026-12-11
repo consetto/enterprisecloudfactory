@@ -69,7 +69,7 @@ import {
 import { mappedFolders } from '../git/folders.ts';
 import { commitOnBranch, ownBranch, pullRequestOfRun } from '../git/own-changes.ts';
 import { gitProvider, workItemPort } from '../ports.ts';
-import { reportStepResult } from '../runs/steps.ts';
+import { reportStepResult, stepWaits } from '../runs/steps.ts';
 import { renderSystemCheck, type SystemCheckRecord } from '../systems/system-check.ts';
 import { linkToFeatureOfRun } from '../workitems/feature.ts';
 
@@ -97,7 +97,11 @@ const MAX_KEPT_PATCH = 200_000;
 /** How much of what the agent said about a refused change goes into the reason of the step. */
 const MAX_SAID = 600;
 /** An instance that began taking a result and gave no sign for this long is taken to be gone. */
-const TAKING_GRACE_MS = 5 * 60_000;
+function takingGraceMs(): number {
+  const seconds = (cds.env as { ecf?: { runner?: { takingGraceSeconds?: unknown } } }).ecf?.runner
+    ?.takingGraceSeconds;
+  return typeof seconds === 'number' && seconds > 0 ? seconds * 1000 : 5 * 60_000;
+}
 
 const LOG = cds.log('runner');
 
@@ -475,11 +479,13 @@ export class GenerationExecutor implements StepExecutor {
       );
       return failed(reason);
     }
-    await cds.tx(() =>
-      UPDATE.entity(JOBS)
+    // The job runs, and the step waits for it: noted together.
+    await cds.tx(async () => {
+      await UPDATE.entity(JOBS)
         .set({ state: 'started', pipelineRun: started.id, url: started.url })
-        .where({ stepKey: request.key }),
-    );
+        .where({ stepKey: request.key });
+      await stepWaits(request);
+    });
     LOG.info('started an agent job', { run: request.run.id, step: step.id, job: started.id });
     return 'accepted';
   }
@@ -549,7 +555,7 @@ export async function readRunnerJobs(
           | undefined;
         if (!row) return undefined;
         const stale =
-          row.readAt === null || Date.now() - new Date(row.readAt).getTime() > TAKING_GRACE_MS;
+          row.readAt === null || Date.now() - new Date(row.readAt).getTime() > takingGraceMs();
         if (row.state !== 'started' && !(row.state === 'taking' && stale)) return undefined;
         await UPDATE.entity(JOBS)
           .set({ state: 'taking', readAt: new Date().toISOString() })
@@ -582,17 +588,12 @@ async function takeJob(
 ): Promise<'waiting' | 'taken' | 'failed' | 'abandoned'> {
   const { SELECT, INSERT, UPDATE } = cds.ql;
   const at = { run_ID: job.run_ID, stage: job.stage, round: job.round, step: job.step };
-  const end = (state: JobRow['state'], note: string | null, more: Partial<JobRow> = {}) =>
-    cds.tx(() =>
-      UPDATE.entity(JOBS)
-        .set({
-          state,
-          endedAt: new Date().toISOString(),
-          note: note?.slice(0, 1000) ?? null,
-          ...more,
-        })
-        .where({ stepKey: job.stepKey }),
-    );
+  /** Notes how the job ended, in the transaction it is called in. */
+  const ended = (state: JobRow['state'], note: string | null) =>
+    UPDATE.entity(JOBS)
+      .set({ state, endedAt: new Date().toISOString(), note: note?.slice(0, 1000) ?? null })
+      .where({ stepKey: job.stepKey });
+  const end = (state: JobRow['state'], note: string | null) => cds.tx(() => ended(state, note));
 
   const execution = (await cds.tx(() =>
     SELECT.one
@@ -604,11 +605,26 @@ async function takeJob(
     await end('abandoned', `The step is ${execution?.state ?? 'gone'}; its job is no longer read.`);
     return 'abandoned';
   }
-  const fail = async (reason: string): Promise<'failed'> => {
-    await end('failed', reason);
-    await reportStepResult(execution.ID, failed(reason));
-    return 'failed';
+  /**
+   * Gives the step its result. The end of the job, and what is kept of its work, are written
+   * with the result or not at all: an instance that dies in between leaves the job to be taken
+   * again, and never a job that is done with a step that waits for it for ever.
+   */
+  const report = async (
+    state: 'taken' | 'failed',
+    result: StepResult,
+    keep?: () => Promise<void>,
+  ): Promise<'taken' | 'failed' | 'abandoned'> => {
+    const reported = await reportStepResult(execution.ID, result, undefined, async () => {
+      await keep?.();
+      await ended(state, result.outcome === 'failed' ? result.reason : null);
+    });
+    if (reported.taken) return state;
+    await end('abandoned', 'The step no longer took a result; its job is no longer read.');
+    return 'abandoned';
   };
+  const fail = (reason: string, keep?: () => Promise<void>) =>
+    report('failed', failed(reason), keep);
   if (job.pipelineRun === null) return fail('The job was never started.');
 
   const repository = provider.repository(job.repository);
@@ -655,9 +671,7 @@ async function takeJob(
   if (job.kind === 'unit-tests') {
     const taken = await takeUnitTests(provider, job, parsed);
     if ('failed' in taken) return fail(`${taken.failed}${where}`);
-    await end('taken', null);
-    await reportStepResult(execution.ID, taken.result);
-    return 'taken';
+    return report('taken', taken.result);
   }
   const read = readStepRunResult(parsed);
   if ('fault' in read) return fail(`The result of the job is not a result: ${read.fault}${where}`);
@@ -703,8 +717,14 @@ async function takeJob(
    * the account of the agent where it gave one, so that what it said about a change ECF refused
    * is not only in the log of the pipeline (point 100).
    */
-  const keepPartial = async (outcome: string, reason: string, account?: CodeChange) => {
-    await cds.tx(async () => {
+  const failKeeping = (outcome: string, reason: string, tail: string, account?: CodeChange) => {
+    const kept =
+      returned.patch !== ''
+        ? ' What it left behind is kept with the step and was not committed.'
+        : account
+          ? ' Its answer is kept with the step.'
+          : '';
+    return fail(`${reason}${kept}${tail}`, async () => {
       await INSERT.into(INVOCATIONS).entries(invocation(outcome, reason));
       if (returned.patch === '' && !account) return;
       const content = canonicalJson({
@@ -726,20 +746,16 @@ async function takeJob(
         createdAt: new Date().toISOString(),
       });
     });
-    if (returned.patch !== '') {
-      return ' What it left behind is kept with the step and was not committed.';
-    }
-    return account ? ' Its answer is kept with the step.' : '';
   };
 
   if (returned.state !== 'completed') {
     const reason = returned.reason ?? `The run of the agent ended as ${returned.state}.`;
-    return fail(`${reason}${await keepPartial(returned.state, reason)}${where}`);
+    return failKeeping(returned.state, reason, where);
   }
   const answer = readCodeChange(returned.form);
   if ('fault' in answer) {
     const reason = `The answer of the agent is not an account of a change: ${answer.fault}`;
-    return fail(`${reason}${await keepPartial('invalid', reason)}${where}`);
+    return failKeeping('invalid', reason, where);
   }
   const refused = judgeChange({
     changes: returned.changes,
@@ -753,7 +769,7 @@ async function takeJob(
     const reason = `The change of the agent was refused as a whole. ${refused.join(' ')}${
       said === '' ? '' : ` The agent said: "${said}"`
     }`;
-    return fail(`${reason}${await keepPartial('refused', reason, answer.change)}${where}`);
+    return failKeeping('refused', reason, where, answer.change);
   }
 
   // Commit, with the branch still where the agent started. A repetition finds the commit noted.
@@ -776,7 +792,7 @@ async function takeJob(
       changes: returned.changes,
     });
     if ('refused' in written) {
-      return fail(`${written.refused}${await keepPartial('refused', written.refused)}`);
+      return failKeeping('refused', written.refused, '');
     }
     commit = written.commit;
     await cds.tx(() => UPDATE.entity(JOBS).set({ commit }).where({ stepKey: job.stepKey }));
@@ -830,7 +846,12 @@ async function takeJob(
     accountable: sent.accountable,
   };
   const content = canonicalJson(record as unknown as JsonValue);
-  await cds.tx(async () => {
+  const result: StepResult = {
+    outcome: 'succeeded',
+    outputs: { commit, files: returned.changes.length },
+    summary: answer.change.summary,
+  };
+  return report('taken', result, async () => {
     await INSERT.into(INVOCATIONS).entries(invocation('answered', null));
     await INSERT.into(ARTIFACTS).entries({
       ID: cds.utils.uuid(),
@@ -859,13 +880,6 @@ async function takeJob(
       },
     });
   });
-  await end('taken', null);
-  await reportStepResult(execution.ID, {
-    outcome: 'succeeded',
-    outputs: { commit, files: returned.changes.length },
-    summary: answer.change.summary,
-  });
-  return 'taken';
 }
 
 async function runWords(runId: string): Promise<{

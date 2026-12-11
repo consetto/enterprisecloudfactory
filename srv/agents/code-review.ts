@@ -479,10 +479,15 @@ export class CodeReviewExecutor implements StepExecutor {
     }
     if (forms.includes('comment')) {
       const text = `${reviewMark(request.run.id)}\n${body}`;
-      const changed =
-        link.commentId !== null && (await repository.updateComment(link.commentId, text));
-      if (!changed) {
-        const commentId = await repository.comment(link.number, text);
+      // The comment of this run, wherever it is known from: ECF's own note of it, or, when an
+      // attempt before this one wrote it and could not note it, the comment itself by its mark.
+      let commentId =
+        link.commentId ??
+        (await repository.findComment(link.number, reviewMark(request.run.id))) ??
+        null;
+      const changed = commentId !== null && (await repository.updateComment(commentId, text));
+      if (!changed) commentId = await repository.comment(link.number, text);
+      if (commentId !== link.commentId) {
         await cds.tx(() =>
           cds.ql.UPDATE.entity(LINKS).set({ commentId }).where({ run_ID: request.run.id }),
         );

@@ -197,7 +197,12 @@ export class RequirementReviewExecutor implements StepExecutor {
       }
     }
 
-    if (inputs.has('linked-work-items') && (detail.related.length > 0 || detail.links.length > 0)) {
+    // The links of the requirement that others put there. The link to a run is ECF's own, from
+    // an earlier run or an earlier attempt of this step: it is no material, and nothing unread.
+    const own =
+      this.settings.publicUrl === undefined ? undefined : runUrl(this.settings.publicUrl, '');
+    const links = detail.links.filter((link) => own === undefined || !link.url.startsWith(own));
+    if (inputs.has('linked-work-items') && (detail.related.length > 0 || links.length > 0)) {
       const known = new Map<string, StateRow>();
       const ids = detail.related.map((related) => related.ref.id);
       if (ids.length > 0) {
@@ -214,13 +219,13 @@ export class RequirementReviewExecutor implements StepExecutor {
         const fields = JSON.parse(row.fields) as { title?: string; status?: string };
         return `- ${related.relation}: ${row.displayId} (${row.type}, status ${fields.status ?? 'unknown'}) ${fields.title ?? ''}`;
       });
-      for (const link of detail.links) lines.push(`- link: ${link.name} <${link.url}>`);
+      for (const link of links) lines.push(`- link: ${link.name} <${link.url}>`);
       sections.push({
         title: 'Work items and links attached to the requirement',
         text: lines.join('\n'),
         untrusted: true,
       });
-      if (detail.links.length > 0) {
+      if (links.length > 0) {
         notRead.push('what the web links of the requirement point to: ECF opens no addresses');
       }
     }
