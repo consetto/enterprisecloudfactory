@@ -1443,7 +1443,33 @@ on BTP needs a token of the person.
 | Agents | The switch that stops all agents, with a question before it is used |
 | Connections | Read-only, from `installation()` of the administrator's service: Cloud ALM and whether ECF writes there, the git provider and whether it takes deliveries, the model, each SAP system with what ECF may do there, and the address of ECF. No key and no address of a system is in the answer |
 | Changing calls | All changing calls of the UI go through one helper (`call.ts`). On BTP the application router takes a change only with a token it handed out before; the helper fetches it when the router asks for it. Before, the calls the UI made itself (settings, notifications seen, start of a run) would have been refused there |
+| Work of the backend | On the same page, for administrators: the scheduled tasks and the steps that wait in the queue, each with when it is due, whether it is planned, being carried out, overdue, tried again or parked after ten attempts, and the reason of its last failure (`QueueMessages`). Read-only |
 | Not built | The remaining parts of UI-14 and UI-15: a list and comparison of template versions, roles, budgets. A process owner who is no administrator sees the projects by name only |
+
+**The audit record (built on 2026-12-11; point 119; UI-16).** One page, `#/Audit`, behind a tile
+only auditors see.
+
+| Part | How it is built |
+| --- | --- |
+| Is the record as it was written? | The outcome of the last verification: intact with the number of events and the hash of the newest, or broken with the place and the reason; who had it verified and when. "Verify now" has the whole record verified (`verify` of the auditor's service) |
+| The events | Newest first, 50 at a time: number, time, who, what, about what, details. A search over action, person, subject and details; the address can carry it (`#/Audit?search=<id of a run>`), so that the history of one run is one address. A press on an event shows all of it, with its hash and the hash of the event before |
+| Export | The events that match the search, oldest first, as a CSV file with every column of the record, hashes included. Built in the browser from what the service returns; at most 100,000 events |
+| Not built | A link from the page of a run to its events; an export in another format; forwarding to a system outside (GOV-09) |
+
+**Text from data in controls the UI creates in code (found on 2026-12-11).** UI5 reads a text with
+curly braces that is handed to the constructor of a control as a binding to a model, not as text.
+The details of an audit event are JSON, and the name of a project or the title of a work item is
+whatever someone typed in Cloud ALM: the page then asked the backend for a path of that name and
+showed "page not found". The rules the UI follows since:
+
+- A text from data that goes into the settings of a control is escaped first (`plain.ts`), or it
+  is set through the setter of the control, which reads nothing into it.
+- No text from data goes into the title of a dialog: UI5 reads that title once more inside, also
+  when it was escaped. The dialog shows such a text in its content.
+- Texts bound from a model and the message of a message box are safe as they are.
+
+The browser tests carry braces in the name of a project and in the title of a work item, so that
+every page that shows them is tried with them.
 
 Fiori elements derives the binding of a page from the pattern of its route; a list at an
 address that is no entity set, such as `#/Work`, needs `contextPattern: ""` on its target, or
@@ -2113,6 +2139,7 @@ Settled while building the deployment step:
 | 116 | **Where the secrets are on BTP** (confirmed on 2026-12-11; changes section 8.3 for the first deployment). | In user-provided services bound to the backend, one per connection. The Credential Store follows; it is needed, not optional. |
 | 117 | **How the UI is served on BTP** (confirmed on 2026-12-11, after the product owner asked for the usual practice). | From the HTML5 application repository behind the standalone application router, as SAP's guides and generators for CAP applications do it and as section 5.1 shows. The router carrying the files itself was the simpler alternative. |
 | 118 | **A page for the administrator** (confirmed on 2026-12-11). Without it an installation on BTP is set up by calls with a personal token. | One page with everything the installation guide needs: projects with repository, systems and reading status, process templates for process owners, the accounts of approvers at the git provider, the switch that stops all agents, and a read-only overview of the connections. For an account the administrator types its number at the git provider; a lookup by ECF was not chosen. |
+| 119 | **Pages for the auditor and for the queue** (confirmed on 2026-12-11). They were the last things an installation on BTP needed calls with a token for. | A page "Audit record" for auditors: the verification, the events with a search, one event in full, and an export. On the page of the administrator a block "Work of the backend" with the queue. |
 
 Chosen while building the generating step, within these points and for the product owner to
 see: the change travels from the job as the changed files with their whole content, and ECF

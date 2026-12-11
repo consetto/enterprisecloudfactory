@@ -56,6 +56,7 @@ export default class HomeController extends PageController {
         pullsFooter: '',
         admin: false,
         adminFooter: '',
+        auditor: false,
       }),
       'home',
     );
@@ -82,6 +83,7 @@ export default class HomeController extends PageController {
         '/admin',
         roles.includes('Administrator') || roles.includes('ProcessOwner'),
       );
+      model?.setProperty('/auditor', roles.includes('Auditor'));
     } catch {
       // Without the roles the tile stays away; the address of the page still works.
     }
@@ -131,5 +133,9 @@ export default class HomeController extends PageController {
 
   onAdmin(): void {
     nav.to('/Administration');
+  }
+
+  onAudit(): void {
+    nav.to('/Audit');
   }
 }

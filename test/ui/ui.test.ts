@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import type { WorkItem } from '@ecf/core';
 import { type Browser, type BrowserContext, chromium, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -172,7 +173,8 @@ async function signedIn(user: string): Promise<{ context: BrowserContext; page: 
 beforeAll(async () => {
   git.revisions = new Map([['b'.repeat(40), { [CLASS]: BEFORE }]]);
   setStepExecutor('agent:backend', reviewer);
-  approval = await run('Net amount of an invoice', 'passed');
+  // Braces in a title: text from Cloud ALM, which every page must show as text.
+  approval = await run('Net amount of an invoice {net}', 'passed');
   repair = await run('Tax of an order', 'fail');
   base = (test as unknown as { url: string }).url;
   browser = await chromium.launch({ channel: 'chrome', headless: true });
@@ -483,7 +485,8 @@ describe('the UI of ECF in a browser', () => {
 
     // A project of Cloud ALM is connected by its id, and then its repository.
     const projectId = '00000000-0000-0000-0014-000000000099';
-    port.projects.set(projectId, { id: projectId, name: 'Orders' });
+    // A name with braces: text from Cloud ALM that a page must show as text, wherever it is.
+    port.projects.set(projectId, { id: projectId, name: 'Orders {2027}' });
     await page.getByRole('button', { name: 'Connect project' }).click();
     const dialog = page.locator('.sapMDialog');
     await dialog.locator('input').fill('not-a-project');
@@ -498,6 +501,7 @@ describe('the UI of ECF in a browser', () => {
     await row.waitFor();
     await row.getByRole('button').click();
     await page.locator('.sapMMenu, .sapUiMnu').getByText('Repository', { exact: true }).click();
+    await dialog.getByText('Orders {2027}', { exact: true }).waitFor();
     await dialog.locator('input').first().fill(REPOSITORY);
     await dialog.getByRole('button', { name: 'Connect' }).click();
     await page
@@ -519,6 +523,18 @@ describe('the UI of ECF in a browser', () => {
     await account.getByRole('button').click();
     await page.locator('.sapMMessageBox').getByRole('button', { name: 'Remove' }).click();
     await account.waitFor({ state: 'detached' });
+
+    // What the backend still has to do: a task that failed ten times is parked, with its reason.
+    await page.getByText('Work of the backend').waitFor();
+    await sql(
+      `INSERT INTO cds_outbox_Messages (ID, timestamp, target, task, attempts, lastError)
+       VALUES (gen_random_uuid(), now() - interval '1 hour', 'queue', 'ecf-cloud-alm-reading', 10, 'Cloud ALM answered 503')`,
+    );
+    await page.getByRole('button', { name: 'Read again' }).click();
+    const parked = page.locator('tr').filter({ hasText: 'Reading of Cloud ALM' });
+    await parked.getByText('Parked after 10 attempts').waitFor();
+    await parked.getByText('Cloud ALM answered 503').waitFor();
+    await sql(`DELETE FROM cds_outbox_Messages WHERE task = 'ecf-cloud-alm-reading'`);
 
     // The switch that stops all agents, and back.
     await page.getByRole('button', { name: 'Stop all agents' }).click();
@@ -559,6 +575,73 @@ describe('the UI of ECF in a browser', () => {
       ).rows,
     ).toEqual([{ template: 'views' }]);
     await owner.context.close();
+  });
+
+  it('shows an auditor the audit record: verified, searched, one event in full, and exported', async () => {
+    const viewer = await signedIn('viewer');
+    await viewer.page.goto(`${base}/ui/`);
+    await viewer.page.locator('.sapMGT').filter({ hasText: 'My work' }).waitFor();
+    expect(await viewer.page.locator('.sapMGT').filter({ hasText: 'Audit record' }).count()).toBe(
+      0,
+    );
+    await viewer.page.goto(`${base}/ui/#/Audit`);
+    await viewer.page.getByText('This page is for auditors.').waitFor();
+    await viewer.context.close();
+
+    const { context, page } = await signedIn('auditor');
+    await page.goto(`${base}/ui/`);
+    await page.locator('.sapMGT').filter({ hasText: 'Audit record' }).click();
+    // Nobody had it verified in this test yet. Now it is, and it is intact.
+    await page.getByText('Not verified yet').waitFor();
+    await page.getByRole('button', { name: 'Verify now' }).click();
+    await page.getByText('Intact', { exact: true }).waitFor();
+    const all = Number((await sql('SELECT count(*)::int AS n FROM ecf_AuditEvents')).rows[0]?.n);
+    await page.getByText(new RegExp(`^${all} events verified on .* by auditor\\.`)).waitFor();
+    await page.getByText(`of ${all}, newest first`).waitFor();
+
+    // What an administrator did a test before this one is in the record, and found by a search.
+    await page.locator('.sapMSF input').fill('agents.');
+    await page.locator('.sapMSF input').press('Enter');
+    await page.getByText('Events (2 of 2, newest first)').waitFor();
+    const stopped = page.locator('tr').filter({ hasText: 'agents.stopped' });
+    await stopped.getByText('administrator', { exact: true }).waitFor();
+    await stopped.getByText('agents.stopped').click();
+    const event = page.locator('.sapMDialog');
+    await event.getByText('Hash of the event before').waitFor();
+    await event.getByText('agents.stopped').waitFor();
+    await event.getByRole('button', { name: 'Close' }).click();
+    await event.waitFor({ state: 'detached' });
+
+    // The details of an event are JSON. Their braces are shown, not read as an instruction.
+    await page.locator('.sapMSF input').fill('project.connected');
+    await page.locator('.sapMSF input').press('Enter');
+    await page
+      .locator('tr')
+      .filter({ hasText: '00000000-0000-0000-0014-000000000099' })
+      .getByText('project.connected')
+      .click();
+    await event.getByText('"name": "Orders {2027}"').waitFor();
+    await event.getByRole('button', { name: 'Close' }).click();
+    await event.waitFor({ state: 'detached' });
+    await page.locator('.sapMSF input').fill('agents.');
+    await page.locator('.sapMSF input').press('Enter');
+    await page.getByText('Events (2 of 2, newest first)').waitFor();
+
+    // The export holds the events that match, oldest first, as they are written.
+    const saved = page.waitForEvent('download');
+    await page.locator('[id$="--auditExport"]').click();
+    const file = await (await saved).path();
+    const lines = readFileSync(file, 'utf8')
+      .replace(/^\uFEFF/, '')
+      .split('\r\n');
+    expect(lines[0]).toBe(
+      'sequence,time,actorKind,actorId,action,subjectType,subjectId,details,previousHash,hash',
+    );
+    expect(lines.slice(1).map((line) => line.split(',')[4])).toEqual([
+      '"agents.stopped"',
+      '"agents.allowed"',
+    ]);
+    await context.close();
   });
 
   it('is refused nothing by the content security policy', () => {

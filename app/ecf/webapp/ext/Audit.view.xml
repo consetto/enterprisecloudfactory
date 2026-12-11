@@ -1,0 +1,85 @@
+<mvc:View
+  xmlns:mvc="sap.ui.core.mvc"
+  xmlns="sap.m"
+  controllerName="ecf.ui.ext.Audit"
+>
+  <Page id="audit" title="{i18n>auditTitle}" showNavButton="true" navButtonPress=".onBack">
+    <headerContent>
+      <Button id="auditRefresh" icon="sap-icon://refresh" tooltip="{i18n>refresh}" press=".onRefresh" />
+    </headerContent>
+    <content>
+      <MessageStrip
+        id="auditState"
+        class="sapUiSmallMargin"
+        type="Information"
+        showIcon="true"
+        text="{audit>/state}"
+        visible="{= !!${audit>/state} }"
+      />
+      <VBox id="auditBody" class="ecfAdmin" visible="{audit>/allowed}">
+        <!-- Whether the record is as it was written -->
+        <VBox id="auditVerification" class="sapUiMediumMarginBottom ecfAdminBox">
+          <Title id="auditVerificationTitle" text="{i18n>auditVerification}" level="H3" />
+          <HBox id="auditVerificationRow" alignItems="Center" wrap="Wrap" class="sapUiTinyMarginTop">
+            <ObjectStatus
+              id="auditIntact"
+              class="sapUiMediumMarginEnd"
+              icon="{audit>/verification/icon}"
+              text="{audit>/verification/text}"
+              state="{audit>/verification/state}"
+            />
+            <Button id="auditVerify" text="{i18n>auditVerify}" press=".onVerify" />
+          </HBox>
+          <Text id="auditVerificationDetail" text="{audit>/verification/detail}" class="ecfAdminNote sapUiTinyMarginTop" />
+          <Text id="auditVerificationHelp" text="{i18n>auditVerificationHelp}" class="ecfAdminNote sapUiTinyMarginTop" />
+        </VBox>
+
+        <!-- The record itself, newest first -->
+        <Table
+          id="auditEvents"
+          items="{audit>/events}"
+          noDataText="{i18n>auditNoEvents}"
+          fixedLayout="true"
+        >
+          <headerToolbar>
+            <Toolbar id="auditBar">
+              <Title id="auditEventsTitle" text="{audit>/heading}" level="H3" />
+              <ToolbarSpacer id="auditSpace" />
+              <SearchField
+                id="auditSearch"
+                width="22rem"
+                placeholder="{i18n>auditSearch}"
+                value="{audit>/search}"
+                search=".onSearch"
+              />
+              <Button id="auditExport" text="{i18n>auditExport}" icon="sap-icon://download" press=".onExport" />
+            </Toolbar>
+          </headerToolbar>
+          <columns>
+            <Column id="colSequence" width="5rem" hAlign="End"><Text id="hSequence" text="{i18n>auditSequence}" /></Column>
+            <Column id="colTime" width="11rem"><Text id="hTime" text="{i18n>auditTime}" /></Column>
+            <Column id="colActor" width="11rem"><Text id="hActor" text="{i18n>auditActor}" /></Column>
+            <Column id="colAction" width="15rem"><Text id="hAction" text="{i18n>auditAction}" /></Column>
+            <Column id="colSubject" width="19rem"><Text id="hSubject" text="{i18n>auditSubject}" /></Column>
+            <Column id="colDetails"><Text id="hDetails" text="{i18n>auditDetails}" /></Column>
+          </columns>
+          <items>
+            <ColumnListItem id="eventRow" type="Active" press=".onEvent" vAlign="Top">
+              <cells>
+                <Text id="cSequence" text="{audit>sequence}" />
+                <Text id="cTime" text="{audit>timeText}" />
+                <ObjectIdentifier id="cActor" title="{audit>actorId}" text="{audit>actorKind}" />
+                <Text id="cAction" text="{audit>action}" />
+                <ObjectIdentifier id="cSubject" title="{audit>subjectType}" text="{audit>subjectId}" />
+                <Text id="cDetails" text="{audit>detailsText}" maxLines="2" class="ecfAdminNote" />
+              </cells>
+            </ColumnListItem>
+          </items>
+        </Table>
+        <HBox id="auditMoreRow" justifyContent="Center" class="sapUiSmallMarginTop" visible="{audit>/more}">
+          <Button id="auditMore" text="{i18n>auditMore}" press=".onMore" />
+        </HBox>
+      </VBox>
+    </content>
+  </Page>
+</mvc:View>

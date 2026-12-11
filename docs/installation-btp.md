@@ -256,7 +256,8 @@ per project, on that page.
    every connection as connected.
 4. In Cloud ALM, set a requirement of the project to "Ready for Approval". Within two minutes ECF
    shows a run for it, and a little later the requirement carries the review as a comment.
-5. As an auditor, have the audit record verified (section 13): the answer says `"intact": true`.
+5. As an auditor, open the tile **Audit record** and press "Verify now": the record is intact, and
+   it holds what you did in step 7.
 
 The end-to-end script of ECF (`dev/end-to-end.ts`) acts as the test users of a developer machine
 and does not work against this installation.
@@ -269,8 +270,9 @@ and does not work against this installation.
 | Read the log | `cf logs ecf-srv --recent`. One JSON object per line |
 | Replace a key | `cf update-user-provided-service <service> -p ...`, then `cf restage ecf-srv`. For a key of ARC-1 change it at ARC-1 first, with the old and the new key side by side |
 | Stop all agents at once | The page "Administration", "Stop all agents"; "Allow agents again" lifts it. Every use is in the audit record |
-| See what the backend still has to do | `call admin/QueueMessages` (section 13): the scheduled tasks and the steps that wait. A message with ten attempts is parked and needs a look |
-| Back up and restore | The backups of the PostgreSQL service. After a restore, have the audit record verified (section 13): it says where the record ends |
+| See what the backend still has to do | The page "Administration", "Work of the backend": the scheduled tasks and the steps that wait. A message that is parked after ten attempts needs a look; its last failure is shown |
+| Look into the audit record | The page "Audit record", for auditors: search, one event in full, export as a file |
+| Back up and restore | The backups of the PostgreSQL service. After a restore, have the audit record verified on the page "Audit record": it says where the record ends |
 | Add an SAP system | Step 4 for the system, then bind its service and restart the backend (step 5, point 4) |
 
 The backend runs with two instances. One can die or be restarted at any point of a run without
@@ -282,8 +284,6 @@ minutes.
 - **The Credential Store.** The keys are in user-provided services, encrypted by the platform and
   visible to every Space Developer. The SAP Credential Store, with rotation and a record of who
   read a key, is the next step.
-- **Pages for the auditor and for the queue.** The audit record and the queue of the backend have
-  no page yet: they are read by calls with a token (section 13).
 - **Access per project.** Every signed-in person with a role sees every connected project.
 - **Email.** ECF notifies in its UI only.
 - **A report of the job with its identity.** ECF fetches the result of a job at GitHub and checks
@@ -293,9 +293,10 @@ minutes.
 
 ## 13. Calling a service without the UI
 
-For what has no page yet, a person calls a service of the backend directly, with a token of
-their own. Open `https://<subdomain>.authentication.<region>.hana.ondemand.com/passcode`, sign
-in, and copy the passcode. Then, with the client of a service key of `ecf-auth`
+Everything in this guide has a page. For a script, or when the UI cannot be reached, a person can
+call a service of the backend directly, with a token of their own. Open
+`https://<subdomain>.authentication.<region>.hana.ondemand.com/passcode`, sign in, and copy the
+passcode. Then, with the client of a service key of `ecf-auth`
 (`cf create-service-key ecf-auth installer`, `cf service-key ecf-auth installer`):
 
     TOKEN=$(curl -s '<url of the key>/oauth/token' -u '<clientid>:<clientsecret>' \

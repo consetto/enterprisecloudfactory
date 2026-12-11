@@ -95,6 +95,18 @@
             <ImageContent id="tileAdminIcon" src="sap-icon://action-settings" />
           </TileContent>
         </GenericTile>
+        <GenericTile
+          id="tileAudit"
+          class="sapUiSmallMarginEnd sapUiSmallMarginBottom"
+          header="{i18n>navAudit}"
+          subheader="{i18n>tileAuditSub}"
+          press=".onAudit"
+          visible="{home>/auditor}"
+        >
+          <TileContent id="tileAuditContent">
+            <ImageContent id="tileAuditIcon" src="sap-icon://inspection" />
+          </TileContent>
+        </GenericTile>
       </HBox>
     </VBox>
   </Page>

@@ -18,6 +18,7 @@ import JSONModel from 'sap/ui/model/json/JSONModel';
 import type ResourceModel from 'sap/ui/model/resource/ResourceModel';
 import call from '../call';
 import nav from '../nav';
+import plain from '../plain';
 
 const RUN = '/odata/v4/run/';
 const ADMIN = '/odata/v4/admin/';
@@ -79,6 +80,25 @@ interface Check {
   problems: { line: number | null; path: string | null; message: string }[];
   notices: string[];
 }
+interface QueueMessage {
+  task: string | null;
+  timestamp: string;
+  attempts: number;
+  status: string | null;
+  lastError: string | null;
+}
+/** The scheduled tasks of ECF, by the name the queue keeps them under, with the text for each. */
+const TASKS: Record<string, string> = {
+  'ecf-cloud-alm-reading': 'taskCloudAlm',
+  'ecf-pull-request-reading': 'taskPullRequests',
+  'ecf-runner-job-reading': 'taskJobs',
+  'ecf-run-sweep': 'taskSweep',
+  'ecf-audit-verification': 'taskAudit',
+};
+/** After so many attempts the queue parks a message, and how late a task is called overdue. */
+const PARKED_AT = 10;
+const OVERDUE_MS = 2 * 60_000;
+
 /** A row of the table of projects, with what the page shows of it. */
 interface ProjectRow extends Project {
   templates: Activation[];
@@ -152,7 +172,7 @@ export default class AdminController extends PageController {
         model.setData({ allowed: false, state: this.text('adminNotAllowed') });
         return;
       }
-      const [projects, cursors, accounts, installed, activations] = await Promise.all([
+      const [projects, cursors, accounts, installed, activations, queue] = await Promise.all([
         isAdmin
           ? this.list<Project & { active: boolean }>(ADMIN, 'Projects?$orderby=name').then((all) =>
               all.filter((project) => project.active),
@@ -166,6 +186,7 @@ export default class AdminController extends PageController {
             )
           : null,
         isOwner ? this.list<Activation>(TEMPLATE, 'Activations?$filter=active eq true') : [],
+        isAdmin ? this.list<QueueMessage>(ADMIN, 'QueueMessages?$orderby=timestamp') : [],
       ]);
       this.systems = (installed?.systems ?? []).map((system) => system.name);
       model.setData({
@@ -180,6 +201,7 @@ export default class AdminController extends PageController {
         })),
         agentsStopped: installed?.agentsStopped === true,
         connections: installed ? this.connections(installed) : [],
+        queue: queue.map((message) => this.queueRow(message)),
       });
     } catch (error) {
       model.setData({
@@ -227,6 +249,28 @@ export default class AdminController extends PageController {
           ? this.text('adminReadAt', this.when(last))
           : this.text('adminNotReadYet'),
       readingState: failed ? 'Error' : last ? 'Success' : 'None',
+    };
+  }
+
+  private queueRow(message: QueueMessage) {
+    const due = new Date(message.timestamp).getTime();
+    const [stateText, state] =
+      message.attempts >= PARKED_AT
+        ? [this.text('adminQueueParked', String(message.attempts)), 'Error']
+        : message.status === 'processing'
+          ? [this.text('adminQueueRunning'), 'Information']
+          : message.attempts > 0
+            ? [this.text('adminQueueRetried', String(message.attempts)), 'Warning']
+            : due < Date.now() - OVERDUE_MS
+              ? [this.text('adminQueueOverdue'), 'Warning']
+              : [this.text('adminQueuePlanned'), 'None'];
+    const known = message.task === null ? undefined : TASKS[message.task];
+    return {
+      what: known ? this.text(known) : (message.task ?? this.text('adminQueueStep')),
+      dueText: this.when(message.timestamp),
+      stateText,
+      state,
+      lastError: message.lastError ?? '',
     };
   }
 
@@ -310,11 +354,13 @@ export default class AdminController extends PageController {
     after?: (answer: Response) => Promise<void>,
   ): Dialog {
     const dialog = new Dialog({
+      // The title is a fixed text. UI5 reads the title of a dialog as a binding once more
+      // inside, also when it was escaped: what comes from data is shown in the content.
       title,
       contentWidth: '28rem',
       content: [new VBox({ items: content }).addStyleClass('sapUiSmallMargin')],
       beginButton: new Button({
-        text: confirm,
+        text: plain(confirm),
         type: 'Emphasized',
         press: async () => {
           dialog.setBusy(true);
@@ -342,20 +388,27 @@ export default class AdminController extends PageController {
     return dialog;
   }
 
+  /** The project a dialog is about, as its first line: set as text, whatever it contains. */
+  private about(name: string): Control {
+    return new Text().setText(name).addStyleClass('ecfAdminSubject');
+  }
+
   private field(label: string, control: Control): Control[] {
     return [
-      new Label({ text: label, labelFor: control }).addStyleClass('sapUiTinyMarginTop'),
+      new Label({ text: plain(label), labelFor: control }).addStyleClass('sapUiTinyMarginTop'),
       control,
     ];
   }
 
   /** Asks before something that people will notice, and does it on a yes. */
   private confirm(question: string, action: string, done: () => Promise<Response>): void {
+    // The question is shown as text. A button is created from the action, as a setting.
+    const button = plain(action);
     MessageBox.confirm(question, {
-      actions: [action, MessageBox.Action.CANCEL],
-      emphasizedAction: action,
+      actions: [button, MessageBox.Action.CANCEL],
+      emphasizedAction: button,
       onClose: async (chosen: string | null) => {
-        if (chosen !== action) return;
+        if (chosen !== button) return;
         try {
           const answer = await done();
           if (!answer.ok) {
@@ -385,15 +438,19 @@ export default class AdminController extends PageController {
 
   onRepository(event: Event): void {
     const project = this.rowOf(event);
-    const repository = new Input({ value: project.repository ?? '', placeholder: 'owner/name' });
+    const repository = new Input({
+      value: plain(project.repository ?? ''),
+      placeholder: 'owner/name',
+    });
     const branch = new Input({
-      value: project.branch ?? '',
+      value: plain(project.branch ?? ''),
       placeholder: this.text('adminDefaultBranch'),
     });
     this.ask(
-      this.text('adminRepositoryOf', project.name),
+      this.text('adminRepository'),
       this.text('adminConnect'),
       [
+        this.about(project.name),
         new Text({ text: this.text('adminRepositoryHelp') }),
         ...this.field(this.text('adminRepository'), repository),
         ...this.field(this.text('adminBranch'), branch),
@@ -423,18 +480,19 @@ export default class AdminController extends PageController {
     const choice = (selected: string | null | undefined) =>
       new Select({
         width: '100%',
-        selectedKey: selected ?? '',
+        selectedKey: plain(selected ?? ''),
         items: [
           new Item({ key: '', text: this.text('adminNone') }),
-          ...this.systems.map((name) => new Item({ key: name, text: name })),
+          ...this.systems.map((name) => new Item({ key: plain(name), text: plain(name) })),
         ],
       });
     const development = choice(project.sapSystem);
     const sandbox = choice(project.sandboxSystem);
     this.ask(
-      this.text('adminSystemsOf', project.name),
+      this.text('adminSystems'),
       this.text('save'),
       [
+        this.about(project.name),
         new Text({ text: this.text('adminSystemsHelp') }),
         ...this.field(this.text('adminDevelopmentSystem'), development),
         ...this.field(this.text('adminSandboxSystem'), sandbox),
@@ -462,13 +520,13 @@ export default class AdminController extends PageController {
     }
     const template = new Select({
       width: '100%',
-      items: available.map((name) => new Item({ key: name, text: name })),
+      items: available.map((name) => new Item({ key: plain(name), text: plain(name) })),
     });
     const result = new Text({ text: '' }).addStyleClass('ecfAdminCheck');
     const active = project.templates.map(
       (each) =>
         new Button({
-          text: this.text('adminDeactivate', each.template),
+          text: plain(this.text('adminDeactivate', each.template)),
           type: 'Transparent',
           icon: 'sap-icon://decline',
           press: () => {
@@ -507,9 +565,10 @@ export default class AdminController extends PageController {
       },
     });
     const dialog = this.ask(
-      this.text('adminTemplateOf', project.name),
+      this.text('adminTemplate'),
       this.text('adminActivate'),
       [
+        this.about(project.name),
         new Text({ text: this.text('adminTemplateHelp') }),
         ...active,
         ...this.field(this.text('adminTemplate'), template),

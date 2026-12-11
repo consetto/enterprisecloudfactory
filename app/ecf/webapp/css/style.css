@@ -190,3 +190,15 @@ body {
   white-space: pre-wrap;
   margin-top: 0.5rem;
 }
+
+/* A value of the audit record in full: hashes and details as they are written. */
+.ecfAuditValue {
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-family: var(--sapFontMonospaceFamily, monospace);
+}
+
+.ecfAdminSubject {
+  font-weight: bold;
+  margin-bottom: 0.5rem;
+}

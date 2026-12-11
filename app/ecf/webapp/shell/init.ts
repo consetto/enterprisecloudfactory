@@ -28,6 +28,7 @@ import Theming from 'sap/ui/core/Theming';
 import type ODataModel from 'sap/ui/model/odata/v4/ODataModel';
 import call from '../call';
 import nav from '../nav';
+import plain from '../plain';
 import scope from '../scope';
 
 /**
@@ -214,7 +215,7 @@ async function start(): Promise<void> {
     maxWidth: '18rem',
     items: [
       new Item({ key: '', text: text('projectAll') }),
-      ...(projects?.value ?? []).map((row) => new Item({ key: row.ID, text: row.name })),
+      ...(projects?.value ?? []).map((row) => new Item({ key: row.ID, text: plain(row.name) })),
     ],
     change: (event) => {
       scope.setProject(event.getParameter('selectedItem')?.getKey() ?? '');
@@ -393,8 +394,8 @@ async function start(): Promise<void> {
           : [note.text, note.detail].filter((part) => part).join(': ');
       noteList.addItem(
         new NotificationListItem({
-          title: [note.displayId, note.title].filter((part) => part).join(' · '),
-          description,
+          title: plain([note.displayId, note.title].filter((part) => part).join(' · ')),
+          description: plain(description),
           datetime: note.kind === 'due' ? '' : when(note.since),
           priority:
             note.kind === 'failed' || note.overdue
@@ -428,8 +429,8 @@ async function start(): Promise<void> {
     content: [
       new VBox({
         items: [
-          new Title({ text: id === '' ? text('userUnknown') : id, wrapping: true }),
-          new Text({ text: (me?.roles ?? []).join(', ') }).addStyleClass('ecfUserRoles'),
+          new Title({ text: id === '' ? text('userUnknown') : plain(id), wrapping: true }),
+          new Text({ text: plain((me?.roles ?? []).join(', ')) }).addStyleClass('ecfUserRoles'),
         ],
       }).addStyleClass('sapUiSmallMargin'),
       new List({
@@ -460,7 +461,7 @@ async function start(): Promise<void> {
     initials: initialsOf(id),
     displaySize: 'XS',
     backgroundColor: 'Accent6',
-    tooltip: id === '' ? text('userMenu') : text('userMenuOf', id),
+    tooltip: id === '' ? text('userMenu') : plain(text('userMenuOf', id)),
     press: () => menu.openBy(user),
   }).addStyleClass('ecfUser');
 

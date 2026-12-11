@@ -175,6 +175,38 @@
             </ColumnListItem>
           </items>
         </Table>
+        <!-- What the backend still has to do -->
+        <Table
+          id="adminQueue"
+          class="sapUiMediumMarginTop"
+          items="{admin>/queue}"
+          noDataText="{i18n>adminNoQueue}"
+          visible="{admin>/isAdmin}"
+          fixedLayout="false"
+        >
+          <headerToolbar>
+            <OverflowToolbar id="adminQueueBar">
+              <Title id="adminQueueTitle" text="{i18n>adminQueue}" level="H3" />
+            </OverflowToolbar>
+          </headerToolbar>
+          <columns>
+            <Column id="colQueueWhat"><Text id="hQueueWhat" text="{i18n>adminQueueWhat}" /></Column>
+            <Column id="colQueueDue"><Text id="hQueueDue" text="{i18n>adminQueueDue}" /></Column>
+            <Column id="colQueueState"><Text id="hQueueState" text="{i18n>adminQueueState}" /></Column>
+            <Column id="colQueueError"><Text id="hQueueError" text="{i18n>adminQueueError}" /></Column>
+          </columns>
+          <items>
+            <ColumnListItem id="queueRow" vAlign="Middle">
+              <cells>
+                <Text id="cQueueWhat" text="{admin>what}" />
+                <Text id="cQueueDue" text="{admin>dueText}" />
+                <ObjectStatus id="cQueueState" text="{admin>stateText}" state="{admin>state}" />
+                <Text id="cQueueError" text="{admin>lastError}" maxLines="3" class="ecfAdminNote" />
+              </cells>
+            </ColumnListItem>
+          </items>
+        </Table>
+        <Text id="adminQueueHelp" text="{i18n>adminQueueHelp}" class="ecfAdminNote sapUiTinyMarginTop sapUiSmallMarginBegin" visible="{admin>/isAdmin}" />
         <core:InvisibleText id="adminEnd" text="" />
       </VBox>
     </content>

@@ -139,6 +139,11 @@
           "pattern": "Administration:?query:",
           "name": "Administration",
           "target": "Administration"
+        },
+        {
+          "pattern": "Audit:?query:",
+          "name": "Audit",
+          "target": "Audit"
         }
       ],
       "targets": {
@@ -378,7 +383,20 @@
           "options": {
             "settings": {
               "viewName": "ecf.ui.ext.Admin",
-              "contextPath": "/Runs"
+              "contextPath": "/Runs",
+              "contextPattern": ""
+            }
+          }
+        },
+        "Audit": {
+          "type": "Component",
+          "id": "Audit",
+          "name": "sap.fe.core.fpm",
+          "options": {
+            "settings": {
+              "viewName": "ecf.ui.ext.Audit",
+              "contextPath": "/Runs",
+              "contextPattern": ""
             }
           }
         }
