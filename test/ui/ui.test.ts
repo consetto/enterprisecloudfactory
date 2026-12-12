@@ -24,6 +24,26 @@ import { as, backend } from '../integration/support.ts';
 const CLASS = 'src/zcl_tax.clas.abap';
 const BEFORE = 'CLASS zcl_tax DEFINITION PUBLIC.\nENDCLASS.\n';
 const AFTER = 'CLASS zcl_tax DEFINITION PUBLIC.\n  PUBLIC SECTION.\n    METHODS net.\nENDCLASS.\n';
+/** A Markdown file as a pull request can bring it: structure, and what must not act in a page. */
+const DESIGN = 'docs/design/net.md';
+const DESIGN_TEXT = [
+  '# Design of the net amount',
+  '',
+  'The method **net** returns the amount without tax.',
+  '',
+  '| Field | Type |',
+  '| --- | --- |',
+  '| net | amount |',
+  '',
+  '[To the web](https://www.sap.com) and [inside](docs/other.md) and [bad](javascript:window.ecfAttacked=1)',
+  '',
+  'A picture: ![a picture](https://example.com/x.png)',
+  '',
+  '<script>window.ecfAttacked = 2</script>',
+  '',
+  '<img src="https://example.com/y.png" onerror="window.ecfAttacked = 3">',
+  '',
+].join('\n');
 const TEMPLATE = `schema: ecf/template/v1
 id: views
 name: Views
@@ -133,7 +153,7 @@ async function run(title: string, checks: 'passed' | 'fail'): Promise<Run> {
       return row?.status === status && row;
     }, `a run of ${item.displayId} that is ${status}`);
   const waiting = await found('failed');
-  git.push(500 + counter, commitOf(1), { [CLASS]: AFTER });
+  git.push(500 + counter, commitOf(1), { [CLASS]: AFTER, [DESIGN]: DESIGN_TEXT });
   await POST(
     `${RUNS}/Runs(${waiting.ID})/attachPullRequest`,
     { number: 500 + counter },
@@ -189,11 +209,16 @@ describe('the UI of ECF in a browser', () => {
     const asReviewer = await signedIn('reviewer');
     await asReviewer.page.goto(`${base}/ui/`);
     // The home page: what waits for me, and what waits at all.
-    const work = asReviewer.page.locator('.sapMGT').filter({ hasText: 'My work' });
+    const work = asReviewer.page.locator('.ecfTile').filter({ hasText: 'My work' });
     await work.getByText('2 waiting in all').waitFor();
-    expect(await work.locator('.sapMNC').getAttribute('aria-label')).toMatch(/^1\b/);
+    expect(await work.locator('.ecfTileValue').textContent()).toBe('1');
+    // The welcome says the same in a sentence, and the tile is one link with all it shows.
+    await asReviewer.page.getByText('One run waits for you. One run has failed.').waitFor();
+    expect(await work.getAttribute('aria-label')).toBe(
+      'My work, Waiting for me, 1, 2 waiting in all',
+    );
     await asReviewer.page
-      .locator('.sapMGT')
+      .locator('.ecfTile')
       .filter({ hasText: 'Runs' })
       .getByText('1 failed')
       .waitFor();
@@ -233,7 +258,7 @@ describe('the UI of ECF in a browser', () => {
   it('keeps the theme a person chooses, and scopes every page to the project chosen', async () => {
     const { context, page } = await signedIn('auditor');
     await page.goto(`${base}/ui/`);
-    const work = page.locator('.sapMGT').filter({ hasText: 'My work' });
+    const work = page.locator('.ecfTile').filter({ hasText: 'My work' });
     await work.getByText('2 waiting in all').waitFor();
     await page.locator('html.sapUiTheme-sap_horizon').waitFor();
 
@@ -269,7 +294,7 @@ describe('the UI of ECF in a browser', () => {
     await again.page.goto(`${base}/ui/`);
     await again.page.locator('html.sapUiTheme-sap_horizon_dark').waitFor();
     await again.page
-      .locator('.sapMGT')
+      .locator('.ecfTile')
       .filter({ hasText: 'My work' })
       .getByText('1 waiting in all')
       .waitFor();
@@ -306,7 +331,7 @@ describe('the UI of ECF in a browser', () => {
 
     const { context, page } = await signedIn('reviewer');
     await page.goto(`${base}/ui/`);
-    const tile = page.locator('.sapMGT').filter({ hasText: 'Requirements' });
+    const tile = page.locator('.ecfTile').filter({ hasText: 'Requirements' });
     await tile.getByText('2 in all').waitFor();
     await tile.click();
     await page.getByText('With ECF activity (2)').waitFor();
@@ -359,9 +384,11 @@ describe('the UI of ECF in a browser', () => {
 
     const { context, page } = await signedIn('viewer');
     await page.goto(`${base}/ui/`);
-    const tile = page.locator('.sapMGT').filter({ hasText: 'Features' });
+    const tile = page.locator('.ecfTile').filter({ hasText: 'Features' });
     await tile.getByText('1 in all').waitFor();
-    await tile.click();
+    // With the keyboard, as a link is followed.
+    await tile.focus();
+    await page.keyboard.press('Enter');
     await page.getByText('With ECF activity (1)').waitFor();
     await page.getByText('Net amounts').first().click();
 
@@ -385,6 +412,42 @@ describe('the UI of ECF in a browser', () => {
       .filter({ hasText: 'Add the class' })
       .click();
     await page.locator('.monaco-diff-editor .line-insert').first().waitFor();
+
+    // A Markdown file is shown as a page: its structure, and nothing of it that would act.
+    await page.getByText('net.md').first().click();
+    const formatted = page.locator('.ecfMarkdown');
+    // The file is new in the pull request that is open: the branch does not hold it yet.
+    const version = async (which: 'shownVersion' | 'otherVersion', text: string) => {
+      await page.locator(`[id$="${which}"]`).click();
+      await page.locator(`[id*="${which}"][role="option"]`).filter({ hasText: text }).click();
+    };
+    await version('shownVersion', 'not merged yet');
+    await formatted.locator('h1').getByText('Design of the net amount').waitFor();
+    await formatted.locator('td').getByText('amount', { exact: true }).waitFor();
+    await formatted.locator('strong').getByText('net', { exact: true }).waitFor();
+    expect(await formatted.locator('script, img, style, iframe').count()).toBe(0);
+    // A picture is its description, and HTML written into the file is the text it is.
+    await formatted.getByText('A picture: [a picture]').waitFor();
+    await formatted.getByText('<script>window.ecfAttacked = 2</script>').waitFor();
+    await formatted.getByText('onerror="window.ecfAttacked = 3"', { exact: false }).waitFor();
+    expect(await page.evaluate('window.ecfAttacked')).toBeUndefined();
+    const web = formatted.getByText('To the web');
+    expect(await web.getAttribute('href')).toBe('https://www.sap.com');
+    expect(await web.getAttribute('target')).toBe('_blank');
+    expect(await web.getAttribute('rel')).toBe('noopener noreferrer');
+    // A link into the repository or to a script is text: it would be read as an address of ECF.
+    expect(await formatted.getByText('inside', { exact: true }).getAttribute('href')).toBeNull();
+    expect(await formatted.getByText('bad', { exact: true }).getAttribute('href')).toBeNull();
+    // Switched to its source, and back; the choice is the person's.
+    await page.locator('[id$="viewMode"]').getByText('Source').click();
+    await page.getByText('# Design of the net amount', { exact: false }).first().waitFor();
+    expect(await formatted.isHidden()).toBe(true);
+    // Compared with another version it is the source, whatever was chosen.
+    await page.locator('[id$="viewMode"]').getByText('Formatted').click();
+    await formatted.locator('h1').waitFor();
+    await version('otherVersion', 'not merged yet');
+    await page.locator('.monaco-diff-editor').filter({ visible: true }).waitFor();
+    expect(await formatted.isHidden()).toBe(true);
 
     // From the feature to its requirement, and back.
     await page.getByRole('link', { name: '14-1', exact: true }).click();
@@ -473,17 +536,17 @@ describe('the UI of ECF in a browser', () => {
     // Nobody else is offered the page, and the page says so to who opens it by its address.
     const viewer = await signedIn('viewer');
     await viewer.page.goto(`${base}/ui/`);
-    await viewer.page.locator('.sapMGT').filter({ hasText: 'My work' }).waitFor();
-    expect(await viewer.page.locator('.sapMGT').filter({ hasText: 'Administration' }).count()).toBe(
-      0,
-    );
+    await viewer.page.locator('.ecfTile').filter({ hasText: 'My work' }).waitFor();
+    expect(
+      await viewer.page.locator('.ecfTile').filter({ hasText: 'Administration' }).count(),
+    ).toBe(0);
     await viewer.page.goto(`${base}/ui/#/Administration`);
     await viewer.page.getByText('This page is for system admins and process admins.').waitFor();
     await viewer.context.close();
 
     const { context, page } = await signedIn('system-admin');
     await page.goto(`${base}/ui/`);
-    await page.locator('.sapMGT').filter({ hasText: 'Administration' }).click();
+    await page.locator('.ecfTile').filter({ hasText: 'Administration' }).click();
     await page.getByText('Connections of the installation').waitFor();
     const connection = (name: string) => page.locator('tr').filter({ hasText: name });
     await connection('SAP Cloud ALM').getByText('Connected', { exact: true }).waitFor();
@@ -589,8 +652,8 @@ describe('the UI of ECF in a browser', () => {
   it('shows an auditor the audit record: verified, searched, one event in full, and exported', async () => {
     const viewer = await signedIn('viewer');
     await viewer.page.goto(`${base}/ui/`);
-    await viewer.page.locator('.sapMGT').filter({ hasText: 'My work' }).waitFor();
-    expect(await viewer.page.locator('.sapMGT').filter({ hasText: 'Audit record' }).count()).toBe(
+    await viewer.page.locator('.ecfTile').filter({ hasText: 'My work' }).waitFor();
+    expect(await viewer.page.locator('.ecfTile').filter({ hasText: 'Audit record' }).count()).toBe(
       0,
     );
     await viewer.page.goto(`${base}/ui/#/Audit`);
@@ -599,7 +662,7 @@ describe('the UI of ECF in a browser', () => {
 
     const { context, page } = await signedIn('auditor');
     await page.goto(`${base}/ui/`);
-    await page.locator('.sapMGT').filter({ hasText: 'Audit record' }).click();
+    await page.locator('.ecfTile').filter({ hasText: 'Audit record' }).click();
     // Nobody had it verified in this test yet. Now it is, and it is intact.
     await page.getByText('Not verified yet').waitFor();
     await page.getByRole('button', { name: 'Verify now' }).click();

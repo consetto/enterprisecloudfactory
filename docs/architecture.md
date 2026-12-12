@@ -1456,6 +1456,29 @@ only auditors see.
 | Export | The events that match the search, oldest first, as a CSV file with every column of the record, hashes included. Built in the browser from what the service returns; at most 100,000 events |
 | Not built | A link from the page of a run to its events; an export in another format; forwarding to a system outside (GOV-09) |
 
+**The frame and the home page (rebuilt on 2026-12-12; point 121).** The look follows SAP Cloud
+ALM's launchpad, in the colours of the theme the person chose.
+
+| Part | How it is built |
+| --- | --- |
+| Frame | Two rows instead of one. On top the mark and the name of ECF, at the right the project, the bell and the person. Below the entries, in the larger bold type of a launchpad, the first one in line with the mark. A column of flex boxes (`shell/init.ts`), no page header of UI5, whose heights cannot be changed |
+| Home page | A welcome with one sentence that says what waits for the person and what failed, from the numbers the tiles show. Behind it a faint light in the colours of the mark; the contrast themes have none |
+| Tiles | A control of ECF's own (`control/Tile.ts`) in place of UI5's tile: the symbol of the area in an accent colour of the theme, the name, the number, a line below. A grid that fills the width. Under the pointer and with the keyboard a tile lifts and shows where it leads. One link each, with everything it shows as its accessible name; Enter and Space follow it. No motion for a person who asked the system for less |
+| Not changed | The lists and object pages of Fiori elements, and the pages of ECF's own below the frame |
+
+**A Markdown file as a page (built on 2026-12-12; point 122).** On the page of a feature a
+Markdown file, such as the design an agent drafted, is shown formatted; a switch "Formatted /
+Source" changes to the text, and the choice holds for the next file. Compared with another version
+it is always the source, because a comparison is of lines.
+
+| Part | How it is built |
+| --- | --- |
+| Formatting | `marked` turns the text into HTML, in a browser module of its own (`editor/markdown.js`) that the page loads when a person first looks at a Markdown file |
+| HTML in the file | Shown as the text it is and never parsed. A browser reports an event handler to the content security policy when it parses one, also where it would never run |
+| What Markdown becomes | Goes through `DOMPurify`: no script, style, form or frame. A picture becomes its description, because the page loads nothing from elsewhere. A link to the web opens in a tab of its own; a link into the repository or to a place in the page is text, since it would be read as an address of ECF |
+| The libraries | `marked` 14.0.0 (MIT) and `dompurify` 3.4.17 (Apache 2.0 or MPL 2.0), the versions the diff editor already brings |
+| Not built | The formatted view for the files of a run's change, for artifacts, and for a comparison of two versions |
+
 **Text from data in controls the UI creates in code (found on 2026-12-11).** UI5 reads a text with
 curly braces that is handed to the constructor of a control as a binding to a model, not as text.
 The details of an audit event are JSON, and the name of a project or the title of a work item is
@@ -1542,6 +1565,7 @@ Threats and the control that answers each:
 | The backend is asked without a sign-in, or by a person without the role | Every service asks for a role; only the endpoint classes below that say so answer without a sign-in, and none of them returns data. What the services show is read-only and changed by actions only (section 8.2). |
 | The audit record is changed afterwards | The chain of hashes, one writer, and triggers in the database (section 8.4). |
 | A deployment changes what does not belong to the change | A deployment writes only into the packages of the manifest, never over what another run, another request or another person changed, and only to systems whose role was named (section 7.11). |
+| Text from Cloud ALM or a repository acts in the page of a person | The UI shows such text as text. A Markdown file is shown as a page only through a sanitizer, and HTML written into it is shown as the text it is; a text handed to a control is escaped or set through its setter (section 7.17). The content security policy allows no inline script, so that a fault in this stops there. |
 
 Endpoint classes of the backend:
 
@@ -2188,6 +2212,8 @@ Settled while building the deployment step:
 | 118 | **A page for the system admin** (confirmed on 2026-12-11). Without it an installation on BTP is set up by calls with a personal token. | One page with everything the installation guide needs: projects with repository, systems and reading status, process templates for process admins, the accounts of approvers at the git provider, the switch that stops all agents, and a read-only overview of the connections. For an account the system admin types its number at the git provider; a lookup by ECF was not chosen. |
 | 119 | **Pages for the auditor and for the queue** (confirmed on 2026-12-11). They were the last things an installation on BTP needed calls with a token for. | A page "Audit record" for auditors: the verification, the events with a search, one event in full, and an export. On the page of the system admin a block "Work of the backend" with the queue. |
 | 120 | **The roles follow the people of a project** (decided on 2026-12-12, D61). "Process owner" misled, and one role could both have a requirement reviewed and start the generation of code. | Seven roles: viewer, requirement engineer, developer, reviewer, process admin, system admin, auditor. A run records which role steers it where it is and which role it asks (7.18). Separation of duties as a setting and the accountable person for an approval in Cloud ALM follow as a slice of their own. |
+| 121 | **The frame and the home page look like Cloud ALM's launchpad** (asked for on 2026-12-12). The single row with small tabs and UI5's plain tiles looked unfinished beside Cloud ALM. | Two rows, a welcome, tiles of ECF's own in the colours of the theme (7.17). |
+| 122 | **A Markdown file is shown as a page, switchable to its source** (asked for on 2026-12-12). A design is read by people who are not served by its source. | Formatted by default on the page of a feature; HTML in the file is text, and what Markdown becomes is sanitized (7.17). |
 
 Chosen while building the generating step, within these points and for the product owner to
 see: the change travels from the job as the changed files with their whole content, and ECF

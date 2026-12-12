@@ -87,6 +87,12 @@ await build({
   entryPoints: { 'editor.worker': join(here, 'editor/worker.js') },
   outdir: join(out, 'editor'),
 });
+// What shows a Markdown file as a page: loaded only when a person looks at one.
+await build({
+  ...editor,
+  entryPoints: { markdown: join(here, 'editor/markdown.js') },
+  outdir: join(out, 'editor'),
+});
 const size = files(join(out, 'editor')).reduce((sum, path) => sum + statSync(path).size, 0);
 console.log(
   `ui: ${modules} modules, editor ${Math.round(size / 1024)} kB, in ${relative(process.cwd(), out)}`,

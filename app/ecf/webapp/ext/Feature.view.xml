@@ -117,6 +117,9 @@
                     change=".onVersion"
                     maxWidth="24rem"
                   >
+                    <layoutData>
+                      <OverflowToolbarLayoutData shrinkable="true" minWidth="9rem" />
+                    </layoutData>
                     <core:Item key="{page>key}" text="{page>text}" />
                   </Select>
                   <Label id="otherLabel" text="{i18n>featCompared}" labelFor="otherVersion" />
@@ -127,8 +130,30 @@
                     change=".onVersion"
                     maxWidth="24rem"
                   >
+                    <layoutData>
+                      <OverflowToolbarLayoutData shrinkable="true" minWidth="9rem" />
+                    </layoutData>
                     <core:Item key="{page>key}" text="{page>text}" />
                   </Select>
+                  <ToolbarSpacer id="versionsSpace" />
+                  <!-- A Markdown file is shown as a page, or as its source. Compared with
+                       another version it is the source: a comparison is of lines. -->
+                  <SegmentedButton
+                    id="viewMode"
+                    selectedKey="{page>/viewMode}"
+                    visible="{page>/markdown}"
+                    enabled="{= ${page>/otherKey} === '' }"
+                    selectionChange=".onViewMode"
+                    tooltip="{i18n>featView}"
+                  >
+                    <layoutData>
+                      <OverflowToolbarLayoutData priority="NeverOverflow" />
+                    </layoutData>
+                    <items>
+                      <SegmentedButtonItem id="viewFormatted" key="formatted" text="{i18n>featFormatted}" />
+                      <SegmentedButtonItem id="viewSource" key="source" text="{i18n>featSource}" />
+                    </items>
+                  </SegmentedButton>
                 </OverflowToolbar>
                 <Text
                   id="fileNote"
@@ -140,6 +165,11 @@
                   id="host"
                   content='&lt;div class="ecfCodeHost"&gt;&lt;/div&gt;'
                   afterRendering=".onHost"
+                />
+                <core:HTML
+                  id="formatted"
+                  content='&lt;div class="ecfMarkdown" hidden="hidden"&gt;&lt;/div&gt;'
+                  afterRendering=".onFormattedHost"
                 />
               </VBox>
             </l:Splitter>

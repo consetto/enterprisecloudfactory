@@ -11,6 +11,7 @@ import type ResourceModel from 'sap/ui/model/resource/ResourceModel';
 import nav from '../nav';
 import { editorOf, editorTheme } from './editor';
 import { languageOf } from './languages';
+import { isMarkdown, markdownOf } from './markdown';
 
 const SERVICE = '/odata/v4/run/';
 
@@ -69,7 +70,9 @@ const held: {
   path?: string;
   /** The source of the file shown, by version. */
   sources: Map<string, VersionView>;
-} = { sources: new Map() };
+  /** How the person wants a Markdown file shown: as a page, until they choose its source. */
+  mode: 'formatted' | 'source';
+} = { sources: new Map(), mode: 'formatted' };
 
 /** The feature the address names: `#/Features('<id>')`. */
 const idOfAddress = (): string | null =>
@@ -165,6 +168,17 @@ export default class FeatureController extends PageController {
       theme: editorTheme(),
     });
     delete host.dataset.filling;
+    this.render();
+  }
+
+  /** The place for a Markdown file as a page is in the page: fill it again. */
+  onFormattedHost(): void {
+    this.render();
+  }
+
+  /** The person chose how a Markdown file is shown; the choice holds for the next file too. */
+  onViewMode(): void {
+    held.mode = this.model().getProperty('/viewMode') === 'source' ? 'source' : 'formatted';
     this.render();
   }
 
@@ -356,5 +370,38 @@ export default class FeatureController extends PageController {
     before?.original.dispose();
     before?.modified.dispose();
     model.setProperty('/fileNote', [shown.note, other?.note].filter(Boolean).join(' '));
+
+    // A Markdown file is shown as a page, unless the person chose its source or compares two
+    // versions, which is a comparison of lines.
+    const markdown = isMarkdown(path);
+    const formatted = markdown && !comparing && held.mode === 'formatted';
+    model.setProperty('/markdown', markdown);
+    model.setProperty('/viewMode', markdown && comparing ? 'source' : held.mode);
+    const source = (this.byId('host') as HTML).getDomRef() as HTMLElement | null;
+    const pane = (this.byId('formatted') as HTML).getDomRef() as HTMLElement | null;
+    if (!source || !pane) return;
+    source.hidden = formatted;
+    pane.hidden = !formatted;
+    if (formatted) void this.format(pane, path, shown.content ?? '');
+  }
+
+  /** Fills the pane with the file as a page, when it is still the file that is shown. */
+  private async format(pane: HTMLElement, path: string, text: string): Promise<void> {
+    if (pane.dataset.path === path && pane.dataset.text === text) return;
+    let html: string;
+    try {
+      html = (await markdownOf())(text);
+    } catch {
+      // Without what formats it, the source is what can be shown.
+      held.mode = 'source';
+      this.render();
+      return;
+    }
+    if (held.path !== path) return;
+    // Made safe by what formats it: nothing in it but text and structure (editor/markdown.js).
+    pane.innerHTML = html;
+    pane.dataset.path = path;
+    pane.dataset.text = text;
+    pane.scrollTop = 0;
   }
 }

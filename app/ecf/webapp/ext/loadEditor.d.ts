@@ -4,5 +4,6 @@ export interface EditorModule {
   monaco: typeof Monaco;
   useWorkerAt(url: string): void;
 }
-declare const loadEditor: (url: string) => Promise<EditorModule>;
+/** Loads a browser module of the UI's own origin: the editor, when nothing else is said. */
+declare const loadEditor: <Module = EditorModule>(url: string) => Promise<Module>;
 export default loadEditor;

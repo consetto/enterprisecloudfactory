@@ -695,4 +695,28 @@ export const THREATS: readonly Threat[] = [
       },
     ],
   },
+  {
+    id: 'acting-text',
+    threat: 'Text from Cloud ALM or a repository acts in the page of a person',
+    attacks: [
+      {
+        attack:
+          'A Markdown file of a pull request carries a script, a picture with an event handler, and a link that runs script',
+        refusedBy: proof(
+          'test/ui/ui.test.ts',
+          'shows a feature with its requirement, its code and versions, and lists the pull requests',
+          'is refused nothing by the content security policy',
+        ),
+      },
+      {
+        attack:
+          'The name of a project, the title of a work item or the details of an audit event carry the braces UI5 reads as a binding',
+        refusedBy: proof(
+          'test/ui/ui.test.ts',
+          'lets a system admin set the installation up, and a process admin activate a template',
+          'shows an auditor the audit record: verified, searched, one event in full, and exported',
+        ),
+      },
+    ],
+  },
 ];

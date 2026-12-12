@@ -26,8 +26,8 @@ interface Overview {
 const atHome = () => /^#?\/?(\?.*)?$/.test(window.location.hash);
 
 /**
- * The home page (requirements UI-03, D58): a tile per area, with the number that says whether
- * there is something to do. The numbers follow the project the frame of the page is set to.
+ * The home page (requirements UI-03, D58): a welcome with what waits for the person, and a tile
+ * per area, with the number that says whether there is something to do. The numbers follow the project the frame of the page is set to.
  *
  * @namespace ecf.ui.ext
  */
@@ -49,6 +49,7 @@ export default class HomeController extends PageController {
         requirementsInWork: 0,
         featuresInWork: 0,
         pullRequestsOpen: 0,
+        summary: '',
         workFooter: '',
         runsFooter: '',
         requirementsFooter: '',
@@ -86,6 +87,19 @@ export default class HomeController extends PageController {
     }
   }
 
+  /** One line under the welcome: what waits for the person, and what has failed. */
+  private summary(numbers: Overview): string {
+    const many = (count: number, one: string, more: string) =>
+      count === 1 ? this.text(one) : this.text(more, String(count));
+    const parts = [
+      numbers.forMe > 0
+        ? many(numbers.forMe, 'homeForMeOne', 'homeForMeMany')
+        : this.text('homeNothing'),
+    ];
+    if (numbers.failed > 0) parts.push(many(numbers.failed, 'homeFailedOne', 'homeFailedMany'));
+    return parts.join(' ');
+  }
+
   private async load(): Promise<void> {
     const model = this.getView()?.getModel('home') as JSONModel | undefined;
     if (!model) return;
@@ -97,6 +111,7 @@ export default class HomeController extends PageController {
         // What does not come with the numbers stays as it is.
         ...(model.getData() as object),
         ...numbers,
+        summary: this.summary(numbers),
         workFooter: this.text('tileWorkFooter', String(numbers.waiting)),
         runsFooter: numbers.failed > 0 ? this.text('tileRunsFailed', String(numbers.failed)) : '',
         requirementsFooter: this.text('tileRequirementsFooter', String(numbers.requirements)),

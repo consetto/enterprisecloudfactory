@@ -11,14 +11,12 @@ import Image from 'sap/m/Image';
 import List from 'sap/m/List';
 import MessageToast from 'sap/m/MessageToast';
 import NotificationListItem from 'sap/m/NotificationListItem';
-import Page from 'sap/m/Page';
 import Popover from 'sap/m/Popover';
 import Select from 'sap/m/Select';
 import StandardListItem from 'sap/m/StandardListItem';
 import Text from 'sap/m/Text';
 import Title from 'sap/m/Title';
 import VBox from 'sap/m/VBox';
-import ToolHeader from 'sap/tnt/ToolHeader';
 import type Component from 'sap/ui/core/Component';
 import ComponentContainer from 'sap/ui/core/ComponentContainer';
 import EventBus from 'sap/ui/core/EventBus';
@@ -468,32 +466,39 @@ async function start(): Promise<void> {
   });
   const user = new Avatar({
     initials: initialsOf(id),
-    displaySize: 'XS',
+    displaySize: 'Custom',
+    customDisplaySize: '2.25rem',
+    customFontSize: '0.875rem',
     backgroundColor: 'Accent6',
     tooltip: id === '' ? text('userMenu') : plain(text('userMenuOf', id)),
     press: () => menu.openBy(user),
   }).addStyleClass('ecfUser');
 
-  const header = new ToolHeader({
-    content: [
+  // The frame, in two rows as Cloud ALM has them: who and where on top, the entries below.
+  const shell = new HBox({
+    renderType: 'Bare',
+    alignItems: 'Center',
+    items: [
       new Image({
         src: sap.ui.require.toUrl('ecf/ui/images/ecf-mark.svg'),
         alt: text('appTitle'),
         decorative: false,
         press: () => nav.to(''),
       }).addStyleClass('ecfLogo'),
-      new Title({ text: text('appTitle') }),
-      // The entries take the room up to the project selector.
-      entries,
-      project,
-      bell,
-      user,
+      new Title({ text: text('appTitle'), level: 'H1' }).addStyleClass('ecfName'),
+      new HBox({
+        renderType: 'Bare',
+        alignItems: 'Center',
+        items: [project, bell, user],
+      }).addStyleClass('ecfShellEnd'),
     ],
-  });
+  }).addStyleClass('ecfShell');
+  const navigation = new HBox({ renderType: 'Bare', items: [entries] }).addStyleClass('ecfNav');
+  container.addStyleClass('ecfPages');
 
-  new Page({ customHeader: header, enableScrolling: false, content: [container] }).placeAt(
-    'content',
-  );
+  new VBox({ renderType: 'Bare', height: '100%', items: [shell, navigation, container] })
+    .addStyleClass('ecfFrame')
+    .placeAt('content');
 }
 
 void start();
