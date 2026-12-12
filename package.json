@@ -85,24 +85,29 @@
                 "Viewer"
               ]
             },
-            "contributor": {
+            "requirement-engineer": {
               "roles": [
-                "Contributor"
+                "RequirementEngineer"
               ]
             },
-            "approver": {
+            "developer": {
               "roles": [
-                "Approver"
+                "Developer"
               ]
             },
-            "process-owner": {
+            "reviewer": {
               "roles": [
-                "ProcessOwner"
+                "Reviewer"
               ]
             },
-            "administrator": {
+            "process-admin": {
               "roles": [
-                "Administrator"
+                "ProcessAdmin"
+              ]
+            },
+            "system-admin": {
+              "roles": [
+                "SystemAdmin"
               ]
             },
             "auditor": {

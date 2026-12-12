@@ -2,7 +2,7 @@ using {AdminService} from '../reading/reading-service';
 using {cds.outbox.Messages} from '@sap/cds/srv/outbox';
 
 /**
- * The queue behind the scheduled tasks and the step executions, for administrators (architecture,
+ * The queue behind the scheduled tasks and the step executions, for system admins (architecture,
  * section 7.1: nothing is dropped silently).
  *
  * A message that failed is tried again with growing pauses. After ten attempts, the default of

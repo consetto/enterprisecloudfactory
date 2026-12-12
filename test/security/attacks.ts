@@ -51,7 +51,7 @@ export const THREATS: readonly Threat[] = [
           ),
           ...proof(
             `${CORE}/agents.test.ts`,
-            'fences what anyone may have written, and not what the process owner wrote',
+            'fences what anyone may have written, and not what the process admin wrote',
           ),
           ...proof(
             'packages/adapter-claude/test/claude-agent.test.ts',
@@ -319,7 +319,7 @@ export const THREATS: readonly Threat[] = [
           ),
           ...proof(
             `${INTEGRATION}/git.test.ts`,
-            'are mapped to persons by an administrator, with roles that exist',
+            'are mapped to persons by a system admin, with roles that exist',
           ),
         ],
       },
@@ -370,7 +370,7 @@ export const THREATS: readonly Threat[] = [
         refusedBy: proof(
           `${INTEGRATION}/runs.test.ts`,
           'lets only a person with the role of the stage start it',
-          'is the only one who steers; everyone with a role reads',
+          'are the only ones who steer; everyone with a role reads',
         ),
       },
       {
@@ -483,11 +483,11 @@ export const THREATS: readonly Threat[] = [
     threat: 'Data leaves to a model endpoint the customer did not approve',
     attacks: [
       {
-        attack: 'An agent step runs although an administrator stopped all agents',
+        attack: 'An agent step runs although a system admin stopped all agents',
         refusedBy: proof(
           `${INTEGRATION}/review.test.ts`,
-          'lets no agent step start, and a contributor retries when it is lifted',
-          'is for administrators',
+          'lets no agent step start, and the step is retried when it is lifted',
+          'is for system admins',
         ),
       },
       {
@@ -584,7 +584,7 @@ export const THREATS: readonly Threat[] = [
           ...proof(`${INTEGRATION}/audit-service.test.ts`, 'shows the record to nobody else'),
           ...proof(
             `${INTEGRATION}/templates.test.ts`,
-            'is for process owners, not for administrators',
+            'is for process admins, not for system admins',
           ),
           ...proof(
             `${INTEGRATION}/git.test.ts`,

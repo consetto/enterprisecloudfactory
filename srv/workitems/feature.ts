@@ -162,7 +162,7 @@ export class FeatureExecutor implements StepExecutor {
       summary:
         feature.origin === 'created'
           ? `Feature ${feature.displayId} created in Cloud ALM and linked to ${ref.displayId}.`
-          : `The run works for the feature ${feature.displayId}, which ${feature.origin === 'named' ? 'a contributor named' : feature.origin === 'itself' ? 'is its work item' : 'was linked to the requirement'}.`,
+          : `The run works for the feature ${feature.displayId}, which ${feature.origin === 'named' ? 'a developer named' : feature.origin === 'itself' ? 'is its work item' : 'was linked to the requirement'}.`,
     });
 
     const known = await featureOfRun(request.run.id);
@@ -195,7 +195,7 @@ export class FeatureExecutor implements StepExecutor {
     }
     if (linked.length > 1) {
       return failed(
-        `${SEVERAL_FEATURES}: ${linked.map((feature) => feature.displayId).join(', ')}. A contributor names the one this run works for.`,
+        `${SEVERAL_FEATURES}: ${linked.map((feature) => feature.displayId).join(', ')}. A developer names the one this run works for.`,
       );
     }
     const [only] = linked;
@@ -224,7 +224,7 @@ export class FeatureExecutor implements StepExecutor {
 }
 
 /**
- * Lets a contributor name the feature a run works for, among those linked to its requirement.
+ * Lets a developer name the feature a run works for, among those linked to its requirement.
  *
  * @param named The display id of the feature, such as `6-123`, or its id.
  * @returns Why it cannot be this feature, or nothing when it was noted.

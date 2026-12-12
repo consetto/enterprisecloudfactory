@@ -41,15 +41,15 @@ const review = (
 };
 
 const accounts = new Map<string, MappedAccount>([
-  ['1', { person: 'anna@example.com', roles: ['Approver'] }],
-  ['2', { person: 'ben@example.com', roles: ['Approver', 'Contributor'] }],
-  ['3', { person: 'carl@example.com', roles: ['Contributor'] }],
+  ['1', { person: 'anna@example.com', roles: ['Reviewer'] }],
+  ['2', { person: 'ben@example.com', roles: ['Reviewer', 'Developer'] }],
+  ['3', { person: 'carl@example.com', roles: ['Developer'] }],
   // A second account of the same person.
-  ['4', { person: 'anna@example.com', roles: ['Approver'] }],
+  ['4', { person: 'anna@example.com', roles: ['Reviewer'] }],
 ]);
 
 const judge = (state: PullRequest['state'], reviews: Review[], count = 1) =>
-  judgePullRequest({ pull: pull(state), reviews, accounts, role: 'Approver', count });
+  judgePullRequest({ pull: pull(state), reviews, accounts, role: 'Reviewer', count });
 
 describe('a pull request at a gate', () => {
   it('passes the gate when it is merged with the approvals of mapped persons for the merged commit', () => {
@@ -64,7 +64,7 @@ describe('a pull request at a gate', () => {
     expect(judge('open', [])).toEqual({
       outcome: 'waiting',
       reason:
-        'The pull request is open; 0 of 1 approvals for the commit b1e2d3c come from accounts mapped to a person with the role Approver.',
+        'The pull request is open; 0 of 1 approvals for the commit b1e2d3c come from accounts mapped to a person with the role Reviewer.',
     });
     expect(judge('open', [review('1', 'approved')])).toEqual({
       outcome: 'waiting',
@@ -85,7 +85,7 @@ describe('a pull request at a gate', () => {
     expect(verdict).toEqual({
       outcome: 'waiting',
       reason:
-        'The pull request is merged, but 0 of 1 approvals for the commit b1e2d3c come from accounts mapped to a person with the role Approver.',
+        'The pull request is merged, but 0 of 1 approvals for the commit b1e2d3c come from accounts mapped to a person with the role Reviewer.',
     });
   });
 
@@ -100,7 +100,7 @@ describe('a pull request at a gate', () => {
       pull: { ...pull('merged'), author: { id: '1', login: 'anna', kind: 'person' } },
       reviews: [review('1', 'approved')],
       accounts,
-      role: 'Approver',
+      role: 'Reviewer',
       count: 1,
     });
     expect(own.outcome).toBe('waiting');

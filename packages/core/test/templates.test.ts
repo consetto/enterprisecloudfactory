@@ -336,7 +336,7 @@ describe('validating a template', () => {
     it('accepts it after an approval in a pull request, and then says nothing', () => {
       const template = withoutAllowance((t) => {
         (t.stages[4] as { gate: object }).gate = {
-          approval: { channel: 'pull-request', by: 'Approver' },
+          approval: { channel: 'pull-request', by: 'Reviewer' },
           onReject: { returnTo: 'implementation' },
         };
       });

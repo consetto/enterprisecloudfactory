@@ -37,18 +37,18 @@ Node.js 24 or newer, and Docker for the local PostgreSQL.
 
 To look at the UI as one of the mocked users without the browser asking for a sign-in:
 
-    node dev/ui-as.mjs contributor 4010   # then http://localhost:4010/ui/
+    node dev/ui-as.mjs developer 4010   # then http://localhost:4010/ui/
 
 The backend runs its TypeScript sources directly; there is no build step during development. In
-development and in tests, users are mocked: `viewer`, `contributor`, `approver`, `process-owner`,
-`administrator` and `auditor`, each with the role of that name and an empty password. Integration
+development and in tests, users are mocked: `viewer`, `requirement-engineer`, `developer`, `reviewer`, `process-admin`,
+`system-admin` and `auditor`, each with the role of that name and an empty password. Integration
 tests run against PostgreSQL only, each test file in a database schema of its own.
 
 To let the local backend read a Cloud ALM tenant, start it with the credentials of an API service
-instance in the environment, and connect a project as the mocked administrator:
+instance in the environment, and connect a project as the mocked system admin:
 
     node --env-file=/path/to/env-file node_modules/@sap/cds/bin/serve.js
-    curl -u administrator: -H 'content-type: application/json' \
+    curl -u system admin: -H 'content-type: application/json' \
       -d '{"projectId":"<id of the Cloud ALM project>"}' \
       http://localhost:4004/odata/v4/admin/connectProject
 
@@ -59,17 +59,17 @@ A process template says what ECF does with a work item. `templates/` holds one f
 template; the format is described in `packages/template-schema/template.schema.json`, and
 [section 7.7 of the architecture](docs/architecture.md) explains it. To follow the requirements of
 the connected project from "Ready for Approval" to their approval in Cloud ALM, check the smallest
-template and put it in use as the mocked process owner:
+template and put it in use as the mocked process admin:
 
-    curl -u process-owner: -H 'content-type: application/json' \
+    curl -u process-admin: -H 'content-type: application/json' \
       -d '{"template":"approval-only"}' http://localhost:4004/odata/v4/template/check
-    curl -u process-owner: -H 'content-type: application/json' \
+    curl -u process-admin: -H 'content-type: application/json' \
       -d '{"project":"<id of the Cloud ALM project>","template":"approval-only"}' \
       http://localhost:4004/odata/v4/template/activate
 
 From then on a requirement that is set to "Ready for Approval" starts a run, and its approval or
 rejection in Cloud ALM ends it. `/odata/v4/run/Runs` shows the runs, with their stages, steps,
-history and decisions; a contributor pauses, resumes, cancels and retries there.
+history and decisions; a developer pauses, resumes, cancels and retries there.
 `/odata/v4/admin/QueueMessages` shows what the queue behind the scheduled work is doing.
 
 The template `requirement-review` has an AI agent review each such requirement first and writes
@@ -85,7 +85,7 @@ when the key is not tied to one workspace. Model, prices and the
 address of the interface are settings under `ecf.agents.claude`. What the agent is told is in the
 files of the template: adapt `knowledge/system-context.md` to your landscape before you rely on a
 review. `/odata/v4/run/AgentCalls` shows every call with its tokens and ECF's estimate of the
-cost; an administrator stops all agent steps with `/odata/v4/admin/stopAgents`.
+cost; a system admin stops all agent steps with `/odata/v4/admin/stopAgents`.
 
 The reviewer can also look things up in the SAP system the project is about, read-only, through
 an [ARC-1](https://github.com/arc-mcp/arc-1) server. Give the backend the address of ARC-1 and a
@@ -97,9 +97,9 @@ every lookup that was made.
 ECF works with repositories at GitHub as a GitHub App. `ECF_GITHUB_APP_ID` is the client id or
 the App id, `ECF_GITHUB_APP_KEY_FILE` the path of the private key (or `ECF_GITHUB_APP_KEY` the
 key itself). The App needs these repository permissions: contents, pull requests, checks, commit
-statuses and actions read and write; administration and metadata read; none for workflows. An
-administrator connects the repository of a project (`/odata/v4/admin`, action `connectRepository`
-of a project) and maps the GitHub accounts of approvers to persons of ECF (`mapGitAccount`). ECF
+statuses and actions read and write; administration and metadata read; none for workflows. A
+system admin connects the repository of a project (`/odata/v4/admin`, action `connectRepository`
+of a project) and maps the GitHub accounts of reviewers to persons of ECF (`mapGitAccount`). ECF
 reads the pull requests its runs wait for every minute. With `ECF_GITHUB_WEBHOOK_SECRET` set and
 the address `/webhooks/github` reachable for GitHub, a delivery makes ECF read at once. A project
 keeps its process templates under `.ecf/templates/` in its repository.
@@ -107,9 +107,9 @@ keeps its process templates under `.ecf/templates/` in its repository.
 The template `code-review` has an AI agent review the pull request with the change for a
 requirement. It needs the GitHub App, the repository of the project, and the key for the Claude
 API. Add the tag `ecf-code-review` to the requirement, or start the run by hand
-(`/odata/v4/run/start`), and attach the pull request as a contributor:
+(`/odata/v4/run/start`), and attach the pull request as a developer:
 
-    curl -u contributor: -H 'content-type: application/json' -d '{"number":<pull request>}' \
+    curl -u developer: -H 'content-type: application/json' -d '{"number":<pull request>}' \
       "http://localhost:4004/odata/v4/run/Runs(<run id>)/attachPullRequest"
 
 The review appears in the pull request as a check named "ECF code review" with the findings at
@@ -128,14 +128,14 @@ the approval (the place is marked in the template). The result is a second check
 "ECF system check". It needs:
 
 - a key for deployment at ARC-1 and the role of each system (next paragraph);
-- the development system of the project, named by an administrator: `nameSapSystem` with `role`
+- the development system of the project, named by a system admin: `nameSapSystem` with `role`
   `development`, and `sandbox` for a sandbox where the project has one;
 - the manifest `.ecf/manifest.yaml` on the governing branch of the repository, which names the
   package of the repository (architecture, section 7.11).
 
 A step that deploys to the development system lists the statuses of the work item that allow it,
 and says where the transport request comes from: ECF creates one for the work item
-(`transport: ecf`), or a contributor names the one Cloud ALM created for the feature
+(`transport: ecf`), or a developer names the one Cloud ALM created for the feature
 (`/odata/v4/run/Runs(<run id>)/nameTransport`). `/odata/v4/run/Deployments` holds every
 deployment with its report, `/odata/v4/run/DeployedObjects` what each run left in which system.
 
@@ -147,9 +147,9 @@ backend. It needs, beside what `abap-change` needs:
 
 - the two workflows and the step program of `runner/github` in the repository, on its default
   branch, and the model key as a secret of its Actions (`runner/github/README.md`);
-- a contributor who starts the first stage and answers for the change:
+- a developer who starts the first stage and answers for the change:
 
-      curl -u contributor: -H 'content-type: application/json' -d '{}' \
+      curl -u developer: -H 'content-type: application/json' -d '{}' \
         "http://localhost:4004/odata/v4/run/Runs(<run id>)/startStage"
 The template `abap-feature` is the whole chain: the review of the requirement with its approval
 in Cloud ALM, the design, the code, its review, the sandbox check and the approval. An agent in
@@ -158,9 +158,9 @@ the backend drafts the design, reading the repository and the SAP system; ECF co
 the design, and the code is then written to it, in a pull request of its own: a run has one pull
 request at a time. Between design and code ECF settles the feature in Cloud ALM the run works
 for: the one a person linked to the requirement, or a new one it creates and links; with several
-linked features a contributor names one (`nameFeature`). The feature gets the pull requests as
+linked features a developer names one (`nameFeature`). The feature gets the pull requests as
 links and is set to "in implementation" once code of the run is on a transport request
-(`/odata/v4/run/Features`). A contributor starts the design stage and the implementation stage
+(`/odata/v4/run/Features`). A developer starts the design stage and the implementation stage
 (`startStage`). `/odata/v4/run/PastPullRequests` holds the pull requests a run has behind it
 (architecture, section 7.13).
 
@@ -222,12 +222,12 @@ can be started by hand without inputs, they also start that workflow once and re
 
 The end-to-end run (`dev/end-to-end.ts`) carries one requirement through the delivered template
 `abap-feature` on real systems, and plays the people: it writes the requirement into Cloud ALM and
-sets it to "Ready for Approval", approves it there, starts the stages a contributor starts,
+sets it to "Ready for Approval", approves it there, starts the stages a developer starts,
 approves and merges the two pull requests, and at the end checks what the run left behind in ECF,
 Cloud ALM, GitHub and the SAP system. It needs a running backend with all its connections (Cloud
 ALM with writing, the GitHub App, a model key, ARC-1 with the development system), a connected
 project with repository and development system, and the `gh` command signed in as a person ECF
-knows as an approver:
+knows as a reviewer:
 
     node --env-file=/path/to/cloud-alm-env --env-file=/path/to/arc1-env \
       dev/end-to-end.ts --approve

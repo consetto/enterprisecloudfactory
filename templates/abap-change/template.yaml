@@ -8,7 +8,7 @@
 # approved it; a project with a sandbox can have the system's checks before that as well.
 #
 # The repository needs the manifest .ecf/manifest.yaml on its governing branch: it names the
-# package of the repository. The project needs its development system, named by an administrator.
+# package of the repository. The project needs its development system, named by a system admin.
 schema: ecf/template/v1
 id: abap-change
 name: ABAP change
@@ -74,13 +74,13 @@ stages:
   - id: approval
     name: Approval in the pull request
     gate:
-      approval: { channel: pull-request, by: Approver, count: 1 }
+      approval: { channel: pull-request, by: Reviewer, count: 1 }
       onReject: stop
       timeLimit: 14d
 
   # The approved code goes into the development system: only the commit that people approved and
   # merged, on a transport request of the work item. ECF creates the request (transport: ecf),
-  # or a contributor names the one Cloud ALM created for the feature (transport: cloud-alm).
+  # or a developer names the one Cloud ALM created for the feature (transport: cloud-alm).
   - id: delivery
     name: Deployment to the development system
     steps:

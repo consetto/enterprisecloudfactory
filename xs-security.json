@@ -7,19 +7,23 @@
       "description": "Sees runs, artifacts and findings of the projects they have access to."
     },
     {
-      "name": "$XSAPPNAME.Contributor",
-      "description": "Starts and stops runs, answers questions of agents, triggers rework."
+      "name": "$XSAPPNAME.RequirementEngineer",
+      "description": "Works on requirements: has them reviewed, answers what the review asks, and approves that a requirement is ready for development."
     },
     {
-      "name": "$XSAPPNAME.Approver",
-      "description": "Decides at approval gates."
+      "name": "$XSAPPNAME.Developer",
+      "description": "Works on features: starts the stages in which an agent writes a design or code, takes and changes what was written, and repairs a run."
     },
     {
-      "name": "$XSAPPNAME.ProcessOwner",
+      "name": "$XSAPPNAME.Reviewer",
+      "description": "Approves pull requests."
+    },
+    {
+      "name": "$XSAPPNAME.ProcessAdmin",
       "description": "Maintains process templates and activates their revisions."
     },
     {
-      "name": "$XSAPPNAME.Administrator",
+      "name": "$XSAPPNAME.SystemAdmin",
       "description": "Configures the installation: connections, project access, limits, the kill switch."
     },
     {
@@ -34,24 +38,29 @@
       "scope-references": ["$XSAPPNAME.Viewer"]
     },
     {
-      "name": "Contributor",
-      "description": "Starts and stops runs, answers questions of agents, triggers rework.",
-      "scope-references": ["$XSAPPNAME.Contributor"]
+      "name": "RequirementEngineer",
+      "description": "Works on requirements: has them reviewed, answers what the review asks, and approves that a requirement is ready for development.",
+      "scope-references": ["$XSAPPNAME.RequirementEngineer"]
     },
     {
-      "name": "Approver",
-      "description": "Decides at approval gates.",
-      "scope-references": ["$XSAPPNAME.Approver"]
+      "name": "Developer",
+      "description": "Works on features: starts the stages in which an agent writes a design or code, takes and changes what was written, and repairs a run.",
+      "scope-references": ["$XSAPPNAME.Developer"]
     },
     {
-      "name": "ProcessOwner",
+      "name": "Reviewer",
+      "description": "Approves pull requests.",
+      "scope-references": ["$XSAPPNAME.Reviewer"]
+    },
+    {
+      "name": "ProcessAdmin",
       "description": "Maintains process templates and activates their revisions.",
-      "scope-references": ["$XSAPPNAME.ProcessOwner"]
+      "scope-references": ["$XSAPPNAME.ProcessAdmin"]
     },
     {
-      "name": "Administrator",
+      "name": "SystemAdmin",
       "description": "Configures the installation: connections, project access, limits, the kill switch.",
-      "scope-references": ["$XSAPPNAME.Administrator"]
+      "scope-references": ["$XSAPPNAME.SystemAdmin"]
     },
     {
       "name": "Auditor",
@@ -66,24 +75,29 @@
       "role-template-references": ["$XSAPPNAME.Viewer"]
     },
     {
-      "name": "ECF Contributor",
-      "description": "Starts and stops runs, answers questions of agents, triggers rework.",
-      "role-template-references": ["$XSAPPNAME.Contributor"]
+      "name": "ECF Requirement Engineer",
+      "description": "Works on requirements: has them reviewed, answers what the review asks, and approves that a requirement is ready for development.",
+      "role-template-references": ["$XSAPPNAME.RequirementEngineer"]
     },
     {
-      "name": "ECF Approver",
-      "description": "Decides at approval gates.",
-      "role-template-references": ["$XSAPPNAME.Approver"]
+      "name": "ECF Developer",
+      "description": "Works on features: starts the stages in which an agent writes a design or code, takes and changes what was written, and repairs a run.",
+      "role-template-references": ["$XSAPPNAME.Developer"]
     },
     {
-      "name": "ECF Process Owner",
+      "name": "ECF Reviewer",
+      "description": "Approves pull requests.",
+      "role-template-references": ["$XSAPPNAME.Reviewer"]
+    },
+    {
+      "name": "ECF Process Admin",
       "description": "Maintains process templates and activates their revisions.",
-      "role-template-references": ["$XSAPPNAME.ProcessOwner"]
+      "role-template-references": ["$XSAPPNAME.ProcessAdmin"]
     },
     {
-      "name": "ECF Administrator",
+      "name": "ECF System Admin",
       "description": "Configures the installation: connections, project access, limits, the kill switch.",
-      "role-template-references": ["$XSAPPNAME.Administrator"]
+      "role-template-references": ["$XSAPPNAME.SystemAdmin"]
     },
     {
       "name": "ECF Auditor",

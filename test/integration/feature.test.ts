@@ -96,7 +96,7 @@ async function requirement(before: (item: WorkItem) => void = () => {}) {
   counter += 1;
   const projectId = `00000000-0000-0000-0011-${String(counter).padStart(12, '0')}`;
   port.projects.set(projectId, { id: projectId, name: `Project ${counter}` });
-  await POST(`${ADMIN}/connectProject`, { projectId }, as('administrator'));
+  await POST(`${ADMIN}/connectProject`, { projectId }, as('system-admin'));
   templates.put('with-feature', TEMPLATE, { 'roles/architect.md': 'You design.' });
   const item: WorkItem = {
     kind: 'task',
@@ -121,7 +121,7 @@ async function requirement(before: (item: WorkItem) => void = () => {}) {
   await POST(
     '/odata/v4/template/activate',
     { project: projectId, template: 'with-feature' },
-    as('process-owner'),
+    as('process-admin'),
   );
   port.put({
     ...item,
@@ -240,21 +240,21 @@ describe('the feature of a run in Cloud ALM', () => {
     expect(await featureRow(run.ID)).toMatchObject({ feature: own, origin: 'created' });
   });
 
-  it('is named by a contributor when several are linked', async () => {
+  it('is named by a developer when several are linked', async () => {
     const item = await requirement((created) => {
       personsFeature(3, [created.id]);
       personsFeature(4, [created.id]);
     });
     const run = await runOf(item, 'failed', 'feature');
     expect(await reasonOf(run.ID)).toBe(
-      'The requirement has several features linked: 6-103, 6-104. A contributor names the one this run works for.',
+      'The requirement has several features linked: 6-103, 6-104. A developer names the one this run works for.',
     );
     expect(port.features.size).toBe(2);
 
     const refused = await POST(
       `${RUNS}/Runs(${run.ID})/nameFeature`,
       { feature: '6-999' },
-      as('contributor'),
+      as('developer'),
     ).then(
       () => undefined,
       (error: { response?: { status: number; data?: { error?: { message: string } } } }) =>
@@ -265,12 +265,12 @@ describe('the feature of a run in Cloud ALM', () => {
       `No feature "6-999" is linked to ${item.displayId}. Linked: 6-103, 6-104.`,
     );
 
-    await POST(`${RUNS}/Runs(${run.ID})/nameFeature`, { feature: '6-104' }, as('contributor'));
+    await POST(`${RUNS}/Runs(${run.ID})/nameFeature`, { feature: '6-104' }, as('developer'));
     await runOf(item, 'awaiting-decision', 'wait');
     expect(await featureRow(run.ID)).toMatchObject({
       displayid: '6-104',
       origin: 'named',
-      setby: 'contributor',
+      setby: 'developer',
     });
     expect(port.features.size).toBe(2);
   });

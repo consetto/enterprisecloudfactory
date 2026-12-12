@@ -33,7 +33,7 @@ export interface AgentTools {
 }
 
 export interface AgentTask {
-  /** The role the agent takes and the rules it follows. Written by the process owner. */
+  /** The role the agent takes and the rules it follows. Written by the process admin. */
   readonly instructions: string;
   readonly sections: readonly TaskSection[];
   /** The JSON Schema the answer must match. */

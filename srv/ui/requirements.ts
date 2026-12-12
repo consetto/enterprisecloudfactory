@@ -300,7 +300,9 @@ export async function requirementPage(
       statusText: (shown.get(run.ID)?.statusText as string | undefined) ?? run.status,
       startedAt: run.startedAt,
     })),
-    canStart: user.is('Contributor') && (!latest || ENDED.includes(latest.status)),
+    canStart:
+      (user.is('RequirementEngineer') || user.is('Developer')) &&
+      (!latest || ENDED.includes(latest.status)),
   };
 }
 

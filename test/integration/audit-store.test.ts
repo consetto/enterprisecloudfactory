@@ -11,7 +11,7 @@ import { backend } from './support.ts';
 const { sql } = backend();
 
 const entry = (n: number): AuditEntry => ({
-  actor: { kind: 'person', id: 'approver@example.test' },
+  actor: { kind: 'person', id: 'reviewer@example.test' },
   action: 'gate.decided',
   subject: { type: 'run', id: `run-${n}` },
   details: { outcome: 'approved', commit: `c${n}` },

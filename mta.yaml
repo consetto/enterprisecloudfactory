@@ -168,18 +168,21 @@ resources:
           - name: "ECF Viewer (${space})"
             description: Sees runs, results and findings
             role-template-references: ["$XSAPPNAME.Viewer"]
-          - name: "ECF Contributor (${space})"
-            description: Starts stages, retries, pauses and cancels runs
-            role-template-references: ["$XSAPPNAME.Viewer", "$XSAPPNAME.Contributor"]
-          - name: "ECF Approver (${space})"
-            description: Decides at approval gates
-            role-template-references: ["$XSAPPNAME.Viewer", "$XSAPPNAME.Approver"]
-          - name: "ECF Process Owner (${space})"
+          - name: "ECF Requirement Engineer (${space})"
+            description: Works on requirements; has them reviewed and approves that they are ready for development
+            role-template-references: ["$XSAPPNAME.Viewer", "$XSAPPNAME.RequirementEngineer"]
+          - name: "ECF Developer (${space})"
+            description: Works on features; starts the stages in which an agent writes, repairs and cancels runs
+            role-template-references: ["$XSAPPNAME.Viewer", "$XSAPPNAME.Developer"]
+          - name: "ECF Reviewer (${space})"
+            description: Approves pull requests
+            role-template-references: ["$XSAPPNAME.Viewer", "$XSAPPNAME.Reviewer"]
+          - name: "ECF Process Admin (${space})"
             description: Activates process templates
-            role-template-references: ["$XSAPPNAME.Viewer", "$XSAPPNAME.ProcessOwner"]
-          - name: "ECF Administrator (${space})"
+            role-template-references: ["$XSAPPNAME.Viewer", "$XSAPPNAME.ProcessAdmin"]
+          - name: "ECF System Admin (${space})"
             description: Connects projects, repositories and systems; holds the switch that stops all agents
-            role-template-references: ["$XSAPPNAME.Viewer", "$XSAPPNAME.Administrator"]
+            role-template-references: ["$XSAPPNAME.Viewer", "$XSAPPNAME.SystemAdmin"]
           - name: "ECF Auditor (${space})"
             description: Reads the audit record and has it verified
             role-template-references: ["$XSAPPNAME.Auditor"]

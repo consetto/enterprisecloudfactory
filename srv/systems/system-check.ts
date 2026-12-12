@@ -14,7 +14,7 @@
  * work item still allows the deployment, refuses when another open run has deployed another
  * version of an object, and settles the transport request for packages that record changes. A
  * reason that lies in the code blocks the stage. A reason that lies elsewhere fails the step, for
- * a contributor to let it run again.
+ * a developer to let it run again.
  */
 import { createHash } from 'node:crypto';
 import {
@@ -68,7 +68,7 @@ export const SYSTEM_CHECK = 'system-check';
 export const SYSTEM_CHECK_NAME = 'ECF system check';
 /** Why a step that needs the pull request of the run cannot start without one. */
 export const NO_PULL_REQUEST =
-  'No pull request is attached to the run. A contributor attaches the pull request with the change, and then lets the step run again.';
+  'No pull request is attached to the run. A developer attaches the pull request with the change, and then lets the step run again.';
 
 const LOG = cds.log('systems');
 
@@ -471,7 +471,7 @@ export class SystemCheckExecutor implements StepExecutor {
     const systemName = role === 'sandbox' ? project?.sandboxSystem : project?.sapSystem;
     if (!systemName) {
       return failed(
-        `The project names no ${role === 'sandbox' ? 'sandbox' : 'development system'}. An administrator names one.`,
+        `The project names no ${role === 'sandbox' ? 'sandbox' : 'development system'}. A system admin names one.`,
       );
     }
     const target = deploymentTarget(systemName);

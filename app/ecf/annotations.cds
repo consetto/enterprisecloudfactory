@@ -16,7 +16,8 @@ annotate RunService.Runs with {
   step        @title: 'Step';
   overdue     @title: 'Overdue';
   asked       @title: 'Waits for';
-  askedOf     @title: 'Role asked';
+  askedOf     @title: 'Role asked'  @Common.Text: askedOfText  @Common.TextArrangement: #TextOnly;
+  askedOfText @title: 'Role asked'  @UI.HiddenFilter;
   detail      @title: 'What is asked'  @UI.MultiLineText;
   since       @title: 'Since';
   dueAt       @title: 'Due';
@@ -980,7 +981,8 @@ annotate RunService.PullRequestList with {
   checksText   @title: 'Checks of ECF';
   checksColour @UI.Hidden;
   asked        @title: 'What is asked';
-  askedOf      @title: 'Of whom';
+  askedOf      @title: 'Of whom'  @Common.Text: askedOfText  @Common.TextArrangement: #TextOnly;
+  askedOfText  @title: 'Of whom'  @UI.HiddenFilter;
   runUrl       @UI.Hidden;
 };
 

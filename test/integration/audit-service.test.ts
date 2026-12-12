@@ -66,7 +66,7 @@ describe('audit service', () => {
 
   it('shows the record to nobody else', async () => {
     expect(await refusal(GET(EVENTS))).toBe(401);
-    for (const user of ['viewer', 'contributor', 'approver', 'process-owner', 'administrator']) {
+    for (const user of ['viewer', 'developer', 'reviewer', 'process-admin', 'system-admin']) {
       expect(await refusal(GET(EVENTS, as(user))), user).toBe(403);
     }
     // A user the configuration does not know cannot sign in at all.
@@ -102,7 +102,7 @@ describe('audit service', () => {
     });
     const list = await GET('/odata/v4/audit/Verifications', as('auditor'));
     expect(list.data.value).toHaveLength(1);
-    expect(await refusal(POST('/odata/v4/audit/verify', {}, as('administrator')))).toBe(403);
+    expect(await refusal(POST('/odata/v4/audit/verify', {}, as('system-admin')))).toBe(403);
   });
 
   it('does not expose the internal tasks over HTTP', async () => {

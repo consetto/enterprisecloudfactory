@@ -11,7 +11,7 @@ import {
 
 const input = (n: number, details?: AuditEventInput['details']): AuditEventInput => ({
   time: `2026-11-29T10:00:${String(n).padStart(2, '0')}.000Z`,
-  actor: { kind: 'person', id: 'approver@example.test' },
+  actor: { kind: 'person', id: 'reviewer@example.test' },
   action: 'gate.decided',
   subject: { type: 'run', id: `run-${n}` },
   ...(details === undefined ? {} : { details }),

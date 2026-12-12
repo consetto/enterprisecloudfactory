@@ -1,7 +1,7 @@
 // For looking at the UI as one of the test users, without the browser asking for a sign-in:
 // stands in front of the local backend and signs every request in as that user.
 //
-//   node dev/ui-as.mjs contributor 4010     then open http://localhost:4010/ui/
+//   node dev/ui-as.mjs developer 4010     then open http://localhost:4010/ui/
 //
 // Only for a backend with the test users of the configuration file; it listens on this machine.
 import { createServer, request } from 'node:http';

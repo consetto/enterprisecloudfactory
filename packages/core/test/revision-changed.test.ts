@@ -38,7 +38,7 @@ const template: Template = {
       steps: [{ id: 'system', type: 'check', checks: ['syntax'], target: 'sandbox' }],
       gate: { onReject: 'stop' },
     },
-    { id: 'approval', gate: { approval: { channel: 'pull-request', by: 'Approver' } } },
+    { id: 'approval', gate: { approval: { channel: 'pull-request', by: 'Reviewer' } } },
   ],
 };
 

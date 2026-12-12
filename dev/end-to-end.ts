@@ -3,14 +3,14 @@
  * "Ready for Approval" in Cloud ALM to its code in the development system, on real systems.
  *
  * The script plays the people. It writes a requirement into Cloud ALM and asks for its review,
- * approves the requirement there, starts the stages a contributor starts, approves and merges
+ * approves the requirement there, starts the stages a developer starts, approves and merges
  * the two pull requests in GitHub, and waits for ECF in between. Everything else ECF does. At the
  * end it checks what the run left behind, in ECF, in Cloud ALM, in GitHub and in the SAP system,
  * and says what it cost.
  *
  * It needs a running backend with all its connections (README, "The end-to-end run"), and for
- * itself the connection to Cloud ALM, the `gh` command signed in as a person ECF knows as an
- * approver, and, to look into the SAP system, the connection to ARC-1:
+ * itself the connection to Cloud ALM, the `gh` command signed in as a person ECF knows as a
+ * reviewer, and, to look into the SAP system, the connection to ARC-1:
  *
  *     node --env-file=<Cloud ALM> --env-file=<ARC-1> dev/end-to-end.ts --approve
  *
@@ -126,7 +126,7 @@ async function main(): Promise<void> {
   };
   const port = createWorkItemPort(connection);
 
-  const projects = (await list<Project>('administrator', 'admin/Projects')).filter(
+  const projects = (await list<Project>('system-admin', 'admin/Projects')).filter(
     (each) => options.project === undefined || each.ID === options.project,
   );
   const [project] = projects;
@@ -140,11 +140,11 @@ async function main(): Promise<void> {
   if (options.approve) {
     const login = gh('api', 'user', '--jq', '.login');
     const accounts = await list<{ login: string; roles: string }>(
-      'administrator',
+      'system-admin',
       'admin/GitAccounts',
     );
-    if (!accounts.some((each) => each.login === login && each.roles.includes('Approver'))) {
-      return stop(`ECF does not know the GitHub account ${login} as an approver (mapGitAccount).`);
+    if (!accounts.some((each) => each.login === login && each.roles.includes('Reviewer'))) {
+      return stop(`ECF does not know the GitHub account ${login} as a reviewer (mapGitAccount).`);
     }
   }
   say(
@@ -157,7 +157,7 @@ async function main(): Promise<void> {
     // time matches a work item: another one that is active gives way, and is active again when
     // the script ends.
     const active = await list<{ ID: string; template: string; project_ID: string; object: string }>(
-      'process-owner',
+      'process-admin',
       'template/Activations?$filter=active eq true',
     );
     const before = active.find(
@@ -165,23 +165,23 @@ async function main(): Promise<void> {
     );
     if (before?.template !== TEMPLATE) {
       if (before) {
-        await ecf('process-owner', `template/Activations(${before.ID})/deactivate`, {});
+        await ecf('process-admin', `template/Activations(${before.ID})/deactivate`, {});
         restore = async () => {
           const mine = (
             await list<{ ID: string; template: string; project_ID: string }>(
-              'process-owner',
+              'process-admin',
               'template/Activations?$filter=active eq true',
             )
           ).find((each) => each.project_ID === project.ID && each.template === TEMPLATE);
-          if (mine) await ecf('process-owner', `template/Activations(${mine.ID})/deactivate`, {});
-          await ecf('process-owner', 'template/activate', {
+          if (mine) await ecf('process-admin', `template/Activations(${mine.ID})/deactivate`, {});
+          await ecf('process-admin', 'template/activate', {
             project: project.ID,
             template: before.template,
           });
           say(`Activated the template ${before.template} again`);
         };
       }
-      await ecf('process-owner', 'template/activate', { project: project.ID, template: TEMPLATE });
+      await ecf('process-admin', 'template/activate', { project: project.ID, template: TEMPLATE });
       say(`Activated the template ${TEMPLATE}${before ? ` in place of ${before.template}` : ''}`);
     }
 
@@ -264,8 +264,8 @@ async function main(): Promise<void> {
         stop(`The run did not end in ${options.minutes} minutes. It is ${now}.`);
 
       if (run.status === 'awaiting-start') {
-        await ecf('contributor', `run/Runs(${run.ID})/startStage`, {});
-        say(`  A contributor started the stage ${run.stage}`);
+        await ecf('developer', `run/Runs(${run.ID})/startStage`, {});
+        say(`  A developer started the stage ${run.stage}`);
       } else if (run.status === 'awaiting-decision' && run.stage === 'requirement-review') {
         if (!approvedInCloudAlm) {
           await cloudAlm.updateOData('tasks', 'tasks', item.id, { approvalState: 'APPROVED' });

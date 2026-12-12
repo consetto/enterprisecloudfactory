@@ -69,7 +69,7 @@ class Run {
     return this.send({ type: 'step-finished', stage, round, step, attempt, result });
   }
 
-  decision(outcome: 'approved' | 'rejected', by = 'approver'): Decided {
+  decision(outcome: 'approved' | 'rejected', by = 'reviewer'): Decided {
     return this.send({
       type: 'decision',
       stage: this.state.stage,
@@ -232,7 +232,7 @@ describe('a run', () => {
         type: 'find-accountable',
         stage: 'design',
         round: 1,
-        role: 'Contributor',
+        role: 'Developer',
       });
     });
 
@@ -255,7 +255,7 @@ describe('a run', () => {
       expect(run.status).toBe('awaiting-start');
       expect(run.history.at(-1)).toMatchObject({
         what: 'stage.awaiting-start',
-        details: { role: 'Contributor' },
+        details: { role: 'Developer' },
       });
       expect(run.dispatches).toEqual(['review#1.1']);
 
@@ -513,7 +513,7 @@ describe('a run', () => {
     });
   });
 
-  describe('that a contributor pauses or cancels (RUN-04)', () => {
+  describe('that a developer pauses or cancels (RUN-04)', () => {
     it('takes the result of the running step but starts nothing new while paused', () => {
       const run = atFirstGate();
       run.decision('approved');

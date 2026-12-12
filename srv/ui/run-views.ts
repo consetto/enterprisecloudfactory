@@ -4,6 +4,7 @@
  * item in Cloud ALM, what exactly it waits for, what the person who asks may do with it, and
  * whether it waits for that person.
  */
+import { ROLE_NAMES } from '@ecf/core';
 import cds from '@sap/cds';
 import { inProject, projectScope, type Token } from './settings.ts';
 
@@ -14,10 +15,18 @@ const LINKS = 'ecf.RunPullRequests';
 const PAST = 'ecf.RunPullRequestsPast';
 
 /** What a read must return so that the rest can be filled, whatever the caller selected. */
-const NEEDED = ['ID', 'kind', 'workItem', 'status', 'stage', 'round', 'askedOf', 'accountable'];
+const NEEDED = [
+  'ID',
+  'kind',
+  'workItem',
+  'status',
+  'stage',
+  'round',
+  'askedOf',
+  'steeredBy',
+  'accountable',
+];
 const ENDED = ['completed', 'stopped'];
-/** The roles a waiting run can ask for, as the view names them. */
-const ASKED_ROLES = ['Contributor', 'Approver'];
 
 interface Row {
   ID?: string;
@@ -27,6 +36,7 @@ interface Row {
   stage?: string;
   round?: number;
   askedOf?: string | null;
+  steeredBy?: string | null;
   accountable?: string | null;
   [name: string]: unknown;
 }
@@ -64,7 +74,7 @@ export function forPerson(user: cds.User): Token {
     func: 'coalesce',
     args: [{ ref: [name] }, { val: '' }],
   });
-  const roles = ASKED_ROLES.filter((role) => user.is(role));
+  const roles = ROLE_NAMES.filter((role) => user.is(role));
   const mine: Token[] = [filled('accountable'), '=', { val: user.id }];
   if (roles.length === 0) return { xpr: mine };
   return {
@@ -203,8 +213,8 @@ export function registerRunViews(service: cds.ApplicationService): void {
     const reasons = first(failed, (step) => step.run_ID);
     const linked = first(links, (link) => link.run_ID);
     const earlier = new Set(past.map((link) => link.run_ID));
-    const contributor = req.user.is('Contributor');
-    const roles = ASKED_ROLES.filter((role) => req.user.is(role));
+    const developer = req.user.is('Developer');
+    const roles: string[] = ROLE_NAMES.filter((role) => req.user.is(role));
 
     for (const row of rows) {
       const status = row.status ?? '';
@@ -238,13 +248,16 @@ export function registerRunViews(service: cds.ApplicationService): void {
         row.askedOf != null &&
         (roles.includes(row.askedOf) ||
           (row.accountable != null && row.accountable === req.user.id));
-      row.canPause = contributor && !ended && status !== 'paused';
-      row.canResume = contributor && status === 'paused';
-      row.canCancel = contributor && !ended;
-      row.canRetry = contributor && status === 'failed';
-      row.canStartStage = contributor && status === 'awaiting-start';
-      row.canAttach = contributor && !ended;
-      row.canName = contributor && !ended;
+      // Whose turn it is where the run is (D61); the service checks the same when asked.
+      const steers = row.steeredBy != null && roles.includes(row.steeredBy);
+      row.canPause = steers && !ended && status !== 'paused';
+      row.canResume = steers && status === 'paused';
+      row.canCancel = steers && !ended;
+      row.canRetry = steers && status === 'failed';
+      row.canStartStage =
+        status === 'awaiting-start' && row.askedOf != null && roles.includes(row.askedOf);
+      row.canAttach = developer && !ended;
+      row.canName = developer && !ended;
       row.hasChange = link !== undefined || earlier.has(row.ID as string);
     }
   });

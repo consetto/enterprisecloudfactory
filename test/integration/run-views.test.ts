@@ -40,7 +40,7 @@ stages:
       onReject: { returnTo: review, after: commit }
   - id: approval
     gate:
-      approval: { channel: pull-request, by: Approver }
+      approval: { channel: pull-request, by: Reviewer }
 `;
 
 const port = new FakeWorkItems();
@@ -74,11 +74,11 @@ async function run(checks: 'passed' | 'blocked' | 'fail') {
   counter += 1;
   const projectId = `00000000-0000-0000-0013-${String(counter).padStart(12, '0')}`;
   port.projects.set(projectId, { id: projectId, name: `Project ${counter}` });
-  await POST(`${ADMIN}/connectProject`, { projectId }, as('administrator'));
+  await POST(`${ADMIN}/connectProject`, { projectId }, as('system-admin'));
   await POST(
     `${ADMIN}/Projects('${projectId}')/connectRepository`,
     { repository: REPOSITORY },
-    as('administrator'),
+    as('system-admin'),
   );
   templates.put('views', TEMPLATE, { 'roles/reviewer.md': 'You review.' });
   const item: WorkItem = {
@@ -95,7 +95,7 @@ async function run(checks: 'passed' | 'blocked' | 'fail') {
   await POST(
     '/odata/v4/template/activate',
     { project: projectId, template: 'views' },
-    as('process-owner'),
+    as('process-admin'),
   );
   port.put({
     ...item,
@@ -141,7 +141,7 @@ async function run(checks: 'passed' | 'blocked' | 'fail') {
   const waiting = await found('failed');
   const number = 400 + counter;
   git.push(number, commitOf(1), { [CLASS]: AFTER });
-  await POST(`${RUNS}/Runs(${waiting.ID})/attachPullRequest`, { number }, as('contributor'));
+  await POST(`${RUNS}/Runs(${waiting.ID})/attachPullRequest`, { number }, as('developer'));
   const status =
     checks === 'passed' ? 'awaiting-decision' : checks === 'blocked' ? 'awaiting-change' : 'failed';
   const reached = await found(status);
@@ -177,7 +177,7 @@ describe('a run as the views read it', () => {
       title: `Net amount ${counter}`,
       status: 'awaiting-decision',
       asked: 'Approve',
-      askedOf: 'Approver',
+      askedOf: 'Reviewer',
       waiting: true,
       statusColour: 2,
       hasChange: true,
@@ -189,7 +189,7 @@ describe('a run as the views read it', () => {
 
   it('is filled the same when the caller selects only some fields', async () => {
     const at = await run('passed');
-    const row = await read(at.run.ID, 'approver', 'displayId,title,forMe,canCancel');
+    const row = await read(at.run.ID, 'reviewer', 'displayId,title,forMe,canCancel');
     expect(row).toMatchObject({ title: `Net amount ${counter}`, forMe: true, canCancel: false });
   });
 
@@ -197,16 +197,16 @@ describe('a run as the views read it', () => {
     const approval = await run('passed');
     const repair = await run('fail');
     const mine = (user: string) => list('forMe eq true and waiting eq true', user);
-    expect(await mine('approver')).toContain(approval.item.displayId);
-    expect(await mine('approver')).not.toContain(repair.item.displayId);
-    expect(await mine('contributor')).toContain(repair.item.displayId);
-    expect(await mine('contributor')).not.toContain(approval.item.displayId);
+    expect(await mine('reviewer')).toContain(approval.item.displayId);
+    expect(await mine('reviewer')).not.toContain(repair.item.displayId);
+    expect(await mine('developer')).toContain(repair.item.displayId);
+    expect(await mine('developer')).not.toContain(approval.item.displayId);
     expect(await mine('viewer')).toEqual([]);
-    const others = await list('forMe eq false and waiting eq true', 'approver');
+    const others = await list('forMe eq false and waiting eq true', 'reviewer');
     expect(others).toContain(repair.item.displayId);
     expect(others).not.toContain(approval.item.displayId);
 
-    const failed = await read(repair.run.ID, 'contributor');
+    const failed = await read(repair.run.ID, 'developer');
     expect(failed).toMatchObject({
       asked: 'Repair the failed step',
       detail: 'The model did not answer.',
@@ -227,7 +227,7 @@ describe('a run as the views read it', () => {
 
   it('answers an action with the run as the views need it', async () => {
     const at = await run('fail');
-    const { data } = await POST(`${RUNS}/Runs(${at.run.ID})/pause`, {}, as('contributor'));
+    const { data } = await POST(`${RUNS}/Runs(${at.run.ID})/pause`, {}, as('developer'));
     expect(data).toMatchObject({
       status: 'paused',
       asked: 'Resume the run',
@@ -272,19 +272,19 @@ describe('the frame of the UI', () => {
     const repair = await run('fail');
     const numbers = async (user: string, project: string) =>
       (await GET(`${RUNS}/overview()`, scoped(user, project))).data;
-    expect(await numbers('approver', approval.item.projectId)).toMatchObject({
+    expect(await numbers('reviewer', approval.item.projectId)).toMatchObject({
       forMe: 1,
       waiting: 1,
       active: 1,
       failed: 0,
     });
-    expect(await numbers('approver', repair.item.projectId)).toMatchObject({
+    expect(await numbers('reviewer', repair.item.projectId)).toMatchObject({
       forMe: 0,
       waiting: 1,
       active: 1,
       failed: 1,
     });
-    expect(await numbers('contributor', repair.item.projectId)).toMatchObject({ forMe: 1 });
+    expect(await numbers('developer', repair.item.projectId)).toMatchObject({ forMe: 1 });
     // Without a project: everything, so at least both.
     const all = (await GET(`${RUNS}/overview()`, as('viewer'))).data;
     expect(all.waiting).toBeGreaterThanOrEqual(2);
@@ -301,7 +301,7 @@ describe('the frame of the UI', () => {
     expect(await ids(scoped('viewer', first.item.projectId))).toEqual([first.item.displayId]);
     expect(
       await ids(
-        scoped('approver', second.item.projectId),
+        scoped('reviewer', second.item.projectId),
         `&$filter=${encodeURIComponent('forMe eq true and waiting eq true')}`,
       ),
     ).toEqual([second.item.displayId]);
@@ -407,7 +407,7 @@ describe('requirements as the UI shows them', () => {
       description: 'As a clerk I want the net amount.',
       links: [{ name: 'Process', url: 'https://example.com/process' }],
     });
-    const shown = await page(at.item.id, 'approver');
+    const shown = await page(at.item.id, 'reviewer');
     expect(shown.requirement).toMatchObject({
       displayId: at.item.displayId,
       title: `Net amount ${counter}`,
@@ -424,7 +424,7 @@ describe('requirements as the UI shows them', () => {
       ],
       statusText: 'Waits for approval',
       asked: 'Approve',
-      askedOf: 'Approver',
+      askedOf: 'Reviewer',
       forMe: true,
       ended: false,
     });
@@ -453,7 +453,7 @@ describe('requirements as the UI shows them', () => {
     };
     setWorkItemPort(failing);
     try {
-      const shown = await page(at.item.id, 'contributor');
+      const shown = await page(at.item.id, 'developer');
       expect(shown.requirement).toMatchObject({
         title: `Net amount ${counter}`,
         description: null,
@@ -517,7 +517,7 @@ describe('features and pull requests as the UI shows them', () => {
       response: { status: 404 },
     });
 
-    const shown = await featurePage(id, 'approver');
+    const shown = await featurePage(id, 'reviewer');
     expect(shown.feature).toMatchObject({
       displayId: `6-${counter}`,
       statusText: 'In Implementation',
@@ -610,7 +610,7 @@ describe('features and pull requests as the UI shows them', () => {
         stateText: 'Open',
         checksText: 'Passed',
         asked: 'Approve and merge',
-        askedOf: 'Approver',
+        askedOf: 'Reviewer',
         runUrl: `#/Runs(${at.run.ID})`,
         past: false,
       },
@@ -621,7 +621,7 @@ describe('features and pull requests as the UI shows them', () => {
     });
 
     // The run ends while the pull request is open; what becomes of it is read all the same.
-    await POST(`${RUNS}/Runs(${at.run.ID})/cancel`, {}, as('contributor'));
+    await POST(`${RUNS}/Runs(${at.run.ID})/cancel`, {}, as('developer'));
     const pull = git.pulls.get(at.number);
     if (pull) git.pulls.set(at.number, { ...pull, state: 'merged' });
     expect(await readSettledPullRequests(git)).toBeGreaterThanOrEqual(1);
@@ -644,7 +644,7 @@ describe('notifications', () => {
   it('tells a person what waits for them and what failed, and nobody else', async () => {
     const approval = await run('passed');
     const repair = await run('fail');
-    expect(await notes('approver', approval.run.ID)).toMatchObject([
+    expect(await notes('reviewer', approval.run.ID)).toMatchObject([
       {
         kind: 'waiting',
         displayId: approval.item.displayId,
@@ -654,26 +654,26 @@ describe('notifications', () => {
         overdue: false,
       },
     ]);
-    expect(await notes('contributor', approval.run.ID)).toEqual([]);
-    expect(await notes('contributor', repair.run.ID)).toMatchObject([
+    expect(await notes('developer', approval.run.ID)).toEqual([]);
+    expect(await notes('developer', repair.run.ID)).toMatchObject([
       { kind: 'failed', text: 'Repair the failed step', detail: 'The model did not answer.' },
     ]);
-    expect(await notes('approver', repair.run.ID)).toEqual([]);
+    expect(await notes('reviewer', repair.run.ID)).toEqual([]);
     expect(await notes('viewer', approval.run.ID)).toEqual([]);
   });
 
   it('counts as new what a person has not seen in the state it is in', async () => {
     const at = await run('passed');
     expect(
-      (await POST(`${RUNS}/notificationsSeen`, {}, as('approver'))).data.value,
+      (await POST(`${RUNS}/notificationsSeen`, {}, as('reviewer'))).data.value,
     ).toBeGreaterThan(0);
-    expect(await notes('approver', at.run.ID)).toMatchObject([{ kind: 'waiting', seen: true }]);
-    expect((await POST(`${RUNS}/notificationsSeen`, {}, as('approver'))).data.value).toBe(0);
+    expect(await notes('reviewer', at.run.ID)).toMatchObject([{ kind: 'waiting', seen: true }]);
+    expect((await POST(`${RUNS}/notificationsSeen`, {}, as('reviewer'))).data.value).toBe(0);
     // The run moved and waits again: that is new.
     await sql(
       `UPDATE ecf_Runs SET changedAt = now() + interval '1 minute' WHERE ID = '${at.run.ID}'`,
     );
-    expect(await notes('approver', at.run.ID)).toMatchObject([{ kind: 'waiting', seen: false }]);
+    expect(await notes('reviewer', at.run.ID)).toMatchObject([{ kind: 'waiting', seen: false }]);
   });
 
   it('tells of a time limit that is close or has passed', async () => {
@@ -683,16 +683,16 @@ describe('notifications', () => {
         `UPDATE ecf_StageInstances SET gateDueAt = now() + interval '${when}' WHERE run_ID = '${at.run.ID}' AND stage = 'approval'`,
       );
     await due('10 days');
-    expect((await notes('approver', at.run.ID)).map((note) => note.kind)).toEqual(['waiting']);
+    expect((await notes('reviewer', at.run.ID)).map((note) => note.kind)).toEqual(['waiting']);
     await due('3 hours');
-    expect(await notes('approver', at.run.ID)).toEqual(
+    expect(await notes('reviewer', at.run.ID)).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ kind: 'waiting' }),
         expect.objectContaining({ kind: 'due', overdue: false }),
       ]),
     );
     await due('-1 hour');
-    expect(await notes('approver', at.run.ID)).toEqual(
+    expect(await notes('reviewer', at.run.ID)).toEqual(
       expect.arrayContaining([expect.objectContaining({ kind: 'due', overdue: true })]),
     );
   });
@@ -700,24 +700,24 @@ describe('notifications', () => {
   it('leaves out the kinds a person switched off, and keeps a switch that is not named', async () => {
     const at = await run('passed');
     const save = (settings: object) =>
-      POST(`${RUNS}/saveSettings`, { theme: 'device', project: null, ...settings }, as('approver'));
+      POST(`${RUNS}/saveSettings`, { theme: 'device', project: null, ...settings }, as('reviewer'));
     try {
       expect((await save({ notifyWaiting: false })).data).toMatchObject({
         notifyWaiting: false,
         notifyFailed: true,
         notifyDue: true,
       });
-      expect(await notes('approver', at.run.ID)).toEqual([]);
+      expect(await notes('reviewer', at.run.ID)).toEqual([]);
       // Saving the theme alone changes no switch.
       expect((await save({})).data).toMatchObject({ notifyWaiting: false });
-      expect((await GET(`${RUNS}/me()`, as('approver'))).data).toMatchObject({
+      expect((await GET(`${RUNS}/me()`, as('reviewer'))).data).toMatchObject({
         notifyWaiting: false,
         notifyDue: true,
       });
     } finally {
       await save({ notifyWaiting: true });
     }
-    expect(await notes('approver', at.run.ID)).toMatchObject([{ kind: 'waiting' }]);
+    expect(await notes('reviewer', at.run.ID)).toMatchObject([{ kind: 'waiting' }]);
   });
 });
 

@@ -1,10 +1,10 @@
 using {ecf} from '../../db/schema';
 
 /**
- * What an administrator does to connect Cloud ALM: choose the projects ECF works in, and see how
+ * What a system admin does to connect Cloud ALM: choose the projects ECF works in, and see how
  * the reading of their work items is doing.
  */
-@requires: 'Administrator'
+@requires: 'SystemAdmin'
 service AdminService {
 
   @readonly
@@ -49,20 +49,21 @@ service AdminService {
   function sapSystems() returns many String;
 
   /**
-   * What this installation is connected to, as JSON, for the page of the administrator: Cloud
+   * What this installation is connected to, as JSON, for the page of the system admin: Cloud
    * ALM and whether ECF writes there, the git provider, the model, the SAP systems with what ECF
    * may do in each, the address people reach ECF at, and whether agents are stopped. No key and
    * no address of a system is in it.
    */
   function installation() returns LargeString;
 
-  /** Settings an administrator changes while the installation runs. */
+  /** Settings a system admin changes while the installation runs. */
   @readonly
   entity Settings      as projection on ecf.Settings;
 
   /**
    * The kill switch (requirement AI-11): from now on no agent step starts. Steps that run finish.
-   * A step that was refused fails, and a contributor retries it when agents are allowed again.
+   * A step that was refused fails, and whoever steers its run retries it when agents are allowed
+   * again.
    */
   action stopAgents()  returns Boolean;
 

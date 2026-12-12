@@ -52,18 +52,18 @@ async function project(
   projectNumber += 1;
   const id = `00000000-0000-0000-0002-${String(projectNumber).padStart(12, '0')}`;
   port.projects.set(id, { id, name: `Project ${projectNumber}` });
-  await POST('/odata/v4/admin/connectProject', { projectId: id }, as('administrator'));
+  await POST('/odata/v4/admin/connectProject', { projectId: id }, as('system-admin'));
   // Templates in which a pull request decides need a repository with a protected branch.
   await POST(
     `/odata/v4/admin/Projects('${id}')/connectRepository`,
     { repository: FakeGit.REPOSITORY },
-    as('administrator'),
+    as('system-admin'),
   );
   // What is in Cloud ALM before the first read is the baseline.
   seed(id);
   await readAllProjects(port);
   if (template !== null) {
-    await POST('/odata/v4/template/activate', { project: id, template }, as('process-owner'));
+    await POST('/odata/v4/template/activate', { project: id, template }, as('process-admin'));
   }
   return id;
 }
@@ -119,8 +119,16 @@ const runIn = (item: WorkItem, status: string, stage?: string) =>
     `a run of ${item.displayId} that is ${status}${stage ? ` in ${stage}` : ''}`,
   );
 
-const steer = (run: Run, action: string, user = 'contributor') =>
-  POST(`${RUNS}/Runs(${run.ID})/${action}`, {}, as(user));
+/**
+ * Steers a run as a person. Without a name: as a developer to start a stage, and as a
+ * requirement engineer for everything else, because the runs these tests pause, cancel and
+ * repair are at the requirement (D61).
+ */
+const steer = (
+  run: Run,
+  action: string,
+  user = action === 'startStage' ? 'developer' : 'requirement-engineer',
+) => POST(`${RUNS}/Runs(${run.ID})/${action}`, {}, as(user));
 
 async function refused(request: Promise<unknown>) {
   const error = (await request.then(
@@ -152,8 +160,8 @@ const pullRequestDecision = (
 ) =>
   applyRunEvent(
     run.ID,
-    { type: 'decision', stage, round, outcome, by: 'approver', channel: 'pull-request' },
-    { kind: 'person', id: 'approver' },
+    { type: 'decision', stage, round, outcome, by: 'reviewer', channel: 'pull-request' },
+    { kind: 'person', id: 'reviewer' },
     { revision: '4f2a9c1', comment: 'Looks right.' },
   );
 
@@ -553,7 +561,7 @@ describe('a run of the process of the first milestone', () => {
     change(item, { approvalState: 'APPROVED' });
     await sync();
 
-    // Design: nobody is known as the assignee, so a contributor starts it and answers for it.
+    // Design: nobody is known as the assignee, so a developer starts it and answers for it.
     let run = await runIn(item, 'awaiting-start', 'design');
     await steer(run, 'startStage');
     run = await runIn(item, 'awaiting-decision', 'design');
@@ -578,7 +586,7 @@ describe('a run of the process of the first milestone', () => {
       'system',
     ]);
     const second = standIn.requests.filter((request) => request.step.id === 'generate')[1];
-    expect(second).toMatchObject({ round: 2, attempt: 1, accountable: 'contributor' });
+    expect(second).toMatchObject({ round: 2, attempt: 1, accountable: 'developer' });
     expect(second?.outputs.review).toEqual({ verdict: 'ready', approach: 'development' });
 
     await pullRequestDecision(run, 'approval', 1, 'approved');
@@ -591,9 +599,9 @@ describe('a run of the process of the first milestone', () => {
     );
     expect(stages).toEqual([
       { stage: 'requirement-review', round: 1, state: 'passed', accountable: null },
-      { stage: 'design', round: 1, state: 'passed', accountable: 'contributor' },
+      { stage: 'design', round: 1, state: 'passed', accountable: 'developer' },
       { stage: 'feature', round: 1, state: 'passed', accountable: null },
-      { stage: 'implementation', round: 1, state: 'passed', accountable: 'contributor' },
+      { stage: 'implementation', round: 1, state: 'passed', accountable: 'developer' },
       { stage: 'review', round: 1, state: 'rejected', accountable: null },
       { stage: 'implementation', round: 2, state: 'passed', accountable: null },
       { stage: 'review', round: 2, state: 'passed', accountable: null },
@@ -615,14 +623,14 @@ describe('a run of the process of the first milestone', () => {
       {
         stage: 'design',
         channel: 'pull-request',
-        person: 'approver',
+        person: 'reviewer',
         revision: '4f2a9c1',
         comment: 'Looks right.',
       },
       {
         stage: 'approval',
         channel: 'pull-request',
-        person: 'approver',
+        person: 'reviewer',
         revision: '4f2a9c1',
         comment: 'Looks right.',
       },
@@ -640,7 +648,16 @@ describe('a run of the process of the first milestone', () => {
     await runIn(item, 'awaiting-decision', 'requirement-review');
     change(item, { approvalState: 'APPROVED' });
     await sync();
-    await steer(await runIn(item, 'awaiting-start', 'design'), 'startStage');
+    const design = await runIn(item, 'awaiting-start', 'design');
+    // From the design on the run is the developers': a requirement engineer no longer steers.
+    expect(await refused(steer(design, 'pause', 'requirement-engineer'))).toEqual({
+      status: 403,
+      message: 'In the stage "design" this needs the role Developer.',
+    });
+    expect(
+      (await GET(`${RUNS}/Runs(${design.ID})?$select=steeredBy,askedOf`, as('viewer'))).data,
+    ).toMatchObject({ steeredBy: 'Developer', askedOf: 'Developer' });
+    await steer(design, 'startStage');
     await pullRequestDecision(
       await runIn(item, 'awaiting-decision', 'design'),
       'design',
@@ -659,7 +676,7 @@ describe('a run of the process of the first milestone', () => {
 
   it('goes on by itself when the assignee is known and holds the role (RUN-11, GOV-04)', async () => {
     setPersonDirectory(persons);
-    persons.known.set('dana@example.com', { id: 'dana', roles: ['Contributor'] });
+    persons.known.set('dana@example.com', { id: 'dana', roles: ['Developer'] });
     persons.known.set('vera@example.com', { id: 'vera', roles: ['Viewer'] });
     const id = await project();
 
@@ -696,10 +713,10 @@ describe('a run of the process of the first milestone', () => {
     change(item, { approvalState: 'APPROVED' });
     await sync();
     const run = await runIn(item, 'awaiting-start', 'design');
-    for (const user of ['viewer', 'approver', 'process-owner', 'administrator']) {
+    for (const user of ['viewer', 'reviewer', 'process-admin', 'system-admin']) {
       expect(await refused(steer(run, 'startStage', user)), user).toEqual({
         status: 403,
-        message: 'Starting this stage needs the role Contributor.',
+        message: 'Starting this stage needs the role Developer.',
       });
     }
     expect(standIn.steps).toEqual(['review']);
@@ -717,7 +734,7 @@ describe('a run of the process of the first milestone', () => {
     await POST(
       '/odata/v4/template/activate',
       { project: id, template: 'approval-only' },
-      as('process-owner'),
+      as('process-admin'),
     );
     const next = await readyRequirement(id);
     await sync();
@@ -734,7 +751,7 @@ describe('a run of the process of the first milestone', () => {
 });
 
 describe('a step that goes wrong', () => {
-  it('fails the run until a contributor retries it (RUN-04)', async () => {
+  it('fails the run until a developer retries it (RUN-04)', async () => {
     const id = await project();
     let calls = 0;
     standIn.answers.set('review', () => {
@@ -992,7 +1009,7 @@ describe('the sweep (architecture 7.1)', () => {
   });
 });
 
-describe('a contributor (RUN-04)', () => {
+describe('those whose turn it is in a run (RUN-04, D61)', () => {
   it('pauses a run, which then starts nothing new, and resumes it', async () => {
     const id = await project();
     standIn.answers.set('review', 'accepted');
@@ -1024,8 +1041,8 @@ describe('a contributor (RUN-04)', () => {
         WHERE subjectId = '${run.ID}' AND action IN ('run.paused', 'run.resumed') ORDER BY sequence`,
     );
     expect(audits).toEqual([
-      { action: 'run.paused', actorid: 'contributor' },
-      { action: 'run.resumed', actorid: 'contributor' },
+      { action: 'run.paused', actorid: 'requirement-engineer' },
+      { action: 'run.resumed', actorid: 'requirement-engineer' },
     ]);
   });
 
@@ -1060,45 +1077,45 @@ describe('a contributor (RUN-04)', () => {
     port.put(item);
     await sync();
     const body = { kind: 'task', workItem: item.id };
-    expect(await refused(POST(`${RUNS}/start`, body, as('contributor')))).toEqual({
+    expect(await refused(POST(`${RUNS}/start`, body, as('developer')))).toEqual({
       status: 409,
       message: 'No template is active for this work item.',
     });
     await POST(
       '/odata/v4/template/activate',
       { project: id, template: 'approval-only' },
-      as('process-owner'),
+      as('process-admin'),
     );
 
     expect(await refused(POST(`${RUNS}/start`, body, as('viewer')))).toMatchObject({ status: 403 });
-    const { data } = await POST(`${RUNS}/start`, body, as('contributor'));
+    const { data } = await POST(`${RUNS}/start`, body, as('requirement-engineer'));
     expect(data).toMatchObject({
       status: 'awaiting-decision',
       stage: 'approval',
-      startedBy: 'contributor',
+      startedBy: 'requirement-engineer',
     });
-    expect(await refused(POST(`${RUNS}/start`, body, as('contributor')))).toEqual({
+    expect(await refused(POST(`${RUNS}/start`, body, as('developer')))).toEqual({
       status: 409,
       message: 'A run is already active for this work item.',
     });
     expect(
       await refused(
-        POST(`${RUNS}/start`, { kind: 'task', workItem: crypto.randomUUID() }, as('contributor')),
+        POST(`${RUNS}/start`, { kind: 'task', workItem: crypto.randomUUID() }, as('developer')),
       ),
     ).toMatchObject({ status: 404 });
     expect(
       await refused(
-        POST(`${RUNS}/start`, { kind: 'document', workItem: item.id }, as('contributor')),
+        POST(`${RUNS}/start`, { kind: 'document', workItem: item.id }, as('developer')),
       ),
     ).toMatchObject({ status: 400 });
   });
 
-  it('is the only one who steers; everyone with a role reads', async () => {
+  it('are the only ones who steer; everyone with a role reads', async () => {
     const id = await project('approval-only');
     const item = await readyRequirement(id);
     await sync();
     const run = await runIn(item, 'awaiting-decision');
-    for (const user of ['viewer', 'approver', 'process-owner', 'administrator', 'auditor']) {
+    for (const user of ['viewer', 'reviewer', 'process-admin', 'system-admin', 'auditor']) {
       const { data } = await GET(`${RUNS}/Runs(${run.ID})`, as(user));
       expect(data.status, user).toBe('awaiting-decision');
       // The inner state of the engine is not part of what the service shows.
@@ -1107,6 +1124,16 @@ describe('a contributor (RUN-04)', () => {
       for (const action of ['pause', 'resume', 'cancel', 'retry']) {
         expect((await refused(steer(run, action, user))).status, `${user} ${action}`).toBe(403);
       }
+    }
+    // The run is at the requirement: it is the requirement engineers', not the developers'.
+    expect(
+      (await GET(`${RUNS}/Runs(${run.ID})?$select=steeredBy,askedOf`, as('viewer'))).data,
+    ).toMatchObject({ steeredBy: 'RequirementEngineer', askedOf: 'RequirementEngineer' });
+    for (const action of ['pause', 'resume', 'cancel', 'retry']) {
+      expect(await refused(steer(run, action, 'developer')), action).toEqual({
+        status: 403,
+        message: 'In the stage "approval" this needs the role RequirementEngineer.',
+      });
     }
     expect((await refused(GET(`${RUNS}/Runs`, as('mallory')))).status).toBe(401);
     // Nobody decides a gate through this service.
@@ -1121,8 +1148,8 @@ describe('a contributor (RUN-04)', () => {
 });
 
 describe('the queue', () => {
-  it('is visible to administrators, without the content of its messages', async () => {
-    const { data } = await GET('/odata/v4/admin/QueueMessages', as('administrator'));
+  it('is visible to system admins, without the content of its messages', async () => {
+    const { data } = await GET('/odata/v4/admin/QueueMessages', as('system-admin'));
     expect(Array.isArray(data.value)).toBe(true);
     for (const message of data.value) expect(message.msg).toBeUndefined();
     expect((await refused(GET('/odata/v4/admin/QueueMessages', as('viewer')))).status).toBe(403);

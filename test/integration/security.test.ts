@@ -22,7 +22,7 @@ const { test, sql } = backend();
 (cds.env as unknown as { ecf: { ui?: { folder: string } } }).ecf.ui = { folder: ui };
 const { GET, POST, PATCH, PUT, DELETE } = test;
 
-const ROLES = ['viewer', 'contributor', 'approver', 'process-owner', 'administrator', 'auditor'];
+const ROLES = ['viewer', 'developer', 'reviewer', 'process-admin', 'system-admin', 'auditor'];
 const ANY = { validateStatus: () => true, maxRedirects: 0 };
 
 interface Service {

@@ -3,15 +3,18 @@ using {ecf} from '../../db/schema';
 /**
  * Runs for the people who follow and steer them (requirements 7.3).
  *
- * Everyone with a role of ECF reads. A contributor starts, pauses, resumes, cancels and retries
- * (RUN-04). Nobody decides a gate here: a decision comes through the channel the template names.
+ * Everyone with a role of ECF reads. Those whose turn it is steer a run: requirement engineers
+ * while it works on the requirement alone, developers from the first stage that leaves it
+ * (RUN-04, D61). Nobody decides a gate here: a decision comes through the channel the template
+ * names.
  */
 @requires: [
   'Viewer',
-  'Contributor',
-  'Approver',
-  'ProcessOwner',
-  'Administrator',
+  'RequirementEngineer',
+  'Developer',
+  'Reviewer',
+  'ProcessAdmin',
+  'SystemAdmin',
   'Auditor'
 ]
 service RunService {
@@ -41,14 +44,13 @@ service RunService {
         when 'stopped'           then 'Stopped'
         else status
       end                               as statusText  : String(40),
-      /** The role of the people who can do that. */
-      case status
-        when 'awaiting-decision' then 'Approver'
-        when 'awaiting-start'    then 'Contributor'
-        when 'awaiting-change'   then 'Contributor'
-        when 'failed'            then 'Contributor'
-        when 'paused'            then 'Contributor'
-      end                               as askedOf     : String(20),
+      /** The role of the people who can do that, as people read it. */
+      case askedOf
+        when 'RequirementEngineer' then 'Requirement Engineer'
+        when 'ProcessAdmin'        then 'Process Admin'
+        when 'SystemAdmin'         then 'System Admin'
+        else askedOf
+      end                               as askedOfText : String(30),
       case
         when status in ('awaiting-start', 'awaiting-decision', 'awaiting-change', 'failed', 'paused')
         then true else false
@@ -85,14 +87,16 @@ service RunService {
       activeKey
     }
     actions {
-      @requires: 'Contributor'
+      // Pause, resume, cancel and retry are for the role that steers the run where it is; the
+      // service refuses the other of the two.
+      @requires: ['RequirementEngineer', 'Developer']
       action pause()      returns Runs;
-      @requires: 'Contributor'
+      @requires: ['RequirementEngineer', 'Developer']
       action resume()     returns Runs;
-      @requires: 'Contributor'
+      @requires: ['RequirementEngineer', 'Developer']
       action cancel()     returns Runs;
       /** Runs the failed step again, as a new attempt. */
-      @requires: 'Contributor'
+      @requires: ['RequirementEngineer', 'Developer']
       action retry()      returns Runs;
       /**
        * Starts the stage the run waits in, for a stage that needs an accountable person. Whoever
@@ -104,21 +108,21 @@ service RunService {
        * Attaches a pull request of the project's repository to the run: the one its code review
        * reviews and its gates wait for, also one a person wrote (COD-03). A run has one.
        */
-      @requires: 'Contributor'
+      @requires: 'Developer'
       action attachPullRequest(number : Integer not null) returns Runs;
       /**
        * Names the transport request for the work item of the run in a system of its project:
        * the one Cloud ALM created for the feature, or one a person chose (DEP-07). `role` says
        * in which system: `development` when not given, or `sandbox`.
        */
-      @requires: 'Contributor'
+      @requires: 'Developer'
       action nameTransport(request : String(20) not null, role : String(12)) returns Runs;
 
       /**
        * Names the feature of Cloud ALM this run works for, among those linked to its
        * requirement, by its display id. Needed when several are linked.
        */
-      @requires: 'Contributor'
+      @requires: 'Developer'
       action nameFeature(feature : String(40) not null) returns Runs;
       /**
        * The change of the run for the diff view: the files of its pull request at the reviewed
@@ -187,7 +191,7 @@ service RunService {
    * Starts a run for a work item by hand, with the template that is active for it: for a work
    * item that was in its state before ECF looked, or whose run has ended.
    */
-  @requires: 'Contributor'
+  @requires: ['RequirementEngineer', 'Developer']
   action start(kind : String(10) not null, workItem : String(36) not null) returns Runs;
 
   /** The projects of the installation, by name, for the lists of runs. */
@@ -439,11 +443,18 @@ service RunService {
             when r.status = 'awaiting-start'    then 'Start the stage'
             when r.status = 'paused'            then 'Resume the run'
           end                                        as asked       : String(40),
+          /** The role of the people who can do that (the run records it). */
           case
             when p.past = true then null
-            when r.status = 'awaiting-decision' then 'Approver'
-            when r.status in ('awaiting-change', 'failed', 'awaiting-start', 'paused') then 'Contributor'
+            else r.askedOf
           end                                        as askedOf     : String(20),
+          case
+            when p.past = true then null
+            when r.askedOf = 'RequirementEngineer' then 'Requirement Engineer'
+            when r.askedOf = 'ProcessAdmin'        then 'Process Admin'
+            when r.askedOf = 'SystemAdmin'         then 'System Admin'
+            else r.askedOf
+          end                                        as askedOfText : String(30),
           // Filled for each read.
           virtual null                               as title       : String(600),
           virtual null                               as runUrl      : String(200)

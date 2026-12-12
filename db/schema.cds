@@ -77,8 +77,8 @@ entity Projects {
 }
 
 /**
- * An account of the git provider and the person of ECF it belongs to (requirement GOV-11). An
- * administrator maintains the mapping. A review in a pull request counts as a decision only from
+ * An account of the git provider and the person of ECF it belongs to (requirement GOV-11). A
+ * system admin maintains the mapping. A review in a pull request counts as a decision only from
  * an account that is here, with the roles written here.
  */
 entity GitAccounts {
@@ -88,7 +88,7 @@ entity GitAccounts {
       login     : String(100) not null;
       /** The person in ECF, as the sign-in names them. Personal data. */
       person    : String(255) not null;
-      /** The roles of ECF this person holds, separated by commas, as the administrator confirms them. */
+      /** The roles of ECF this person holds, separated by commas, as the system admin confirms them. */
       roles     : String(200) not null;
       mappedAt  : Timestamp   not null;
       mappedBy  : String(255) not null;
@@ -417,6 +417,16 @@ entity Runs {
       changedAt   : Timestamp;
       /** The person accountable for the stage the run is in (GOV-04). Personal data. */
       accountable : String(255);
+      /**
+       * The role that steers the run where it is: `RequirementEngineer` while it works on the
+       * requirement alone, `Developer` from the first stage that leaves it (D61).
+       */
+      steeredBy   : String(20)  not null default 'Developer';
+      /**
+       * The role of the people who can do what the run waits for: the one the template names
+       * for a start or an approval, otherwise the one that steers. Empty when it waits for nobody.
+       */
+      askedOf     : String(20);
       stages      : Composition of many StageInstances on stages.run = $self;
       steps       : Composition of many StepExecutions on steps.run = $self;
       history     : Composition of many RunEvents on history.run = $self;
@@ -656,7 +666,7 @@ entity RunFeatures {
       title            : String(600) not null;
       /**
        * `created`: ECF created it for the requirement. `taken`: a person had linked it.
-       * `named`: a contributor chose it among several. `itself`: the run is for a feature.
+       * `named`: a developer chose it among several. `itself`: the run is for a feature.
        */
       origin           : String(10)  not null;
       setAt            : Timestamp   not null;
@@ -764,7 +774,7 @@ entity DeployedObjects {
 
 /**
  * The transport request of a work item in a system (requirement DEP-07): created by ECF, or
- * named by a contributor, for example the one Cloud ALM created for the feature. A work item
+ * named by a developer, for example the one Cloud ALM created for the feature. A work item
  * keeps it over its runs while it is open.
  */
 entity WorkItemTransports {
@@ -779,7 +789,7 @@ entity WorkItemTransports {
       setBy    : String(255) not null;
 }
 
-/** Settings of the installation that an administrator changes while it runs. */
+/** Settings of the installation that a system admin changes while it runs. */
 entity Settings {
   key name      : String(60);
       value     : String(500) not null;

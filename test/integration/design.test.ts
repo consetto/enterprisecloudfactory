@@ -46,7 +46,7 @@ start:
   when: { field: tags, becomes: ecf-feature }
 stages:
   - id: design
-    accountable: { from: assignee, role: Contributor }
+    accountable: { from: assignee, role: Developer }
     steps:
       - id: draft
         type: agent
@@ -59,10 +59,10 @@ stages:
         artifact: { store: git, path: "docs/design/{workItem.displayId}.md" }
         limits: { time: 10m, cost: 2.00, turns: 10 }
     gate:
-      approval: { channel: pull-request, by: Approver }
+      approval: { channel: pull-request, by: Reviewer }
       onReject: stop
   - id: implementation
-    accountable: { from: assignee, role: Contributor }
+    accountable: { from: assignee, role: Developer }
     steps:
       - id: generate
         type: agent
@@ -74,7 +74,7 @@ stages:
         limits: { time: 10m, cost: 2.00, turns: 30 }
   - id: approval
     gate:
-      approval: { channel: pull-request, by: Approver }
+      approval: { channel: pull-request, by: Reviewer }
 `;
 const FILES = {
   'roles/architect.md': 'You are a solution architect for one work item.',
@@ -191,16 +191,16 @@ async function started(options: { beforeStart?: () => void; wait?: string } = {}
   counter += 1;
   const projectId = `00000000-0000-0000-0010-${String(counter).padStart(12, '0')}`;
   port.projects.set(projectId, { id: projectId, name: `Project ${counter}` });
-  await POST(`${ADMIN}/connectProject`, { projectId }, as('administrator'));
+  await POST(`${ADMIN}/connectProject`, { projectId }, as('system-admin'));
   await POST(
     `${ADMIN}/Projects('${projectId}')/connectRepository`,
     { repository: REPOSITORY },
-    as('administrator'),
+    as('system-admin'),
   );
   await POST(
     `${ADMIN}/Projects('${projectId}')/nameSapSystem`,
     { system: 'A4H' },
-    as('administrator'),
+    as('system-admin'),
   );
   templates.put('feature', TEMPLATE, FILES);
   const item: WorkItem = {
@@ -218,7 +218,7 @@ async function started(options: { beforeStart?: () => void; wait?: string } = {}
   await POST(
     '/odata/v4/template/activate',
     { project: projectId, template: 'feature' },
-    as('process-owner'),
+    as('process-admin'),
   );
   port.put({
     ...item,
@@ -229,7 +229,7 @@ async function started(options: { beforeStart?: () => void; wait?: string } = {}
   await handleTransitions(port);
   const waiting = await runOf(item, 'awaiting-start', 'design');
   options.beforeStart?.();
-  await POST(`${RUNS}/Runs(${waiting.ID})/startStage`, {}, as('contributor'));
+  await POST(`${RUNS}/Runs(${waiting.ID})/startStage`, {}, as('developer'));
   await runOf(item, options.wait ?? 'awaiting-decision');
   const path = `docs/design/${item.displayId}.md`;
   const branch = `ecf/${item.displayId}-positions-of-an-order-design`;
@@ -287,8 +287,8 @@ beforeEach(async () => {
   );
   await POST(
     `${ADMIN}/mapGitAccount`,
-    { accountId: '101', login: 'architect', person: 'architect', roles: ['Approver'] },
-    as('administrator'),
+    { accountId: '101', login: 'architect', person: 'architect', roles: ['Reviewer'] },
+    as('system-admin'),
   );
 });
 
@@ -353,7 +353,7 @@ describe('the draft of a design by an agent', () => {
     expect(file).toContain('## Authorisations\n\nNone. The method reads what it is given.');
     expect(commit?.message.split('\n')[0]).toBe(`${item.displayId}: Design`);
     expect(commit?.message).toContain('Generated-By: claude-opus-5-5 (Claude)');
-    expect(commit?.message).toContain('Accountable: contributor');
+    expect(commit?.message).toContain('Accountable: developer');
 
     expect(git.opened).toHaveLength(1);
     const pull = git.pulls.get(git.opened[0]?.number as number);
@@ -386,7 +386,7 @@ describe('the draft of a design by an agent', () => {
       base: BASE,
       commit: commit?.commit,
       system: { label: 'A4H', lookups: 0 },
-      accountable: 'contributor',
+      accountable: 'developer',
     });
     const [step] = await rows(
       `SELECT state, outputs FROM ecf_StepExecutions WHERE run_ID = '${run.ID}' AND step = 'draft'`,
@@ -411,7 +411,7 @@ describe('the draft of a design by an agent', () => {
     expect(git.commits).toEqual([]);
     expect(agent.tasks).toHaveLength(1);
 
-    await POST(`${RUNS}/Runs(${run.ID})/retry`, {}, as('contributor'));
+    await POST(`${RUNS}/Runs(${run.ID})/retry`, {}, as('developer'));
     await runOf(item, 'awaiting-decision', 'design');
     // The answer of the first attempt was kept: the second commits it and asks nobody.
     expect(agent.tasks).toHaveLength(1);
@@ -475,7 +475,7 @@ describe('the pull request of a design', () => {
 
     // The code: a job that is told of the approved design, on a branch of its own.
     const waiting = await runOf(item, 'awaiting-start', 'implementation');
-    await POST(`${RUNS}/Runs(${waiting.ID})/startStage`, {}, as('contributor'));
+    await POST(`${RUNS}/Runs(${waiting.ID})/startStage`, {}, as('developer'));
     const job = await until(async () => {
       const found = await rows(
         `SELECT * FROM ecf_RunnerJobs WHERE run_ID = '${run.ID}' AND state = 'started'`,
@@ -629,7 +629,7 @@ describe('code written to a design', () => {
     });
     await readPullRequests(git);
     const waiting = await runOf(item, 'awaiting-start', 'implementation');
-    await POST(`${RUNS}/Runs(${waiting.ID})/startStage`, {}, as('contributor'));
+    await POST(`${RUNS}/Runs(${waiting.ID})/startStage`, {}, as('developer'));
     await runOf(item, 'failed');
     expect(await reasonOf(waiting.ID)).toContain(
       `The template names the approved design docs/design/${item.displayId}.md, and the commit`,

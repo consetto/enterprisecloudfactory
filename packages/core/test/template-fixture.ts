@@ -36,7 +36,7 @@ export const abapFeature: Template = {
     },
     {
       id: 'design',
-      accountable: { from: 'assignee', role: 'Contributor' },
+      accountable: { from: 'assignee', role: 'Developer' },
       steps: [
         {
           id: 'draft',
@@ -49,7 +49,7 @@ export const abapFeature: Template = {
           limits: { time: '30m', cost: 5 },
         },
       ],
-      gate: { approval: { channel: 'pull-request', by: 'Approver', count: 1 }, onReject: 'stop' },
+      gate: { approval: { channel: 'pull-request', by: 'Reviewer', count: 1 }, onReject: 'stop' },
     },
     {
       id: 'feature',
@@ -57,7 +57,7 @@ export const abapFeature: Template = {
     },
     {
       id: 'implementation',
-      accountable: { from: 'assignee', role: 'Contributor' },
+      accountable: { from: 'assignee', role: 'Developer' },
       maxRounds: 3,
       steps: [
         {
@@ -102,7 +102,7 @@ export const abapFeature: Template = {
       ],
       gate: { onReject: { returnTo: 'implementation' } },
     },
-    { id: 'approval', gate: { approval: { channel: 'pull-request', by: 'Approver' } } },
+    { id: 'approval', gate: { approval: { channel: 'pull-request', by: 'Reviewer' } } },
   ],
 };
 

@@ -54,11 +54,11 @@ start:
 stages:
   - id: approval
     gate:
-      approval: { channel: pull-request, by: Approver }
+      approval: { channel: pull-request, by: Reviewer }
       onReject: stop
 `;
 const IN_CLOUD_ALM = MERGE_GATE.replace('merge-gate', 'in-cloud-alm').replace(
-  '{ channel: pull-request, by: Approver }',
+  '{ channel: pull-request, by: Reviewer }',
   '{ channel: cloud-alm, field: approvalState, approved: APPROVED }',
 );
 
@@ -109,12 +109,12 @@ async function runAtGate(template = 'merge-gate', repository: string | null = RE
   counter += 1;
   const projectId = `00000000-0000-0000-0006-${String(counter).padStart(12, '0')}`;
   port.projects.set(projectId, { id: projectId, name: `Project ${counter}` });
-  await POST(`${ADMIN}/connectProject`, { projectId }, as('administrator'));
+  await POST(`${ADMIN}/connectProject`, { projectId }, as('system-admin'));
   if (repository !== null) {
     await POST(
       `${ADMIN}/Projects('${projectId}')/connectRepository`,
       { repository },
-      as('administrator'),
+      as('system-admin'),
     );
   }
   const item: WorkItem = {
@@ -128,7 +128,7 @@ async function runAtGate(template = 'merge-gate', repository: string | null = RE
   };
   port.put(item);
   await readAllProjects(port);
-  await POST('/odata/v4/template/activate', { project: projectId, template }, as('process-owner'));
+  await POST('/odata/v4/template/activate', { project: projectId, template }, as('process-admin'));
   port.put({
     ...item,
     fields: { ...item.fields, approvalState: 'READY_4_APPR' },
@@ -147,7 +147,7 @@ const runOf = (workItem: string, status: string) =>
     return run?.status === status && run;
   }, `a run of ${workItem} that is ${status}`);
 
-const attach = (run: Run, number: number, user = 'contributor') =>
+const attach = (run: Run, number: number, user = 'developer') =>
   POST(`${RUNS}/Runs(${run.ID})/attachPullRequest`, { number }, as(user));
 
 async function refused(request: Promise<unknown>) {
@@ -159,11 +159,11 @@ async function refused(request: Promise<unknown>) {
   return { status: error.response.status, message: error.response.data?.error?.message };
 }
 
-const mapAccount = (accountId: number, person: string, roles = ['Approver']) =>
+const mapAccount = (accountId: number, person: string, roles = ['Reviewer']) =>
   POST(
     `${ADMIN}/mapGitAccount`,
     { accountId: String(accountId), login: `login-${accountId}`, person, roles },
-    as('administrator'),
+    as('system-admin'),
   );
 
 beforeEach(async () => {
@@ -190,14 +190,14 @@ beforeEach(async () => {
 });
 
 describe('the repository of a project', () => {
-  it('is connected by an administrator, with what ECF found about its branch', async () => {
+  it('is connected by a system admin, with what ECF found about its branch', async () => {
     const projectId = '00000000-0000-0000-0006-900000000001';
     port.projects.set(projectId, { id: projectId, name: 'Repository project' });
-    await POST(`${ADMIN}/connectProject`, { projectId }, as('administrator'));
+    await POST(`${ADMIN}/connectProject`, { projectId }, as('system-admin'));
     const { data } = await POST(
       `${ADMIN}/Projects('${projectId}')/connectRepository`,
       { repository: REPOSITORY },
-      as('administrator'),
+      as('system-admin'),
     );
     expect(data).toMatchObject({
       repository: REPOSITORY,
@@ -214,7 +214,7 @@ describe('the repository of a project', () => {
       `SELECT actorId, details FROM ecf_AuditEvents
         WHERE action = 'project.repository-connected' AND subjectId = '${projectId}'`,
     );
-    expect(audit?.actorid).toBe('administrator');
+    expect(audit?.actorid).toBe('system-admin');
     expect(JSON.parse(audit?.details)).toEqual({
       repository: REPOSITORY,
       before: null,
@@ -234,7 +234,7 @@ describe('the repository of a project', () => {
     const again = await POST(
       `${ADMIN}/Projects('${projectId}')/connectRepository`,
       { repository: REPOSITORY },
-      as('administrator'),
+      as('system-admin'),
     );
     expect(again.data).toMatchObject({
       protectionKnown: true,
@@ -248,7 +248,7 @@ describe('the repository of a project', () => {
     const other = await POST(
       `${ADMIN}/Projects('${projectId}')/connectRepository`,
       { repository: REPOSITORY, branch: 'develop' },
-      as('administrator'),
+      as('system-admin'),
     );
     expect(other.data).toMatchObject({ branch: 'develop' });
     expect(await rows(`SELECT branch FROM ecf_Projects WHERE ID = '${projectId}'`)).toEqual([
@@ -260,7 +260,7 @@ describe('the repository of a project', () => {
         POST(
           `${ADMIN}/Projects('${projectId}')/connectRepository`,
           { repository: REPOSITORY, branch: 'nowhere' },
-          as('administrator'),
+          as('system-admin'),
         ),
       ),
     ).toEqual({ status: 400, message: `${REPOSITORY} has no branch "nowhere".` });
@@ -269,7 +269,7 @@ describe('the repository of a project', () => {
     await POST(
       `${ADMIN}/Projects('${projectId}')/connectRepository`,
       { repository: '' },
-      as('administrator'),
+      as('system-admin'),
     );
     expect(await rows(`SELECT repository FROM ecf_Projects WHERE ID = '${projectId}'`)).toEqual([
       { repository: null },
@@ -279,15 +279,15 @@ describe('the repository of a project', () => {
   it('is not connected when ECF does not reach it, and not by someone else', async () => {
     const projectId = '00000000-0000-0000-0006-900000000002';
     port.projects.set(projectId, { id: projectId, name: 'Second project' });
-    await POST(`${ADMIN}/connectProject`, { projectId }, as('administrator'));
+    await POST(`${ADMIN}/connectProject`, { projectId }, as('system-admin'));
     const connect = (repository: string, user: string) =>
       POST(`${ADMIN}/Projects('${projectId}')/connectRepository`, { repository }, as(user));
-    expect(await refused(connect('consetto/elsewhere', 'administrator'))).toEqual({
+    expect(await refused(connect('consetto/elsewhere', 'system-admin'))).toEqual({
       status: 400,
       message:
         'GitHub does not let ECF work with "consetto/elsewhere": The GitHub App of ECF is not installed on the repository consetto/elsewhere.',
     });
-    expect((await refused(connect(REPOSITORY, 'process-owner'))).status).toBe(403);
+    expect((await refused(connect(REPOSITORY, 'process-admin'))).status).toBe(403);
     expect(await rows(`SELECT repository FROM ecf_Projects WHERE ID = '${projectId}'`)).toEqual([
       { repository: null },
     ]);
@@ -295,14 +295,14 @@ describe('the repository of a project', () => {
 });
 
 describe('the accounts of the git provider', () => {
-  it('are mapped to persons by an administrator, with roles that exist', async () => {
-    const { data } = await mapAccount(101, 'anna@example.com', ['Approver', 'Contributor']);
+  it('are mapped to persons by a system admin, with roles that exist', async () => {
+    const { data } = await mapAccount(101, 'anna@example.com', ['Reviewer', 'Developer']);
     expect(data).toMatchObject({
       accountId: '101',
       login: 'login-101',
       person: 'anna@example.com',
-      roles: 'Approver,Contributor',
-      mappedBy: 'administrator',
+      roles: 'Developer,Reviewer',
+      mappedBy: 'system-admin',
     });
     expect(await refused(mapAccount(102, 'ben@example.com', ['Owner']))).toEqual({
       status: 400,
@@ -314,17 +314,17 @@ describe('the accounts of the git provider', () => {
         await refused(
           POST(
             `${ADMIN}/mapGitAccount`,
-            { accountId: '103', login: 'x', person: 'x', roles: ['Approver'] },
-            as('approver'),
+            { accountId: '103', login: 'x', person: 'x', roles: ['Reviewer'] },
+            as('reviewer'),
           ),
         )
       ).status,
     ).toBe(403);
 
-    await POST(`${ADMIN}/unmapGitAccount`, { accountId: '101' }, as('administrator'));
+    await POST(`${ADMIN}/unmapGitAccount`, { accountId: '101' }, as('system-admin'));
     expect(await rows('SELECT accountId FROM ecf_GitAccounts')).toEqual([]);
     expect(
-      (await refused(POST(`${ADMIN}/unmapGitAccount`, { accountId: '101' }, as('administrator'))))
+      (await refused(POST(`${ADMIN}/unmapGitAccount`, { accountId: '101' }, as('system-admin'))))
         .status,
     ).toBe(404);
     const actions = await rows(
@@ -352,7 +352,7 @@ describe('a gate that a pull request decides', () => {
         branch: 'feature/12',
         state: 'open',
         headcommit: HEAD,
-        attachedby: 'contributor',
+        attachedby: 'developer',
       },
     ]);
 
@@ -361,7 +361,7 @@ describe('a gate that a pull request decides', () => {
     const note = async () =>
       (await rows(`SELECT note FROM ecf_RunPullRequests WHERE run_ID = '${run.ID}'`))[0]?.note;
     expect(await note()).toBe(
-      'The pull request is open; 0 of 1 approvals for the commit b1e2d3c come from accounts mapped to a person with the role Approver.',
+      'The pull request is open; 0 of 1 approvals for the commit b1e2d3c come from accounts mapped to a person with the role Reviewer.',
     );
 
     // Merged with the approval of an account nobody mapped: that is no decision ECF can name.
@@ -471,7 +471,7 @@ describe('a gate that a pull request decides', () => {
     await POST(
       `${ADMIN}/Projects('${without.projectId}')/connectRepository`,
       { repository: '' },
-      as('administrator'),
+      as('system-admin'),
     );
     expect(await refused(attach(without.run, 18))).toEqual({
       status: 409,
@@ -500,16 +500,16 @@ describe('the templates of a project with a repository', () => {
     counter += 1;
     const projectId = `00000000-0000-0000-0006-8${String(counter).padStart(11, '0')}`;
     port.projects.set(projectId, { id: projectId, name: `Template project ${counter}` });
-    await POST(`${ADMIN}/connectProject`, { projectId }, as('administrator'));
+    await POST(`${ADMIN}/connectProject`, { projectId }, as('system-admin'));
     await POST(
       `${ADMIN}/Projects('${projectId}')/connectRepository`,
       { repository: REPOSITORY },
-      as('administrator'),
+      as('system-admin'),
     );
     return projectId;
   }
   const activate = (projectId: string, template: string) =>
-    POST(`${TEMPLATES}/activate`, { project: projectId, template }, as('process-owner'));
+    POST(`${TEMPLATES}/activate`, { project: projectId, template }, as('process-admin'));
 
   it('are those under .ecf/templates/ at the head of its branch, with their files', async () => {
     const projectId = await project();
@@ -521,13 +521,13 @@ describe('the templates of a project with a repository', () => {
     });
     const { data: available } = await GET(
       `${TEMPLATES}/available(project='${projectId}')`,
-      as('process-owner'),
+      as('process-admin'),
     );
     expect(available.value).toEqual(['from-git']);
     const { data: checked } = await POST(
       `${TEMPLATES}/check`,
       { template: 'from-git', project: projectId },
-      as('process-owner'),
+      as('process-admin'),
     );
     expect(checked).toMatchObject({ template: 'from-git', valid: true, problems: [] });
 
@@ -551,7 +551,7 @@ describe('the templates of a project with a repository', () => {
     repositoryHolds({ 'README.md': '# Nothing that governs' });
     const { data } = await GET(
       `${TEMPLATES}/available(project='${projectId}')`,
-      as('process-owner'),
+      as('process-admin'),
     );
     expect(data.value).toEqual(['in-cloud-alm', 'merge-gate']);
   });
@@ -582,7 +582,7 @@ describe('the templates of a project with a repository', () => {
   it('need a repository only where a pull request decides', async () => {
     const plain = '00000000-0000-0000-0006-899999999999';
     port.projects.set(plain, { id: plain, name: 'Without a repository' });
-    await POST(`${ADMIN}/connectProject`, { projectId: plain }, as('administrator'));
+    await POST(`${ADMIN}/connectProject`, { projectId: plain }, as('system-admin'));
     const error = (await activate(plain, 'merge-gate').catch((reason: unknown) => reason)) as {
       response: { status: number; data: { error: { details?: { message: string }[] } } };
     };

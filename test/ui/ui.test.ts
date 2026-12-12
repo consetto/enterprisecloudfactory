@@ -45,7 +45,7 @@ stages:
       onReject: { returnTo: review, after: commit }
   - id: approval
     gate:
-      approval: { channel: pull-request, by: Approver }
+      approval: { channel: pull-request, by: Reviewer }
 `;
 
 const port = new FakeWorkItems();
@@ -68,11 +68,11 @@ async function run(title: string, checks: 'passed' | 'fail'): Promise<Run> {
   counter += 1;
   const projectId = `00000000-0000-0000-0014-${String(counter).padStart(12, '0')}`;
   port.projects.set(projectId, { id: projectId, name: `Project ${counter}` });
-  await POST('/odata/v4/admin/connectProject', { projectId }, as('administrator'));
+  await POST('/odata/v4/admin/connectProject', { projectId }, as('system-admin'));
   await POST(
     `/odata/v4/admin/Projects('${projectId}')/connectRepository`,
     { repository: REPOSITORY },
-    as('administrator'),
+    as('system-admin'),
   );
   templates.put('views', TEMPLATE, { 'roles/reviewer.md': 'You review.' });
   const item: WorkItem = {
@@ -89,7 +89,7 @@ async function run(title: string, checks: 'passed' | 'fail'): Promise<Run> {
   await POST(
     '/odata/v4/template/activate',
     { project: projectId, template: 'views' },
-    as('process-owner'),
+    as('process-admin'),
   );
   port.put({
     ...item,
@@ -137,7 +137,7 @@ async function run(title: string, checks: 'passed' | 'fail'): Promise<Run> {
   await POST(
     `${RUNS}/Runs(${waiting.ID})/attachPullRequest`,
     { number: 500 + counter },
-    as('contributor'),
+    as('developer'),
   );
   const reached = await found(checks === 'passed' ? 'awaiting-decision' : 'failed');
   if (checks === 'fail') {
@@ -186,39 +186,48 @@ afterAll(async () => {
 
 describe('the UI of ECF in a browser', () => {
   it('starts with a tile per area, and shows each person the runs that wait for them', async () => {
-    const approver = await signedIn('approver');
-    await approver.page.goto(`${base}/ui/`);
+    const asReviewer = await signedIn('reviewer');
+    await asReviewer.page.goto(`${base}/ui/`);
     // The home page: what waits for me, and what waits at all.
-    const work = approver.page.locator('.sapMGT').filter({ hasText: 'My work' });
+    const work = asReviewer.page.locator('.sapMGT').filter({ hasText: 'My work' });
     await work.getByText('2 waiting in all').waitFor();
     expect(await work.locator('.sapMNC').getAttribute('aria-label')).toMatch(/^1\b/);
-    await approver.page
+    await asReviewer.page
       .locator('.sapMGT')
       .filter({ hasText: 'Runs' })
       .getByText('1 failed')
       .waitFor();
     await work.click();
-    await approver.page.getByText('For me (1)').waitFor();
-    await approver.page.getByText('Net amount of an invoice').first().waitFor();
-    expect(await approver.page.getByText('Tax of an order').count()).toBe(0);
-    await approver.page.getByText('All waiting (2)').click();
-    await approver.page.getByText('Tax of an order').first().waitFor();
+    await asReviewer.page.getByText('For me (1)').waitFor();
+    await asReviewer.page.getByText('Net amount of an invoice').first().waitFor();
+    expect(await asReviewer.page.getByText('Tax of an order').count()).toBe(0);
+    await asReviewer.page.getByText('All waiting (2)').click();
+    await asReviewer.page.getByText('Tax of an order').first().waitFor();
     // Who is signed in, in the menu of the person.
-    await approver.page.locator('.ecfUser').click();
-    await approver.page.getByText('approver', { exact: true }).waitFor();
-    await approver.page.getByText('Approver', { exact: true }).waitFor();
-    await approver.context.close();
+    await asReviewer.page.locator('.ecfUser').click();
+    await asReviewer.page.getByText('reviewer', { exact: true }).waitFor();
+    await asReviewer.page.getByText('Reviewer', { exact: true }).waitFor();
+    await asReviewer.context.close();
 
-    const contributor = await signedIn('contributor');
-    await contributor.page.goto(`${base}/ui/#/Work`);
-    await contributor.page.getByText('For me (1)').waitFor();
-    await contributor.page.getByText('Tax of an order').filter({ visible: true }).first().waitFor();
-    await contributor.page
+    const developer = await signedIn('developer');
+    await developer.page.goto(`${base}/ui/#/Work`);
+    await developer.page.getByText('For me (1)').waitFor();
+    await developer.page.getByText('Tax of an order').filter({ visible: true }).first().waitFor();
+    await developer.page
       .getByText('Repair the failed step')
       .filter({ visible: true })
       .first()
       .waitFor();
-    await contributor.context.close();
+    await developer.context.close();
+
+    // Both runs are in git from their first stage: nothing waits for a requirement engineer,
+    // whose role the menu names as people read it.
+    const engineer = await signedIn('requirement-engineer');
+    await engineer.page.goto(`${base}/ui/#/Work`);
+    await engineer.page.getByText('For me (0)').waitFor();
+    await engineer.page.locator('.ecfUser').click();
+    await engineer.page.getByText('Requirement Engineer', { exact: true }).waitFor();
+    await engineer.context.close();
   });
 
   it('keeps the theme a person chooses, and scopes every page to the project chosen', async () => {
@@ -295,7 +304,7 @@ describe('the UI of ECF in a browser', () => {
       `INSERT INTO ecf_Artifacts (ID, run_ID, stage, round, step, kind, content, hash, aiGenerated, createdAt) VALUES (gen_random_uuid(), '${approval.ID}', 'review', 1, 'look', 'requirement-review', '${review}', 'x', true, now())`,
     );
 
-    const { context, page } = await signedIn('approver');
+    const { context, page } = await signedIn('reviewer');
     await page.goto(`${base}/ui/`);
     const tile = page.locator('.sapMGT').filter({ hasText: 'Requirements' });
     await tile.getByText('2 in all').waitFor();
@@ -308,7 +317,7 @@ describe('the UI of ECF in a browser', () => {
     await page.getByText('As a clerk I want the net amount of an invoice.').waitFor();
     await page.getByText(/^Read from Cloud ALM on /).waitFor();
     await page.getByText('This waits for you.').waitFor();
-    await page.getByText('Waits for approval: Approver is asked to "Approve"').waitFor();
+    await page.getByText('Waits for approval: Reviewer is asked to "Approve"').waitFor();
     // The review, in words for people who are not technical.
     await page.getByText('Open points should be clarified first').waitFor();
     await page.getByText('How is the amount rounded?').waitFor();
@@ -394,7 +403,7 @@ describe('the UI of ECF in a browser', () => {
   });
 
   it('offers on the page of a run what the person may do now, and does it', async () => {
-    const { context, page } = await signedIn('contributor');
+    const { context, page } = await signedIn('developer');
     await page.goto(`${base}/runs/${repair.ID}`);
     await page.getByText('The model did not answer.').first().waitFor();
     await page.getByRole('button', { name: 'Run the step again' }).waitFor();
@@ -427,7 +436,7 @@ describe('the UI of ECF in a browser', () => {
   });
 
   it('tells a person at the bell what waits for them, and lets them switch that off', async () => {
-    const { context, page } = await signedIn('approver');
+    const { context, page } = await signedIn('reviewer');
     await page.goto(`${base}/ui/`);
     // One thing is new: the approval that waits.
     await page.locator('.ecfBell .sapMBadgeIndicator[data-badge="1"]').waitFor();
@@ -438,7 +447,7 @@ describe('the UI of ECF in a browser', () => {
     await until(
       async () =>
         (
-          (await GET(`${RUNS}/notifications()`, as('approver'))).data.value as { seen: boolean }[]
+          (await GET(`${RUNS}/notifications()`, as('reviewer'))).data.value as { seen: boolean }[]
         ).every((entry) => entry.seen),
       'the notifications to be noted as seen',
     );
@@ -452,7 +461,7 @@ describe('the UI of ECF in a browser', () => {
     await page.getByText('Something waits for me: an approval, a start, a change').click();
     await page.getByRole('button', { name: 'Save' }).click();
     await until(
-      async () => (await GET(`${RUNS}/me()`, as('approver'))).data.notifyWaiting === false,
+      async () => (await GET(`${RUNS}/me()`, as('reviewer'))).data.notifyWaiting === false,
       'the switch to be kept',
     );
     await page.locator('.ecfBell').click();
@@ -460,7 +469,7 @@ describe('the UI of ECF in a browser', () => {
     await context.close();
   });
 
-  it('lets an administrator set the installation up, and a process owner activate a template', async () => {
+  it('lets a system admin set the installation up, and a process admin activate a template', async () => {
     // Nobody else is offered the page, and the page says so to who opens it by its address.
     const viewer = await signedIn('viewer');
     await viewer.page.goto(`${base}/ui/`);
@@ -469,10 +478,10 @@ describe('the UI of ECF in a browser', () => {
       0,
     );
     await viewer.page.goto(`${base}/ui/#/Administration`);
-    await viewer.page.getByText('This page is for administrators and process owners.').waitFor();
+    await viewer.page.getByText('This page is for system admins and process admins.').waitFor();
     await viewer.context.close();
 
-    const { context, page } = await signedIn('administrator');
+    const { context, page } = await signedIn('system-admin');
     await page.goto(`${base}/ui/`);
     await page.locator('.sapMGT').filter({ hasText: 'Administration' }).click();
     await page.getByText('Connections of the installation').waitFor();
@@ -513,13 +522,13 @@ describe('the UI of ECF in a browser', () => {
     // Whose approval counts in a pull request.
     await page.getByRole('button', { name: 'Add account' }).click();
     const fields = dialog.locator('input');
-    await fields.nth(0).fill('octo-approver');
+    await fields.nth(0).fill('octo-reviewer');
     await fields.nth(1).fill('4711');
-    await fields.nth(2).fill('approver');
+    await fields.nth(2).fill('reviewer');
     await dialog.getByRole('button', { name: 'Save' }).click();
-    const account = page.locator('tr').filter({ hasText: 'octo-approver' });
+    const account = page.locator('tr').filter({ hasText: 'octo-reviewer' });
     await account.getByText('4711').waitFor();
-    await account.getByText('Approver', { exact: true }).waitFor();
+    await account.getByText('Reviewer', { exact: true }).waitFor();
     await account.getByRole('button').click();
     await page.locator('.sapMMessageBox').getByRole('button', { name: 'Remove' }).click();
     await account.waitFor({ state: 'detached' });
@@ -551,8 +560,8 @@ describe('the UI of ECF in a browser', () => {
     await page.getByText('Agents may run').waitFor();
     await context.close();
 
-    // A process owner sees the projects with their templates, checks one and activates it.
-    const owner = await signedIn('process-owner');
+    // A process admin sees the projects with their templates, checks one and activates it.
+    const owner = await signedIn('process-admin');
     await owner.page.goto(`${base}/ui/#/Administration`);
     const orders = owner.page.locator('tr').filter({ hasText: projectId });
     await orders.waitFor();
@@ -599,12 +608,12 @@ describe('the UI of ECF in a browser', () => {
     await page.getByText(new RegExp(`^${all} events verified on .* by auditor\\.`)).waitFor();
     await page.getByText(`of ${all}, newest first`).waitFor();
 
-    // What an administrator did a test before this one is in the record, and found by a search.
+    // What a system admin did a test before this one is in the record, and found by a search.
     await page.locator('.sapMSF input').fill('agents.');
     await page.locator('.sapMSF input').press('Enter');
     await page.getByText('Events (2 of 2, newest first)').waitFor();
     const stopped = page.locator('tr').filter({ hasText: 'agents.stopped' });
-    await stopped.getByText('administrator', { exact: true }).waitFor();
+    await stopped.getByText('system-admin', { exact: true }).waitFor();
     await stopped.getByText('agents.stopped').click();
     const event = page.locator('.sapMDialog');
     await event.getByText('Hash of the event before').waitFor();

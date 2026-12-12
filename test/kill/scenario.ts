@@ -138,31 +138,31 @@ export async function scenario(options: ScenarioOptions = {}): Promise<Told> {
     // that ECF has seen before anyone asks for its review.
     world.workItems.projects.set(PROJECT, { id: PROJECT, name: 'Orders' });
     world.change({});
-    await must(backend, '/odata/v4/admin/connectProject', 'administrator', { projectId: PROJECT });
+    await must(backend, '/odata/v4/admin/connectProject', 'system-admin', { projectId: PROJECT });
     await must(
       backend,
       `/odata/v4/admin/Projects('${PROJECT}')/connectRepository`,
-      'administrator',
+      'system-admin',
       {
         repository: REPOSITORY,
       },
     );
-    await must(backend, `/odata/v4/admin/Projects('${PROJECT}')/nameSapSystem`, 'administrator', {
+    await must(backend, `/odata/v4/admin/Projects('${PROJECT}')/nameSapSystem`, 'system-admin', {
       system: 'DEV',
       role: 'development',
     });
-    await must(backend, '/odata/v4/admin/mapGitAccount', 'administrator', {
+    await must(backend, '/odata/v4/admin/mapGitAccount', 'system-admin', {
       accountId: '101',
       login: 'architect',
       person: 'architect',
-      roles: ['Approver'],
+      roles: ['Reviewer'],
     });
     await until(
       async () => (await rows(`SELECT 1 FROM ecf_WorkItemStates WHERE ID = '${ITEM}'`)).length > 0,
       'the first reading of the requirement',
       world,
     );
-    await must(backend, '/odata/v4/template/activate', 'process-owner', {
+    await must(backend, '/odata/v4/template/activate', 'process-admin', {
       project: PROJECT,
       template: 'abap-feature',
     });
@@ -189,12 +189,12 @@ export async function scenario(options: ScenarioOptions = {}): Promise<Told> {
       }
       world.finishJobs();
       if (run?.status === 'awaiting-start') {
-        // A contributor starts the stage. A process that dies meanwhile is asked again.
+        // A developer starts the stage. A process that dies meanwhile is asked again.
         await call(
           backend,
           'POST',
           `/odata/v4/run/Runs(${run.id})/startStage`,
-          'contributor',
+          'developer',
           {},
         ).catch(() => undefined);
       } else if (run?.status === 'awaiting-decision' && run.stage === 'requirement-review') {

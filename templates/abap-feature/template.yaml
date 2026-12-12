@@ -17,13 +17,13 @@
 # can have the system's checks before the approval as well; the place is marked below.
 #
 # A run has one pull request at a time: the design's is merged before the code's is opened. A
-# contributor starts the design stage and the implementation stage, and answers for what the
+# developer starts the design stage and the implementation stage, and answers for what the
 # agents write there.
 #
 # What the installation needs: a key for the Claude API; the GitHub App with the repository of
 # the project; the two pipelines ECF delivers on the default branch of the repository, with a
 # model key as a secret; the manifest .ecf/manifest.yaml on the governing branch; the development
-# system of the project, named by an administrator. Adapt the files next to this one to your
+# system of the project, named by a system admin. Adapt the files next to this one to your
 # project.
 schema: ecf/template/v1
 id: abap-feature
@@ -64,7 +64,7 @@ stages:
 
   - id: design
     name: Technical design
-    accountable: { from: assignee, role: Contributor }
+    accountable: { from: assignee, role: Developer }
     steps:
       - id: draft
         name: Draft the design
@@ -86,13 +86,13 @@ stages:
     # Merging the pull request of the design approves it. Reviewers comment on its lines or
     # change the file there first. Closing it without a merge stops the run.
     gate:
-      approval: { channel: pull-request, by: Approver, count: 1 }
+      approval: { channel: pull-request, by: Reviewer, count: 1 }
       onReject: stop
       timeLimit: 14d
 
   # The feature in Cloud ALM the run works for: transport requests and deployments hang on
   # features there. ECF takes the one a person linked to the requirement, or creates one from the
-  # approved design and links it. With several linked features a contributor names one.
+  # approved design and links it. With several linked features a developer names one.
   - id: feature
     name: Feature in Cloud ALM
     steps:
@@ -103,7 +103,7 @@ stages:
 
   - id: implementation
     name: Implementation by an agent
-    accountable: { from: assignee, role: Contributor }
+    accountable: { from: assignee, role: Developer }
     maxRounds: 3
     steps:
       - id: generate
@@ -177,13 +177,13 @@ stages:
   - id: approval
     name: Approval in the pull request
     gate:
-      approval: { channel: pull-request, by: Approver, count: 1 }
+      approval: { channel: pull-request, by: Reviewer, count: 1 }
       onReject: stop
       timeLimit: 14d
 
   # The approved code goes into the development system: only the commit that people approved and
   # merged, on a transport request of the work item. ECF creates the request (transport: ecf),
-  # or a contributor names the one Cloud ALM created for the feature (transport: cloud-alm).
+  # or a developer names the one Cloud ALM created for the feature (transport: cloud-alm).
   # Once the code is on the request, ECF sets the feature of the run to "in implementation".
   - id: delivery
     name: Deployment to the development system

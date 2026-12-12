@@ -66,7 +66,7 @@ ${step}
       onReject: { returnTo: check, after: commit }
   - id: approval
     gate:
-      approval: { channel: pull-request, by: Approver }
+      approval: { channel: pull-request, by: Reviewer }
 `;
 /** A sandbox check, the approval, and then the deployment of what was approved. */
 const AFTER_APPROVAL = `schema: ecf/template/v1
@@ -87,7 +87,7 @@ stages:
       onReject: { returnTo: check, after: commit }
   - id: approval
     gate:
-      approval: { channel: pull-request, by: Approver }
+      approval: { channel: pull-request, by: Reviewer }
   - id: delivery
     steps:
       - id: deliver
@@ -166,14 +166,14 @@ async function run(
   counter += 1;
   const projectId = `00000000-0000-0000-0008-${String(counter).padStart(12, '0')}`;
   port.projects.set(projectId, { id: projectId, name: `Project ${counter}` });
-  await POST(`${ADMIN}/connectProject`, { projectId }, as('administrator'));
+  await POST(`${ADMIN}/connectProject`, { projectId }, as('system-admin'));
   await POST(
     `${ADMIN}/Projects('${projectId}')/connectRepository`,
     { repository: REPOSITORY },
-    as('administrator'),
+    as('system-admin'),
   );
   const name = (system: string, role: string) =>
-    POST(`${ADMIN}/Projects('${projectId}')/nameSapSystem`, { system, role }, as('administrator'));
+    POST(`${ADMIN}/Projects('${projectId}')/nameSapSystem`, { system, role }, as('system-admin'));
   await name('SBX', 'sandbox');
   await name('DEV', 'development');
   const item: WorkItem = {
@@ -195,7 +195,7 @@ async function run(
   await POST(
     '/odata/v4/template/activate',
     { project: projectId, template: options.template ?? 'system-check' },
-    as('process-owner'),
+    as('process-admin'),
   );
   port.put({
     ...item,
@@ -207,7 +207,7 @@ async function run(
   const waiting = await runOf(item, 'failed');
   const number = 200 + counter;
   git.push(number, commitOf(1), files);
-  await POST(`${RUNS}/Runs(${waiting.ID})/attachPullRequest`, { number }, as('contributor'));
+  await POST(`${RUNS}/Runs(${waiting.ID})/attachPullRequest`, { number }, as('developer'));
   return { projectId, item, number, run: await runOf(item, status) };
 }
 
@@ -399,9 +399,9 @@ describe('a system check in the sandbox', () => {
     expect(await reasonOf(at.run.ID)).toContain('GitHub answered 503');
     expect(await kept(at.run.ID)).toMatchObject([{ outcome: 'blocked', deployment: 'deployed' }]);
 
-    // A contributor lets the step run again. The sandbox holds the commit already: the objects
+    // A developer lets the step run again. The sandbox holds the commit already: the objects
     // of the change are checked again all the same, and the failing test blocks as before.
-    await POST(`${RUNS}/Runs(${at.run.ID})/retry`, {}, as('contributor'));
+    await POST(`${RUNS}/Runs(${at.run.ID})/retry`, {}, as('developer'));
     await runOf(at.item, 'awaiting-change');
     const [, again] = await kept(at.run.ID);
     expect(again).toMatchObject({ outcome: 'blocked', deployment: 'unchanged', base: BASE });
@@ -450,8 +450,8 @@ describe('a system check in the sandbox', () => {
       'of the first run',
     );
     // The same version is no collision, and neither is a run that has ended.
-    await POST(`${RUNS}/Runs(${first.run.ID})/cancel`, {}, as('contributor'));
-    await POST(`${RUNS}/Runs(${second.run.ID})/retry`, {}, as('contributor'));
+    await POST(`${RUNS}/Runs(${first.run.ID})/cancel`, {}, as('developer'));
+    await POST(`${RUNS}/Runs(${second.run.ID})/retry`, {}, as('developer'));
     await runOf(second.item, 'awaiting-decision');
   });
 
@@ -575,7 +575,7 @@ describe('a sandbox that ECF restores after the check (COD-07, DEP-10)', () => {
 
     // Once the system lets go, a person lets the step run again, and the sandbox is restored.
     sandbox.undeletable.clear();
-    await POST(`${RUNS}/Runs(${at.run.ID})/retry`, {}, as('contributor'));
+    await POST(`${RUNS}/Runs(${at.run.ID})/retry`, {}, as('developer'));
     await runOf(at.item, 'awaiting-decision');
     expect(sandbox.objects.has('CLAS ZCL_NEW')).toBe(false);
     expect(
@@ -588,7 +588,7 @@ describe('a sandbox that ECF restores after the check (COD-07, DEP-10)', () => {
     const { data } = await POST(
       '/odata/v4/template/check',
       { template: 'odd' },
-      { ...as('process-owner'), validateStatus: () => true },
+      { ...as('process-admin'), validateStatus: () => true },
     );
     expect(JSON.stringify(data)).toContain('restore is for checks in a sandbox');
   });
@@ -748,14 +748,14 @@ describe('a system check in the development system', () => {
     // A person with the role approves the commit and merges.
     await POST(
       `${ADMIN}/mapGitAccount`,
-      { accountId: '101', login: 'approver', person: 'approver', roles: ['Approver'] },
-      as('administrator'),
+      { accountId: '101', login: 'reviewer', person: 'reviewer', roles: ['Reviewer'] },
+      as('system-admin'),
     );
     const pull = git.pulls.get(at.number);
     git.reviews.set(at.number, [
       {
         id: 'r1',
-        by: { id: '101', login: 'approver', kind: 'person' },
+        by: { id: '101', login: 'reviewer', kind: 'person' },
         state: 'approved',
         commit: commitOf(1),
         at: '2026-12-08T12:00:00Z',
@@ -798,7 +798,7 @@ describe('a system check in the development system', () => {
     expect(port.features.get(feature)?.status).toBe('IN_REALIZATION');
   });
 
-  it('takes the request a contributor names when the template leaves its creation to Cloud ALM', async () => {
+  it('takes the request a developer names when the template leaves its creation to Cloud ALM', async () => {
     const development = await systemWith('ZORDERS');
     development.recording.add('ZORDERS');
     development.open('DEVK900001', 'CALM');
@@ -812,9 +812,9 @@ describe('a system check in the development system', () => {
     await POST(
       `${RUNS}/Runs(${at.run.ID})/nameTransport`,
       { request: 'devk900001' },
-      as('contributor'),
+      as('developer'),
     );
-    await POST(`${RUNS}/Runs(${at.run.ID})/retry`, {}, as('contributor'));
+    await POST(`${RUNS}/Runs(${at.run.ID})/retry`, {}, as('developer'));
     await runOf(at.item, 'awaiting-decision');
     expect((await kept(at.run.ID))[0]).toMatchObject({
       transport: 'DEVK900001',

@@ -11,6 +11,7 @@
  */
 import {
   type AuditEntry,
+  askedOf,
   canonicalJson,
   currentStep,
   decide,
@@ -27,6 +28,7 @@ import {
   type RunState,
   type RunStatus,
   statusOf,
+  steeredBy,
   type Template,
 } from '@ecf/core';
 import cds from '@sap/cds';
@@ -418,6 +420,8 @@ export async function applyToLockedRun(
       events: sequence,
       changedAt: now,
       accountable: state.accountable[state.stage] ?? null,
+      steeredBy: steeredBy(template, state.stage),
+      askedOf: askedOf(template, state) ?? null,
       ...(state.end
         ? {
             endedAt: now,
@@ -482,6 +486,7 @@ export async function createRun(
   };
   await cds.ql.INSERT.into(RUNS).entries({
     ...row,
+    steeredBy: steeredBy(template, state.stage),
     changedAt: now,
     startedBy: actor.kind === 'person' ? actor.id : 'transition',
   });

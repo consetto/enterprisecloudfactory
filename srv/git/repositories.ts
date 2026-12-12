@@ -98,7 +98,7 @@ export async function connectRepository(
 /**
  * Maps an account of the git provider to a person of ECF, or changes the mapping.
  *
- * @param roles The roles the person holds, as the administrator confirms them.
+ * @param roles The roles the person holds, as the system admin confirms them.
  */
 export async function mapAccount(
   account: { accountId: string; login: string; person: string; roles: readonly string[] },

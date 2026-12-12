@@ -1,10 +1,10 @@
 using {ecf} from '../../db/schema';
 
 /**
- * What a process owner does with process templates: check one, put a version in use for a
+ * What a process admin does with process templates: check one, put a version in use for a
  * project, take it out of use. Templates are written in their source, not here (D20).
  */
-@requires: 'ProcessOwner'
+@requires: 'ProcessAdmin'
 service TemplateService {
 
   /** The versions of templates that were activated at some time. They never change. */

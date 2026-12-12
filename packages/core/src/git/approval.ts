@@ -35,7 +35,7 @@ export const CLOSED_WITHOUT_MERGE = 'closed without a merge';
 
 /**
  * @param input.accounts The mapped accounts by the id the provider gives them.
- * @param input.role The role an approver must hold.
+ * @param input.role The role a reviewer must hold.
  * @param input.count The number of approvals the gate asks for.
  */
 export function judgePullRequest(input: {

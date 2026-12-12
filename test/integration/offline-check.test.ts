@@ -88,7 +88,7 @@ ${more}
       onReject: { returnTo: review, after: commit }
   - id: approval
     gate:
-      approval: { channel: pull-request, by: Approver }
+      approval: { channel: pull-request, by: Reviewer }
 `;
 
 const port = new FakeWorkItems();
@@ -144,11 +144,11 @@ async function run(
   counter += 1;
   const projectId = `00000000-0000-0000-0012-${String(counter).padStart(12, '0')}`;
   port.projects.set(projectId, { id: projectId, name: `Project ${counter}` });
-  await POST(`${ADMIN}/connectProject`, { projectId }, as('administrator'));
+  await POST(`${ADMIN}/connectProject`, { projectId }, as('system-admin'));
   await POST(
     `${ADMIN}/Projects('${projectId}')/connectRepository`,
     { repository: REPOSITORY },
-    as('administrator'),
+    as('system-admin'),
   );
   templates.put('offline', template(options.checks ?? 'abaplint', options.more));
   const item: WorkItem = {
@@ -165,7 +165,7 @@ async function run(
   await POST(
     '/odata/v4/template/activate',
     { project: projectId, template: 'offline' },
-    as('process-owner'),
+    as('process-admin'),
   );
   port.put({
     ...item,
@@ -177,7 +177,7 @@ async function run(
   const waiting = await runOf(item, 'failed');
   const number = 300 + counter;
   git.push(number, commitOf(1), files);
-  await POST(`${RUNS}/Runs(${waiting.ID})/attachPullRequest`, { number }, as('contributor'));
+  await POST(`${RUNS}/Runs(${waiting.ID})/attachPullRequest`, { number }, as('developer'));
   return { item, number, run: await runOf(item, status) };
 }
 

@@ -18,7 +18,7 @@ itself, on a developer machine, is described in the [README](../README.md).
 | Backend | Cloud Foundry, two instances | ECF itself. All its state is in the database |
 | Database | PostgreSQL on SAP BTP, hyperscaler option | Runs, the audit record, the queue |
 | UI | HTML5 application repository | The pages, served through the application router |
-| Sign-in and roles | Authorization and Trust Management (XSUAA) | Six roles: Viewer, Contributor, Approver, ProcessOwner, Administrator, Auditor |
+| Sign-in and roles | Authorization and Trust Management (XSUAA) | Seven roles: Viewer, RequirementEngineer, Developer, Reviewer, ProcessAdmin, SystemAdmin, Auditor |
 | ARC-1, one instance per SAP system | Cloud Foundry, same space | Reads from and deploys to the SAP system. It holds the SAP user; ECF holds only keys for ARC-1 |
 | Cloud Connector | In the network of the SAP system | Lets ARC-1 reach an on-premise system |
 | Pipelines | The repository of each project, at GitHub | The jobs in which an agent writes code and unit tests run |
@@ -53,10 +53,10 @@ backend. Nothing secret is in a file of ECF or of this guide.
 
 | What | From whom | Used in |
 | --- | --- | --- |
-| The service key of an SAP Cloud ALM API instance, with the scopes to read projects, tasks, features and documents and to write tasks and features | The administrator of the Cloud ALM tenant | Step 1 |
+| The service key of an SAP Cloud ALM API instance, with the scopes to read projects, tasks, features and documents and to write tasks and features | The system admin of the Cloud ALM tenant | Step 1 |
 | The right to create a GitHub App in the organisation of the repositories | An owner of the GitHub organisation | Step 2 |
 | A key for the Claude API, of the organisation and not of a person | Who holds the contract with the model provider | Steps 3 and 7 |
-| A technical user in each SAP system, allowed to develop in the packages of the projects | The administrator of the SAP system | Step 4 |
+| A technical user in each SAP system, allowed to develop in the packages of the projects | The system admin of the SAP system | Step 4 |
 | A Cloud Connector that is connected to the subaccount and reaches the SAP system | Who operates the network of the SAP system | Step 4 |
 
 ## 3. Step 1: the connection to Cloud ALM
@@ -204,19 +204,23 @@ Role Collections) to the people, or map them to groups of your identity provider
 | Role collection | For whom |
 | --- | --- |
 | ECF Viewer | Everyone who may see runs, results and findings |
-| ECF Contributor | Developers: start stages, retry, pause and cancel runs, name transport requests and features |
-| ECF Approver | Who approves in pull requests. Also needs the mapping of the GitHub account in step 7 |
-| ECF Process Owner | Who activates process templates |
-| ECF Administrator | Who connects projects, repositories and systems, and holds the switch that stops all agents |
+| ECF Requirement Engineer | Who writes requirements, as a business person or a functional consultant: starts a run for a requirement, steers it while it works on the requirement alone, approves that it is ready for development |
+| ECF Developer | Developers and architects: start the stages in which an agent writes a design or code, steer the run from there on, name transport requests and features |
+| ECF Reviewer | Who approves in pull requests. Also needs the mapping of the GitHub account in step 7 |
+| ECF Process Admin | Who activates process templates |
+| ECF System Admin | Who connects projects, repositories and systems, and holds the switch that stops all agents |
 | ECF Auditor | Who reads the audit record and has it verified |
 
-A person with several tasks gets several collections. Every signed-in person with a role sees
-every connected project: access per project is not built yet.
+A person with several tasks gets several collections: in a small team the same person can be
+requirement engineer, developer and reviewer. Every collection but the auditor's includes the
+viewer. A role says what a person may do; whom Cloud ALM names on a requirement or a feature
+says who is asked first. Every signed-in person with a role sees every connected project: access
+per project is not built yet.
 
 ## 9. Step 7: the first project
 
-Sign in at the address of ECF as a person with the role collections of the administrator and the
-process owner. The home page then shows the tile **Administration**. What follows is done once
+Sign in at the address of ECF as a person with the role collections of the system admin and the
+process admin. The home page then shows the tile **Administration**. What follows is done once
 per project, on that page.
 
 1. **Look at the connections** at the bottom of the page. Cloud ALM, the git provider, the model
@@ -232,8 +236,8 @@ per project, on that page.
    found.
 4. **Name the SAP systems** of the project in the same menu, "SAP systems": the development
    system and, where the project has one, the sandbox.
-5. **Say who the approvers are at GitHub** with "Add account". ECF counts an approval in a pull
-   request only from an account it knows as a person with the role Approver. The number of an
+5. **Say who the reviewers are at GitHub** with "Add account". ECF counts an approval in a pull
+   request only from an account it knows as a person with the role Reviewer. The number of an
    account is shown at `https://api.github.com/users/<login>` as `id`.
 6. **Prepare the repository.** On its default branch:
    - the pipelines and the step programs, as `runner/github/README.md` of ECF says, with the
@@ -242,7 +246,7 @@ per project, on that page.
      (README of ECF, "the manifest");
    - optionally the project's own copies of the process templates under `.ecf/templates/`. Without
      them the templates delivered with ECF are used.
-7. **Activate a process template** as a process owner: in the row of the project, "Process
+7. **Activate a process template** as a process admin: in the row of the project, "Process
    template". Choose the template, for example `abap-feature`, and press "Check". ECF checks the
    template against the installation and says what is missing: a system, a key, a pipeline, the
    protection of the branch. Then "Activate".
@@ -305,7 +309,7 @@ passcode. Then, with the client of a service key of `ecf-auth`
       ${2:+-d "$2"} "https://<route of the backend>/odata/v4/$1"; }
 
     call audit/verify '{}'         # as an auditor: verifies the audit record
-    call admin/QueueMessages       # as an administrator: what the backend still has to do
+    call admin/QueueMessages       # as a system admin: what the backend still has to do
 
 The token carries your roles and is valid for an hour. Delete the service key when you are done:
 `cf delete-service-key ecf-auth installer`.

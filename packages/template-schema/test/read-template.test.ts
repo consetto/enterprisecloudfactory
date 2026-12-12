@@ -194,7 +194,7 @@ describe('reading a template file', () => {
         problemsOf(
           withLine(
             '{ channel: cloud-alm, field: approvalState, approved: APPROVED }',
-            '{ channel: pull-request, field: approvalState, by: Approver }',
+            '{ channel: pull-request, field: approvalState, by: Reviewer }',
           ),
         ),
       ).toEqual(['10: Unknown key "field".']);

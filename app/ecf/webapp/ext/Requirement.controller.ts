@@ -184,11 +184,16 @@ export default class RequirementController extends PageController {
       hint: this.word('step', step.state),
       last: index === all.length - 1,
     }));
-    // What is asked, of whom: "Waits for approval: an Approver is asked to approve".
+    // What is asked, of whom: "Waits for approval: a Reviewer is asked to approve".
     let standing = progress?.statusText ?? '';
     if (progress && !progress.ended && progress.asked) {
       standing = progress.askedOf
-        ? this.text('reqStandingAsked', progress.statusText, progress.asked, progress.askedOf)
+        ? this.text(
+            'reqStandingAsked',
+            progress.statusText,
+            progress.asked,
+            this.word('ecfRole', progress.askedOf),
+          )
         : this.text('reqStandingAsks', progress.statusText, progress.asked);
     }
     const result = page.review?.result;

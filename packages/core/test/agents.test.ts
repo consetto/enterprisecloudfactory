@@ -322,7 +322,7 @@ describe('text of work items', () => {
 });
 
 describe('a task as an agent reads it (CALM-14, AI-09)', () => {
-  it('fences what anyone may have written, and not what the process owner wrote', () => {
+  it('fences what anyone may have written, and not what the process admin wrote', () => {
     const text = renderSections(
       [
         { title: 'Criteria', text: 'Be strict.\n', untrusted: false },

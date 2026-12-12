@@ -10,9 +10,8 @@
 #
 # What the installation needs: the two pipelines ECF delivers on the default branch of the
 # repository, with a model key as a secret of the pipeline; the manifest .ecf/manifest.yaml on
-# the governing branch of the project; and the development system of the project, named by an
-# administrator. A contributor
-# starts the first stage and answers for what the agent writes.
+# the governing branch of the project; and the development system of the project, named by a
+# system admin. A developer starts the first stage and answers for what the agent writes.
 schema: ecf/template/v1
 id: abap-generate
 name: ABAP change by an agent
@@ -25,7 +24,7 @@ stages:
   - id: implementation
     name: Implementation by an agent
     # The person who answers for the generated change, and the role that may start the stage.
-    accountable: { from: assignee, role: Contributor }
+    accountable: { from: assignee, role: Developer }
     # How often the agent gets the change back before the run stops.
     maxRounds: 3
     steps:
@@ -101,13 +100,13 @@ stages:
   - id: approval
     name: Approval in the pull request
     gate:
-      approval: { channel: pull-request, by: Approver, count: 1 }
+      approval: { channel: pull-request, by: Reviewer, count: 1 }
       onReject: stop
       timeLimit: 14d
 
   # The approved code goes into the development system: only the commit that people approved and
   # merged, on a transport request of the work item. ECF creates the request (transport: ecf),
-  # or a contributor names the one Cloud ALM created for the feature (transport: cloud-alm).
+  # or a developer names the one Cloud ALM created for the feature (transport: cloud-alm).
   - id: delivery
     name: Deployment to the development system
     maxRounds: 3

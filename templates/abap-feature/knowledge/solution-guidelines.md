@@ -6,4 +6,4 @@ Guidelines of the project for solutions:
 - A solution that needs an object or API that is not released is level C or D and needs the approval of the architect. Say so in the review.
 - Authorisations, data protection and performance belong to a requirement, not to a later phase.
 
-(For the process owner: adapt these to the rules of your project.)
+(For the process admin: adapt these to the rules of your project.)

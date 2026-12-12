@@ -18,7 +18,7 @@ async function connectedProject(): Promise<string> {
   projectNumber += 1;
   const id = `00000000-0000-0000-0000-${String(projectNumber).padStart(12, '0')}`;
   port.projects.set(id, { id, name: `Project ${projectNumber}` });
-  await POST('/odata/v4/admin/connectProject', { projectId: id }, as('administrator'));
+  await POST('/odata/v4/admin/connectProject', { projectId: id }, as('system-admin'));
   return id;
 }
 
@@ -58,10 +58,10 @@ beforeEach(() => {
   port.asked = [];
 });
 
-describe('the overview of the installation, for the page of the administrator', () => {
+describe('the overview of the installation, for the page of the system admin', () => {
   it('says what the installation is connected to, and holds no key and no address of a system', async () => {
     const read = async () =>
-      JSON.parse((await GET('/odata/v4/admin/installation()', as('administrator'))).data.value);
+      JSON.parse((await GET('/odata/v4/admin/installation()', as('system-admin'))).data.value);
     expect(await read()).toEqual({
       // The stand-in for Cloud ALM of this file writes; no git provider, model or system is set.
       cloudAlm: { connected: true, writes: true },
@@ -71,14 +71,14 @@ describe('the overview of the installation, for the page of the administrator', 
       address: null,
       agentsStopped: false,
     });
-    await POST('/odata/v4/admin/stopAgents', {}, as('administrator'));
+    await POST('/odata/v4/admin/stopAgents', {}, as('system-admin'));
     try {
       expect((await read()).agentsStopped).toBe(true);
     } finally {
-      await POST('/odata/v4/admin/allowAgents', {}, as('administrator'));
+      await POST('/odata/v4/admin/allowAgents', {}, as('system-admin'));
     }
-    // Only an administrator reads it.
-    for (const user of ['viewer', 'contributor', 'approver', 'process-owner', 'auditor']) {
+    // Only a system admin reads it.
+    for (const user of ['viewer', 'developer', 'reviewer', 'process-admin', 'auditor']) {
       const answer = await GET('/odata/v4/admin/installation()', {
         ...as(user),
         validateStatus: () => true,
@@ -91,13 +91,13 @@ describe('the overview of the installation, for the page of the administrator', 
 describe('connecting a project', () => {
   it('stores the project with a reading position per kind of work item, and who did it', async () => {
     const id = await connectedProject();
-    const { data } = await GET(`/odata/v4/admin/Projects('${id}')`, as('administrator'));
+    const { data } = await GET(`/odata/v4/admin/Projects('${id}')`, as('system-admin'));
     expect(data).toMatchObject({ ID: id, name: `Project ${projectNumber}`, active: true });
-    expect(data.connectedBy).toBe('administrator');
+    expect(data.connectedBy).toBe('system-admin');
 
     const status = await GET(
       `/odata/v4/admin/ReadingStatus?$filter=project_ID eq '${id}'&$orderby=kind`,
-      as('administrator'),
+      as('system-admin'),
     );
     expect(status.data.value).toMatchObject([
       { kind: 'feature', changedUpTo: null, baselineAt: null, revision: 0 },
@@ -110,27 +110,27 @@ describe('connecting a project', () => {
     expect(audit).toEqual([
       {
         actorkind: 'person',
-        actorid: 'administrator',
+        actorid: 'system-admin',
         action: 'project.connected',
         details: `{"again":false,"name":"Project ${projectNumber}"}`,
       },
     ]);
   });
 
-  it('refuses a project Cloud ALM does not have, a second connection, and anyone but an administrator', async () => {
+  it('refuses a project Cloud ALM does not have, a second connection, and anyone but a system admin', async () => {
     const status = (request: Promise<unknown>) =>
       request.then(
         () => 200,
         (error: { response?: { status?: number } }) => error.response?.status,
       );
     const unknown = { projectId: '99999999-9999-9999-9999-999999999999' };
-    expect(await status(POST('/odata/v4/admin/connectProject', unknown, as('administrator')))).toBe(
+    expect(await status(POST('/odata/v4/admin/connectProject', unknown, as('system-admin')))).toBe(
       404,
     );
     const id = await connectedProject();
-    const again = POST('/odata/v4/admin/connectProject', { projectId: id }, as('administrator'));
+    const again = POST('/odata/v4/admin/connectProject', { projectId: id }, as('system-admin'));
     expect(await status(again)).toBe(409);
-    for (const user of ['viewer', 'contributor', 'approver', 'process-owner', 'auditor']) {
+    for (const user of ['viewer', 'developer', 'reviewer', 'process-admin', 'auditor']) {
       const request = POST('/odata/v4/admin/connectProject', { projectId: id }, as(user));
       expect(await status(request), user).toBe(403);
     }
@@ -148,7 +148,7 @@ describe('connecting a project', () => {
     const id = await connectedProject();
     port.put(requirement(id, 1));
     await readWorkItems(port, id, 'task');
-    await POST(`/odata/v4/admin/Projects('${id}')/disconnect`, {}, as('administrator'));
+    await POST(`/odata/v4/admin/Projects('${id}')/disconnect`, {}, as('system-admin'));
 
     port.asked = [];
     await readAllProjects(port);
@@ -157,7 +157,7 @@ describe('connecting a project', () => {
       await rows(`SELECT count(*) AS n FROM ecf_WorkItemStates WHERE project_ID = '${id}'`),
     ).toEqual([{ n: '1' }]);
 
-    await POST('/odata/v4/admin/connectProject', { projectId: id }, as('administrator'));
+    await POST('/odata/v4/admin/connectProject', { projectId: id }, as('system-admin'));
     expect((await cursor(id)).baselineat).not.toBeNull();
     const actions = await rows(
       `SELECT action FROM ecf_AuditEvents WHERE subjectId = '${id}' ORDER BY sequence`,

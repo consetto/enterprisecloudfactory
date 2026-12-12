@@ -1,8 +1,10 @@
 import {
   isRole,
+  ROLE_NAMES,
   type RunEvent,
   type RunState,
   stageOf,
+  steeredBy,
   WORK_ITEM_KINDS,
   type WorkItemKind,
 } from '@ecf/core';
@@ -58,14 +60,7 @@ export class RunService extends cds.ApplicationService {
     });
     this.on('me', async (req) => ({
       id: req.user.id,
-      roles: [
-        'Viewer',
-        'Contributor',
-        'Approver',
-        'ProcessOwner',
-        'Administrator',
-        'Auditor',
-      ].filter((role) => req.user.is(role)),
+      roles: ROLE_NAMES.filter((role) => req.user.is(role)),
       ...flat(await settingsOf(req.user.id)),
     }));
 
@@ -127,7 +122,7 @@ export class RunService extends cds.ApplicationService {
     });
 
     /** Applies what a person asked for, and says why when it changes nothing. */
-    const steer = async (req: cds.Request, event: RunEvent) => {
+    const apply = async (req: cds.Request, event: RunEvent) => {
       const [{ ID }] = req.params as [{ ID: string }];
       const applied = await applyRunEvent(ID, event, { kind: 'person', id: req.user.id });
       if (!applied) return req.reject(404, 'There is no such run.');
@@ -135,10 +130,27 @@ export class RunService extends cds.ApplicationService {
       return answer(ID);
     };
 
-    this.on('pause', 'Runs', (req) => steer(req, { type: 'pause' }));
-    this.on('resume', 'Runs', (req) => steer(req, { type: 'resume' }));
-    this.on('cancel', 'Runs', (req) => steer(req, { type: 'cancel' }));
-    this.on('retry', 'Runs', (req) => steer(req, { type: 'retry' }));
+    /**
+     * Pauses, resumes, cancels or repairs a run, for the role whose turn it is where the run
+     * is: requirement engineers while it works on the requirement alone, developers from the
+     * first stage that leaves it (D61).
+     */
+    const steer = async (req: cds.Request, type: 'pause' | 'resume' | 'cancel' | 'retry') => {
+      const [{ ID }] = req.params as [{ ID: string }];
+      const run = (await cds.ql.SELECT.one.from('ecf.Runs').where({ ID })) as RunRow | undefined;
+      if (!run) return req.reject(404, 'There is no such run.');
+      const state = JSON.parse(run.state) as RunState;
+      const role = steeredBy(await templateOfRevision(run.revision_ID), state.stage);
+      if (!req.user.is(role)) {
+        return req.reject(403, `In the stage "${state.stage}" this needs the role ${role}.`);
+      }
+      return apply(req, { type });
+    };
+
+    this.on('pause', 'Runs', (req) => steer(req, 'pause'));
+    this.on('resume', 'Runs', (req) => steer(req, 'resume'));
+    this.on('cancel', 'Runs', (req) => steer(req, 'cancel'));
+    this.on('retry', 'Runs', (req) => steer(req, 'retry'));
 
     this.on('startStage', 'Runs', async (req) => {
       const [{ ID }] = req.params as [{ ID: string }];
@@ -154,7 +166,7 @@ export class RunService extends cds.ApplicationService {
       if (!isRole(role) || !req.user.is(role)) {
         return req.reject(403, `Starting this stage needs the role ${role}.`);
       }
-      return steer(req, {
+      return apply(req, {
         type: 'stage-started',
         stage: state.stage,
         round: state.rounds[state.stage] ?? 0,

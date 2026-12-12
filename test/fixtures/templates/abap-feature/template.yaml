@@ -29,7 +29,7 @@ stages:
       timeLimit: 14d
 
   - id: design
-    accountable: { from: assignee, role: Contributor }
+    accountable: { from: assignee, role: Developer }
     steps:
       - id: draft
         type: agent
@@ -40,7 +40,7 @@ stages:
         artifact: { store: git, path: "docs/design/{workItem.displayId}.md" }
         limits: { time: 30m, cost: 5.00 }
     gate:
-      approval: { channel: pull-request, by: Approver, count: 1 }
+      approval: { channel: pull-request, by: Reviewer, count: 1 }
       onReject: stop
 
   - id: feature
@@ -50,7 +50,7 @@ stages:
         action: create-feature
 
   - id: implementation
-    accountable: { from: assignee, role: Contributor }
+    accountable: { from: assignee, role: Developer }
     maxRounds: 3
     steps:
       - id: generate
@@ -92,4 +92,4 @@ stages:
 
   - id: approval
     gate:
-      approval: { channel: pull-request, by: Approver }
+      approval: { channel: pull-request, by: Reviewer }

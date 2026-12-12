@@ -430,7 +430,16 @@ async function start(): Promise<void> {
       new VBox({
         items: [
           new Title({ text: id === '' ? text('userUnknown') : plain(id), wrapping: true }),
-          new Text({ text: plain((me?.roles ?? []).join(', ')) }).addStyleClass('ecfUserRoles'),
+          new Text({
+            text: plain(
+              (me?.roles ?? [])
+                .map((role) => {
+                  const found = text(`ecfRole.${role}`);
+                  return found === `ecfRole.${role}` ? role : found;
+                })
+                .join(', '),
+            ),
+          }).addStyleClass('ecfUserRoles'),
         ],
       }).addStyleClass('sapUiSmallMargin'),
       new List({

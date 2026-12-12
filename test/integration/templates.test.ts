@@ -26,12 +26,12 @@ async function connectedProject(): Promise<string> {
   projectNumber += 1;
   const id = `00000000-0000-0000-0001-${String(projectNumber).padStart(12, '0')}`;
   port.projects.set(id, { id, name: `Project ${projectNumber}` });
-  await POST('/odata/v4/admin/connectProject', { projectId: id }, as('administrator'));
+  await POST('/odata/v4/admin/connectProject', { projectId: id }, as('system-admin'));
   // Templates in which a pull request decides need a repository with a protected branch.
   await POST(
     `/odata/v4/admin/Projects('${id}')/connectRepository`,
     { repository: FakeGit.REPOSITORY },
-    as('administrator'),
+    as('system-admin'),
   );
   return id;
 }
@@ -61,7 +61,7 @@ beforeEach(() => {
 
 describe('checking a template', () => {
   it('lists the templates the source has', async () => {
-    const { data } = await GET(`${TEMPLATES}/available()`, as('process-owner'));
+    const { data } = await GET(`${TEMPLATES}/available()`, as('process-admin'));
     expect(data.value).toEqual(['abap-feature', 'approval-only', 'broken']);
   });
 
@@ -69,7 +69,7 @@ describe('checking a template', () => {
     const { data } = await POST(
       `${TEMPLATES}/check`,
       { template: 'abap-feature' },
-      as('process-owner'),
+      as('process-admin'),
     );
     expect(data).toMatchObject({
       template: 'abap-feature',
@@ -83,7 +83,7 @@ describe('checking a template', () => {
   });
 
   it('lists every problem with its line', async () => {
-    const { data } = await POST(`${TEMPLATES}/check`, { template: 'broken' }, as('process-owner'));
+    const { data } = await POST(`${TEMPLATES}/check`, { template: 'broken' }, as('process-admin'));
     expect(data.valid).toBe(false);
     expect(data.problems).toEqual([
       {
@@ -114,7 +114,7 @@ describe('checking a template', () => {
     const { data } = await POST(
       `${TEMPLATES}/check`,
       { template: 'abap-feature' },
-      as('process-owner'),
+      as('process-admin'),
     );
     expect(data.problems.map((problem: { message: string }) => problem.message)).toEqual([
       'No price is known for the model, so the cost limit cannot be kept.',
@@ -128,7 +128,7 @@ describe('checking a template', () => {
   it('refuses a template whose name is not that of its folder', async () => {
     const loaded = await templates.load('approval-only');
     templates.put('renamed', loaded?.text as string);
-    const { data } = await POST(`${TEMPLATES}/check`, { template: 'renamed' }, as('process-owner'));
+    const { data } = await POST(`${TEMPLATES}/check`, { template: 'renamed' }, as('process-admin'));
     expect(data.valid).toBe(false);
     expect(data.problems).toEqual([
       {
@@ -142,7 +142,7 @@ describe('checking a template', () => {
 
   it('knows no template the source does not have', async () => {
     const answer = await refused(
-      POST(`${TEMPLATES}/check`, { template: 'unknown' }, as('process-owner')),
+      POST(`${TEMPLATES}/check`, { template: 'unknown' }, as('process-admin')),
     );
     expect(answer).toMatchObject({
       status: 404,
@@ -150,8 +150,8 @@ describe('checking a template', () => {
     });
   });
 
-  it('is for process owners', async () => {
-    for (const user of ['viewer', 'contributor', 'approver', 'administrator', 'auditor']) {
+  it('is for process admins', async () => {
+    for (const user of ['viewer', 'developer', 'reviewer', 'system-admin', 'auditor']) {
       const answer = await refused(POST(`${TEMPLATES}/check`, { template: 'broken' }, as(user)));
       expect(answer.status, user).toBe(403);
     }
@@ -164,14 +164,14 @@ describe('activating a template', () => {
     const { data } = await POST(
       `${TEMPLATES}/activate`,
       { project, template: 'abap-feature' },
-      as('process-owner'),
+      as('process-admin'),
     );
     expect(data).toMatchObject({
       project_ID: project,
       template: 'abap-feature',
       object: 'requirement',
       active: true,
-      activatedBy: 'process-owner',
+      activatedBy: 'process-admin',
     });
 
     const [revision] = await rows(
@@ -183,7 +183,7 @@ describe('activating a template', () => {
       source: 'test',
       location: 'memory:abap-feature',
       schemaversion: 'ecf/template/v1',
-      loadedby: 'process-owner',
+      loadedby: 'process-admin',
     });
     expect(JSON.parse(revision.parsed).stages).toHaveLength(7);
     expect(JSON.parse(revision.notices)).toHaveLength(1);
@@ -202,7 +202,7 @@ describe('activating a template', () => {
       `SELECT actorId, details FROM ecf_AuditEvents
         WHERE action = 'template.activated' AND subjectId = '${project}'`,
     );
-    expect(audit.actorid).toBe('process-owner');
+    expect(audit.actorid).toBe('process-admin');
     expect(JSON.parse(audit.details)).toMatchObject({
       template: 'abap-feature',
       revision: revision.revision,
@@ -214,7 +214,7 @@ describe('activating a template', () => {
   });
 
   it('shows the versions without their inner form', async () => {
-    const { data } = await GET(`${TEMPLATES}/Revisions`, as('process-owner'));
+    const { data } = await GET(`${TEMPLATES}/Revisions`, as('process-admin'));
     expect(data.value.length).toBeGreaterThan(0);
     expect(data.value[0].content).toContain('schema: ecf/template/v1');
     expect(data.value[0].parsed).toBeUndefined();
@@ -223,7 +223,7 @@ describe('activating a template', () => {
   it('refuses a template with problems and names them', async () => {
     const project = await connectedProject();
     const answer = await refused(
-      POST(`${TEMPLATES}/activate`, { project, template: 'broken' }, as('process-owner')),
+      POST(`${TEMPLATES}/activate`, { project, template: 'broken' }, as('process-admin')),
     );
     expect(answer.status).toBe(400);
     expect(answer.message).toBe('The template has 3 problems and was not activated.');
@@ -244,14 +244,14 @@ describe('activating a template', () => {
     const project = await connectedProject();
     for (const key of EXECUTOR_KEYS) setStepExecutor(key, undefined);
     const answer = await refused(
-      POST(`${TEMPLATES}/activate`, { project, template: 'abap-feature' }, as('process-owner')),
+      POST(`${TEMPLATES}/activate`, { project, template: 'abap-feature' }, as('process-admin')),
     );
     expect(answer.status).toBe(400);
     // A template without steps needs nothing installed.
     const { data } = await POST(
       `${TEMPLATES}/activate`,
       { project, template: 'approval-only' },
-      as('process-owner'),
+      as('process-admin'),
     );
     expect(data.active).toBe(true);
   });
@@ -260,7 +260,7 @@ describe('activating a template', () => {
     const project = await connectedProject();
     expect(
       await refused(
-        POST(`${TEMPLATES}/activate`, { project, template: 'unknown' }, as('process-owner')),
+        POST(`${TEMPLATES}/activate`, { project, template: 'unknown' }, as('process-admin')),
       ),
     ).toMatchObject({ status: 404 });
     expect(
@@ -268,16 +268,16 @@ describe('activating a template', () => {
         POST(
           `${TEMPLATES}/activate`,
           { project: '00000000-0000-0000-0001-999999999999', template: 'approval-only' },
-          as('process-owner'),
+          as('process-admin'),
         ),
       ),
     ).toMatchObject({ status: 404, message: 'This project is not connected.' });
   });
 
-  it('is for process owners, not for administrators', async () => {
+  it('is for process admins, not for system admins', async () => {
     const project = await connectedProject();
     const answer = await refused(
-      POST(`${TEMPLATES}/activate`, { project, template: 'approval-only' }, as('administrator')),
+      POST(`${TEMPLATES}/activate`, { project, template: 'approval-only' }, as('system-admin')),
     );
     expect(answer.status).toBe(403);
   });
@@ -285,8 +285,8 @@ describe('activating a template', () => {
   it('refuses the version that is already active', async () => {
     const project = await connectedProject();
     const body = { project, template: 'approval-only' };
-    await POST(`${TEMPLATES}/activate`, body, as('process-owner'));
-    expect(await refused(POST(`${TEMPLATES}/activate`, body, as('process-owner')))).toMatchObject({
+    await POST(`${TEMPLATES}/activate`, body, as('process-admin'));
+    expect(await refused(POST(`${TEMPLATES}/activate`, body, as('process-admin')))).toMatchObject({
       status: 409,
       message: 'This version of the template is already active.',
     });
@@ -297,10 +297,10 @@ describe('activating a template', () => {
     await POST(
       `${TEMPLATES}/activate`,
       { project, template: 'approval-only' },
-      as('process-owner'),
+      as('process-admin'),
     );
     const answer = await refused(
-      POST(`${TEMPLATES}/activate`, { project, template: 'abap-feature' }, as('process-owner')),
+      POST(`${TEMPLATES}/activate`, { project, template: 'abap-feature' }, as('process-admin')),
     );
     expect(answer).toMatchObject({
       status: 409,
@@ -312,7 +312,7 @@ describe('activating a template', () => {
     const { data } = await POST(
       `${TEMPLATES}/activate`,
       { project: other, template: 'abap-feature' },
-      as('process-owner'),
+      as('process-admin'),
     );
     expect(data.active).toBe(true);
   });
@@ -322,7 +322,7 @@ describe('activating a template', () => {
     const { data } = await POST(
       `${TEMPLATES}/activate`,
       { project, template: 'approval-only' },
-      as('process-owner'),
+      as('process-admin'),
     );
     await expect(
       sql(`INSERT INTO ecf_TemplateActivations
@@ -335,11 +335,11 @@ describe('activating a template', () => {
   it('replaces the active version by a newer one of the same template (TPL-02)', async () => {
     const project = await connectedProject();
     const body = { project, template: 'approval-only' };
-    const first = (await POST(`${TEMPLATES}/activate`, body, as('process-owner'))).data;
+    const first = (await POST(`${TEMPLATES}/activate`, body, as('process-admin'))).data;
     templates.putFixture('approval-only', (text) =>
       text.replace('timeLimit: 14d', 'timeLimit: 7d'),
     );
-    const second = (await POST(`${TEMPLATES}/activate`, body, as('process-owner'))).data;
+    const second = (await POST(`${TEMPLATES}/activate`, body, as('process-admin'))).data;
 
     expect(second.revision_ID).not.toBe(first.revision_ID);
     const activations = await rows(
@@ -347,7 +347,7 @@ describe('activating a template', () => {
         WHERE project_ID = '${project}' ORDER BY activatedAt`,
     );
     expect(activations).toEqual([
-      { id: first.ID, active: false, activekey: null, deactivatedby: 'process-owner' },
+      { id: first.ID, active: false, activekey: null, deactivatedby: 'process-admin' },
       { id: second.ID, active: true, activekey: `${project}:requirement`, deactivatedby: null },
     ]);
     const [audit] = await rows(
@@ -358,14 +358,14 @@ describe('activating a template', () => {
 
     // Going back to the first content finds its version again and stores no third one.
     templates.putFixture('approval-only');
-    const third = (await POST(`${TEMPLATES}/activate`, body, as('process-owner'))).data;
+    const third = (await POST(`${TEMPLATES}/activate`, body, as('process-admin'))).data;
     expect(third.revision_ID).toBe(first.revision_ID);
   });
 
   it('gives a changed file of a template a version of its own', async () => {
     templates.putFixture('abap-feature');
     const before = (
-      await POST(`${TEMPLATES}/check`, { template: 'abap-feature' }, as('process-owner'))
+      await POST(`${TEMPLATES}/check`, { template: 'abap-feature' }, as('process-admin'))
     ).data.revision;
     const loaded = await templates.load('abap-feature');
     templates.put('abap-feature', loaded?.text as string, {
@@ -376,7 +376,7 @@ describe('activating a template', () => {
       'roles/reviewer.md': 'reviewer',
     });
     const after = (
-      await POST(`${TEMPLATES}/check`, { template: 'abap-feature' }, as('process-owner'))
+      await POST(`${TEMPLATES}/check`, { template: 'abap-feature' }, as('process-admin'))
     ).data.revision;
     expect(after).not.toBe(before);
   });
@@ -388,12 +388,12 @@ describe('deactivating a template', () => {
     const { data } = await POST(
       `${TEMPLATES}/activate`,
       { project, template: 'approval-only' },
-      as('process-owner'),
+      as('process-admin'),
     );
     const path = `${TEMPLATES}/Activations(${data.ID})/deactivate`;
-    const ended = (await POST(path, {}, as('process-owner'))).data;
-    expect(ended).toMatchObject({ active: false, deactivatedBy: 'process-owner' });
-    expect(await refused(POST(path, {}, as('process-owner')))).toMatchObject({ status: 409 });
+    const ended = (await POST(path, {}, as('process-admin'))).data;
+    expect(ended).toMatchObject({ active: false, deactivatedBy: 'process-admin' });
+    expect(await refused(POST(path, {}, as('process-admin')))).toMatchObject({ status: 409 });
 
     const audits = await rows(
       `SELECT action FROM ecf_AuditEvents WHERE subjectId = '${project}' ORDER BY sequence`,
@@ -408,7 +408,7 @@ describe('deactivating a template', () => {
     const next = await POST(
       `${TEMPLATES}/activate`,
       { project, template: 'abap-feature' },
-      as('process-owner'),
+      as('process-admin'),
     );
     expect(next.data.active).toBe(true);
   });

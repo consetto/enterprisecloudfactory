@@ -175,17 +175,17 @@ async function started(options: { template?: string; system?: boolean } = {}) {
   counter += 1;
   const projectId = `00000000-0000-0000-0007-${String(counter).padStart(12, '0')}`;
   port.projects.set(projectId, { id: projectId, name: `Project ${counter}` });
-  await POST(`${ADMIN}/connectProject`, { projectId }, as('administrator'));
+  await POST(`${ADMIN}/connectProject`, { projectId }, as('system-admin'));
   await POST(
     `${ADMIN}/Projects('${projectId}')/connectRepository`,
     { repository: REPOSITORY },
-    as('administrator'),
+    as('system-admin'),
   );
   if (options.system) {
     await POST(
       `${ADMIN}/Projects('${projectId}')/nameSapSystem`,
       { system: 'A4H' },
-      as('administrator'),
+      as('system-admin'),
     );
   }
   const item: WorkItem = {
@@ -206,7 +206,7 @@ async function started(options: { template?: string; system?: boolean } = {}) {
   await POST(
     '/odata/v4/template/activate',
     { project: projectId, template: options.template ?? 'code-review' },
-    as('process-owner'),
+    as('process-admin'),
   );
   port.put({
     ...item,
@@ -228,7 +228,7 @@ const runOf = (item: WorkItem, status: string) =>
   }, `a run of ${item.displayId} that is ${status}`);
 
 const attach = (run: Run, number: number) =>
-  POST(`${RUNS}/Runs(${run.ID})/attachPullRequest`, { number }, as('contributor'));
+  POST(`${RUNS}/Runs(${run.ID})/attachPullRequest`, { number }, as('developer'));
 
 /** A run whose pull request points to a revision, after the review of it. */
 async function reviewed(
@@ -297,7 +297,7 @@ describe('a code review', () => {
       (await rows(`SELECT reason FROM ecf_StepExecutions WHERE run_ID = '${at.run.ID}'`))[0]
         ?.reason,
     ).toBe(
-      'No pull request is attached to the run. A contributor attaches the pull request with the change, and then lets the step run again.',
+      'No pull request is attached to the run. A developer attaches the pull request with the change, and then lets the step run again.',
     );
     expect(agent.tasks).toHaveLength(0);
 
@@ -551,8 +551,8 @@ describe('a code review', () => {
   it('lets no approval of a commit pass that was not reviewed', async () => {
     await POST(
       `${ADMIN}/mapGitAccount`,
-      { accountId: '101', login: 'anna', person: 'anna@example.com', roles: ['Approver'] },
-      as('administrator'),
+      { accountId: '101', login: 'anna', person: 'anna@example.com', roles: ['Reviewer'] },
+      as('system-admin'),
     );
     const approval = (commit: string): Review => ({
       id: `r-${commit.slice(0, 4)}`,
@@ -648,7 +648,7 @@ describe('a code review', () => {
       'a review that was kept and could not be shown',
     );
     expect(agent.tasks).toHaveLength(1);
-    await POST(`${RUNS}/Runs(${at.run.ID})/retry`, {}, as('contributor'));
+    await POST(`${RUNS}/Runs(${at.run.ID})/retry`, {}, as('developer'));
     await runOf(at.item, 'awaiting-decision');
     expect(agent.tasks).toHaveLength(1);
     expect(git.comments.size).toBeGreaterThan(0);
@@ -928,7 +928,7 @@ describe('a code review as a template can set it up', () => {
   it('is refused at activation where it cannot work', async () => {
     const projectId = '00000000-0000-0000-0007-999999999999';
     port.projects.set(projectId, { id: projectId, name: 'No git' });
-    await POST(`${ADMIN}/connectProject`, { projectId }, as('administrator'));
+    await POST(`${ADMIN}/connectProject`, { projectId }, as('system-admin'));
     await readAllProjects(port);
     use('with-inputs', (text) =>
       text.replace('        sapSystem: read\n', '        inputs: [work-item]\n'),
@@ -936,7 +936,7 @@ describe('a code review as a template can set it up', () => {
     const error = (await POST(
       '/odata/v4/template/activate',
       { project: projectId, template: 'with-inputs' },
-      as('process-owner'),
+      as('process-admin'),
     ).then(
       () => undefined,
       (reason: unknown) => reason,

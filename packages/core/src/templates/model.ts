@@ -179,7 +179,7 @@ export interface CheckStep extends StepBase {
    * For a check in a system whose packages record changes: where the transport request comes
    * from (DEP-07). `ecf`: ECF creates one for the work item, to be assigned to the feature in
    * Cloud ALM by a person. `cloud-alm`: it is created in Cloud ALM for the feature, and a
-   * contributor names it for the run. `ecf` when not set.
+   * developer names it for the run. `ecf` when not set.
    */
   readonly transport?: 'ecf' | 'cloud-alm';
   /**
@@ -248,7 +248,7 @@ export interface CloudAlmApproval {
 /** People approve by reviewing and merging a pull request (GOV-12). */
 export interface PullRequestApproval {
   readonly channel: 'pull-request';
-  /** The ECF role an approver must hold. */
+  /** The ECF role a reviewer must hold. */
   readonly by: Role;
   /** How many approvals are needed. One, when the template does not say. */
   readonly count?: number;

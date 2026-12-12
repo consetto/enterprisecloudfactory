@@ -79,10 +79,7 @@ export default class HomeController extends PageController {
       const answer = await fetch(`${SERVICE}me()`, { headers: { accept: 'application/json' } });
       if (!answer.ok) return;
       const roles = ((await answer.json()) as { roles?: string[] }).roles ?? [];
-      model?.setProperty(
-        '/admin',
-        roles.includes('Administrator') || roles.includes('ProcessOwner'),
-      );
+      model?.setProperty('/admin', roles.includes('SystemAdmin') || roles.includes('ProcessAdmin'));
       model?.setProperty('/auditor', roles.includes('Auditor'));
     } catch {
       // Without the roles the tile stays away; the address of the page still works.

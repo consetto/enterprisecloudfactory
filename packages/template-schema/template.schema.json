@@ -50,7 +50,15 @@
     },
     "role": {
       "description": "A role of Enterprise Cloud Factory.",
-      "enum": ["Viewer", "Contributor", "Approver", "ProcessOwner", "Administrator", "Auditor"]
+      "enum": [
+        "Viewer",
+        "RequirementEngineer",
+        "Developer",
+        "Reviewer",
+        "ProcessAdmin",
+        "SystemAdmin",
+        "Auditor"
+      ]
     },
     "value": {
       "description": "A value as Cloud ALM returns it through its interface, for example READY_4_APPR.",

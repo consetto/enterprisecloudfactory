@@ -1,5 +1,5 @@
 /**
- * The switch that stops all agent activity (requirement AI-11). An administrator sets it; every
+ * The switch that stops all agent activity (requirement AI-11). A system admin sets it; every
  * agent step asks it before it starts.
  */
 import cds from '@sap/cds';
@@ -8,7 +8,7 @@ import { recordAuditEvent } from '../audit/audit-store.ts';
 const SETTINGS = 'ecf.Settings';
 const AGENTS_STOPPED = 'agents.stopped';
 
-/** Whether an administrator has stopped all agent steps. */
+/** Whether a system admin has stopped all agent steps. */
 export async function agentsStopped(): Promise<boolean> {
   const row = (await cds.tx(() =>
     cds.ql.SELECT.one.from(SETTINGS).columns('value').where({ name: AGENTS_STOPPED }),

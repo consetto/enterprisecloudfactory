@@ -144,12 +144,12 @@ async function project(): Promise<string> {
   projectNumber += 1;
   const id = `00000000-0000-0000-0003-${String(projectNumber).padStart(12, '0')}`;
   port.projects.set(id, { id, name: `Project ${projectNumber}` });
-  await POST('/odata/v4/admin/connectProject', { projectId: id }, as('administrator'));
+  await POST('/odata/v4/admin/connectProject', { projectId: id }, as('system-admin'));
   await readAllProjects(port);
   await POST(
     '/odata/v4/template/activate',
     { project: id, template: 'requirement-review' },
-    as('process-owner'),
+    as('process-admin'),
   );
   return id;
 }
@@ -613,9 +613,9 @@ describe('a requirement review that goes wrong', () => {
     });
     expect(writtenTo(item)).toEqual([]);
 
-    // A contributor retries: the agent is asked again.
+    // A developer retries: the agent is asked again.
     agent.failure = undefined;
-    await POST(`/odata/v4/run/Runs(${failed.ID})/retry`, {}, as('contributor'));
+    await POST(`/odata/v4/run/Runs(${failed.ID})/retry`, {}, as('requirement-engineer'));
     await runIn(item, 'awaiting-decision');
     expect(agent.tasks).toHaveLength(2);
     const calls = await rows(
@@ -652,7 +652,7 @@ describe('a requirement review that goes wrong', () => {
       expect(step.reason).toBe('Error: Cloud ALM answered 503');
       expect(writtenTo(item).map((each) => each.what)).toEqual(['comment']);
 
-      await POST(`/odata/v4/run/Runs(${failed.ID})/retry`, {}, as('contributor'));
+      await POST(`/odata/v4/run/Runs(${failed.ID})/retry`, {}, as('requirement-engineer'));
       await runIn(item, 'awaiting-decision');
     } finally {
       if (original && ensureLink) original.ensureLink = ensureLink;
@@ -693,7 +693,7 @@ describe('a requirement review that goes wrong', () => {
       const failed = await runIn(item, 'failed');
       // As if the note of the comment had been lost with the instance.
       await rows(`DELETE FROM ecf_Publications WHERE run_ID = '${failed.ID}' AND kind = 'comment'`);
-      await POST(`/odata/v4/run/Runs(${failed.ID})/retry`, {}, as('contributor'));
+      await POST(`/odata/v4/run/Runs(${failed.ID})/retry`, {}, as('requirement-engineer'));
       await runIn(item, 'awaiting-decision');
     } finally {
       if (original && ensureTag) original.ensureTag = ensureTag;
@@ -726,7 +726,7 @@ describe('a requirement review that may look into the SAP system (D44)', () => {
     const { data } = await POST(
       `/odata/v4/admin/Projects('${id}')/nameSapSystem`,
       { system: 'A4H' },
-      as('administrator'),
+      as('system-admin'),
     );
     expect(data.sapSystem).toBe('A4H');
     return id;
@@ -921,7 +921,7 @@ describe('a requirement review that may look into the SAP system (D44)', () => {
     expect(writtenTo(item)).toEqual([]);
 
     a4h.unreachable = false;
-    await POST(`/odata/v4/run/Runs(${failed.ID})/retry`, {}, as('contributor'));
+    await POST(`/odata/v4/run/Runs(${failed.ID})/retry`, {}, as('requirement-engineer'));
     await runIn(item, 'awaiting-decision');
     expect(agent.tasks).toHaveLength(1);
   });
@@ -954,7 +954,7 @@ describe('a requirement review that may look into the SAP system (D44)', () => {
     port.writeFailure = new Error('Cloud ALM answered 503');
     const item = await ready(id);
     const failed = await runIn(item, 'failed');
-    await POST(`/odata/v4/run/Runs(${failed.ID})/retry`, {}, as('contributor'));
+    await POST(`/odata/v4/run/Runs(${failed.ID})/retry`, {}, as('requirement-engineer'));
     await runIn(item, 'awaiting-decision');
     expect(agent.tasks).toHaveLength(1);
     expect(a4h.opened).toBe(1);
@@ -964,18 +964,18 @@ describe('a requirement review that may look into the SAP system (D44)', () => {
   });
 
   describe('and the system of a project', () => {
-    it('is named by an administrator, from the systems the installation is connected to', async () => {
+    it('is named by a system admin, from the systems the installation is connected to', async () => {
       const id = await project();
-      expect((await GET('/odata/v4/admin/sapSystems()', as('administrator'))).data.value).toEqual([
+      expect((await GET('/odata/v4/admin/sapSystems()', as('system-admin'))).data.value).toEqual([
         'A4H',
       ]);
       const path = `/odata/v4/admin/Projects('${id}')/nameSapSystem`;
-      expect(await refused(POST(path, { system: 'S4P' }, as('administrator')))).toMatchObject({
+      expect(await refused(POST(path, { system: 'S4P' }, as('system-admin')))).toMatchObject({
         status: 400,
         message: 'This installation is connected to no SAP system called "S4P". Connected: A4H.',
       });
-      expect((await POST(path, { system: 'A4H' }, as('administrator'))).data.sapSystem).toBe('A4H');
-      expect((await POST(path, { system: '' }, as('administrator'))).data.sapSystem).toBeNull();
+      expect((await POST(path, { system: 'A4H' }, as('system-admin'))).data.sapSystem).toBe('A4H');
+      expect((await POST(path, { system: '' }, as('system-admin'))).data.sapSystem).toBeNull();
       const audits = await rows(
         `SELECT details FROM ecf_AuditEvents
           WHERE action = 'project.sap-system-named' AND subjectId = '${id}' ORDER BY sequence`,
@@ -984,7 +984,7 @@ describe('a requirement review that may look into the SAP system (D44)', () => {
         { system: 'A4H', before: null },
         { system: null, before: 'A4H' },
       ]);
-      for (const user of ['viewer', 'contributor', 'process-owner']) {
+      for (const user of ['viewer', 'developer', 'process-admin']) {
         expect((await refused(POST(path, { system: 'A4H' }, as(user)))).status, user).toBe(403);
       }
     });
@@ -992,12 +992,12 @@ describe('a requirement review that may look into the SAP system (D44)', () => {
 });
 
 describe('the switch that stops agents (AI-11)', () => {
-  it('lets no agent step start, and a contributor retries when it is lifted', async () => {
+  it('lets no agent step start, and the step is retried when it is lifted', async () => {
     const id = await project();
-    expect((await POST('/odata/v4/admin/stopAgents', {}, as('administrator'))).data.value).toBe(
+    expect((await POST('/odata/v4/admin/stopAgents', {}, as('system-admin'))).data.value).toBe(
       true,
     );
-    expect((await POST('/odata/v4/admin/stopAgents', {}, as('administrator'))).data.value).toBe(
+    expect((await POST('/odata/v4/admin/stopAgents', {}, as('system-admin'))).data.value).toBe(
       false,
     );
     try {
@@ -1006,34 +1006,34 @@ describe('the switch that stops agents (AI-11)', () => {
       const [step] = await rows(
         `SELECT reason FROM ecf_StepExecutions WHERE run_ID = '${failed.ID}'`,
       );
-      expect(step.reason).toBe('An administrator has stopped all agent steps.');
+      expect(step.reason).toBe('A system admin has stopped all agent steps.');
       expect(agent.tasks).toEqual([]);
       expect(writtenTo(item)).toEqual([]);
 
-      expect((await POST('/odata/v4/admin/allowAgents', {}, as('administrator'))).data.value).toBe(
+      expect((await POST('/odata/v4/admin/allowAgents', {}, as('system-admin'))).data.value).toBe(
         true,
       );
-      await POST(`/odata/v4/run/Runs(${failed.ID})/retry`, {}, as('contributor'));
+      await POST(`/odata/v4/run/Runs(${failed.ID})/retry`, {}, as('requirement-engineer'));
       await runIn(item, 'awaiting-decision');
       expect(agent.tasks).toHaveLength(1);
     } finally {
-      await POST('/odata/v4/admin/allowAgents', {}, as('administrator'));
+      await POST('/odata/v4/admin/allowAgents', {}, as('system-admin'));
     }
     const audits = await rows(
       `SELECT action, actorId FROM ecf_AuditEvents WHERE subjectType = 'installation' ORDER BY sequence`,
     );
     expect(audits).toEqual([
-      { action: 'agents.stopped', actorid: 'administrator' },
-      { action: 'agents.allowed', actorid: 'administrator' },
+      { action: 'agents.stopped', actorid: 'system-admin' },
+      { action: 'agents.allowed', actorid: 'system-admin' },
     ]);
-    const { data } = await GET('/odata/v4/admin/Settings', as('administrator'));
+    const { data } = await GET('/odata/v4/admin/Settings', as('system-admin'));
     expect(data.value).toMatchObject([
-      { name: 'agents.stopped', value: 'false', changedBy: 'administrator' },
+      { name: 'agents.stopped', value: 'false', changedBy: 'system-admin' },
     ]);
   });
 
-  it('is for administrators', async () => {
-    for (const user of ['viewer', 'contributor', 'approver', 'process-owner', 'auditor']) {
+  it('is for system admins', async () => {
+    for (const user of ['viewer', 'developer', 'reviewer', 'process-admin', 'auditor']) {
       expect((await refused(POST('/odata/v4/admin/stopAgents', {}, as(user)))).status, user).toBe(
         403,
       );
@@ -1046,12 +1046,12 @@ describe('activating the review template (TPL-14, D41)', () => {
     projectNumber += 1;
     const id = `00000000-0000-0000-0003-${String(projectNumber).padStart(12, '0')}`;
     port.projects.set(id, { id, name: 'Project' });
-    await POST('/odata/v4/admin/connectProject', { projectId: id }, as('administrator'));
+    await POST('/odata/v4/admin/connectProject', { projectId: id }, as('system-admin'));
     return refused(
       POST(
         '/odata/v4/template/activate',
         { project: id, template: 'requirement-review' },
-        as('process-owner'),
+        as('process-admin'),
       ),
     );
   };

@@ -52,6 +52,6 @@ stages:
   - id: approval
     name: Approval in the pull request
     gate:
-      approval: { channel: pull-request, by: Approver, count: 1 }
+      approval: { channel: pull-request, by: Reviewer, count: 1 }
       onReject: stop
       timeLimit: 14d

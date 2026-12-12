@@ -23,7 +23,15 @@ import plain from '../plain';
 const RUN = '/odata/v4/run/';
 const ADMIN = '/odata/v4/admin/';
 const TEMPLATE = '/odata/v4/template/';
-const ROLES = ['Viewer', 'Contributor', 'Approver', 'ProcessOwner', 'Administrator', 'Auditor'];
+const ROLES = [
+  'Viewer',
+  'RequirementEngineer',
+  'Developer',
+  'Reviewer',
+  'ProcessAdmin',
+  'SystemAdmin',
+  'Auditor',
+];
 
 interface Project {
   ID: string;
@@ -105,7 +113,7 @@ interface ProjectRow extends Project {
 }
 
 /**
- * The page of the administrator and the process owner (requirements UI-15 and, of UI-14, the
+ * The page of the system admin and the process admin (requirements UI-15 and, of UI-14, the
  * activation; AI-11, GOV-11): the projects ECF works in with their repository, systems and process template, the
  * accounts of the git provider whose approval counts, the switch that stops all agents, and what
  * the installation is connected to. Everything here is an action of a service that checks the
@@ -121,6 +129,13 @@ export default class AdminController extends PageController {
       this.getAppComponent().getModel('i18n') as ResourceModel
     ).getResourceBundle() as ResourceBundle;
     return texts.getText(key, values) ?? key;
+  }
+
+  /** The name of a role as people read it, or the name itself where the UI has no word. */
+  private roleName(role: string): string {
+    const key = `ecfRole.${role}`;
+    const found = this.text(key);
+    return found === key ? role : found;
   }
 
   private model(): JSONModel {
@@ -166,8 +181,8 @@ export default class AdminController extends PageController {
     const model = this.model();
     try {
       const me = await this.read<{ roles?: string[] }>(RUN, 'me()');
-      const isAdmin = me.roles?.includes('Administrator') === true;
-      const isOwner = me.roles?.includes('ProcessOwner') === true;
+      const isAdmin = me.roles?.includes('SystemAdmin') === true;
+      const isOwner = me.roles?.includes('ProcessAdmin') === true;
       if (!isAdmin && !isOwner) {
         model.setData({ allowed: false, state: this.text('adminNotAllowed') });
         return;
@@ -197,6 +212,10 @@ export default class AdminController extends PageController {
         projects: projects.map((project) => this.projectRow(project, cursors, activations)),
         accounts: accounts.map((account) => ({
           ...account,
+          roles: account.roles
+            .split(',')
+            .map((role) => this.roleName(role.trim()))
+            .join(', '),
           mappedText: this.text('adminMappedBy', this.when(account.mappedAt), account.mappedBy),
         })),
         agentsStopped: installed?.agentsStopped === true,
@@ -601,8 +620,8 @@ export default class AdminController extends PageController {
     const person = new Input({});
     const roles = new MultiComboBox({
       width: '100%',
-      selectedKeys: ['Approver'],
-      items: ROLES.map((role) => new Item({ key: role, text: role })),
+      selectedKeys: ['Reviewer'],
+      items: ROLES.map((role) => new Item({ key: role, text: plain(this.roleName(role)) })),
     });
     this.ask(
       this.text('adminAddAccount'),
