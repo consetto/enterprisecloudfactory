@@ -127,233 +127,25 @@ body {
   min-height: 0;
 }
 
-/*
- * The home page: a welcome, and a tile per area. Behind them a light of the colours of the mark
- * of ECF, faint enough to leave every text its contrast; the contrast themes have none.
- */
-.ecfHomePage > section {
-  background:
-    radial-gradient(60rem 26rem at 12% -6rem, rgba(47, 75, 255, 0.16), transparent 70%),
-    radial-gradient(44rem 22rem at 78% -8rem, rgba(20, 196, 154, 0.1), transparent 70%),
-    radial-gradient(30rem 16rem at 48% -6rem, rgba(255, 107, 74, 0.06), transparent 70%),
-    var(--sapBackgroundColor);
-}
-
-.sapUiTheme-sap_horizon_hcb .ecfHomePage > section,
-.sapUiTheme-sap_horizon_hcw .ecfHomePage > section {
-  background: var(--sapBackgroundColor);
-}
-
+/* The home page: a welcome in line with the mark of the frame, and UI5's own tiles below. */
 .ecfHome {
-  box-sizing: border-box;
-  max-width: 100rem;
-  padding: 2.75rem 2rem 3rem;
+  padding: 2rem;
 }
 
-.ecfHero {
-  margin-bottom: 2rem;
-}
-
-.ecfHeroTitle.sapMTitle {
-  font-family:
-    var(--sapFontBlackFamily, var(--sapFontBoldFamily, var(--sapFontFamily))), sans-serif;
-  font-size: 2rem;
-  line-height: 1.2;
-  color: var(--sapTitleColor, var(--sapTextColor));
-}
-
-.ecfHeroText.sapMText {
+.ecfHomeText.sapMText {
   margin-top: 0.5rem;
-  font-size: 1rem;
   color: var(--sapContent_LabelColor);
 }
 
 .ecfTiles.sapMFlexBox {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(14.5rem, 1fr));
   gap: 1rem;
-}
-
-.ecfTile {
-  --ecfAccent: var(--sapAccentColor6);
-  position: relative;
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  min-height: 12.5rem;
-  padding: 1.25rem 1.25rem 1.125rem;
-  overflow: hidden;
-  border: 1px solid var(--sapTile_BorderColor);
-  border-radius: 1rem;
-  background: var(--sapTile_Background);
-  box-shadow: var(--sapContent_Shadow0);
-  color: var(--sapTextColor);
-  cursor: pointer;
-  outline: none;
-  transition:
-    transform 0.2s ease,
-    box-shadow 0.2s ease,
-    border-color 0.2s ease;
-  animation: ecfTileIn 0.4s ease both;
-}
-
-.ecfTile-indigo {
-  --ecfAccent: var(--sapAccentColor5);
-}
-
-.ecfTile-teal {
-  --ecfAccent: var(--sapAccentColor7);
-}
-
-.ecfTile-green {
-  --ecfAccent: var(--sapAccentColor8);
-}
-
-.ecfTile-mango {
-  --ecfAccent: var(--sapAccentColor1);
-}
-
-.ecfTile-grey {
-  --ecfAccent: var(--sapAccentColor10);
-}
-
-/* The colour of the tile, as a light from its corner that comes up under the pointer. */
-.ecfTile::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: radial-gradient(
-    22rem 12rem at 0 0,
-    color-mix(in srgb, var(--ecfAccent) 20%, transparent),
-    transparent 70%
-  );
-  opacity: 0.35;
-  transition: opacity 0.25s ease;
-  pointer-events: none;
-}
-
-.ecfTile:hover,
-.ecfTile:focus-visible {
-  transform: translateY(-0.1875rem);
-  border-color: color-mix(in srgb, var(--ecfAccent) 60%, var(--sapTile_BorderColor));
-  box-shadow: var(--sapContent_Shadow2);
-}
-
-.ecfTile:hover::before,
-.ecfTile:focus-visible::before {
-  opacity: 1;
-}
-
-.ecfTile:focus-visible {
-  outline: 0.125rem solid var(--sapContent_FocusColor);
-  outline-offset: 0.125rem;
-}
-
-.ecfTile:active {
-  transform: translateY(0);
-}
-
-.ecfTile > * {
-  position: relative;
-}
-
-.ecfTileTop {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 1rem;
-}
-
-.ecfTileChip {
-  display: grid;
-  place-items: center;
-  width: 2.5rem;
-  height: 2.5rem;
-  border-radius: 0.75rem;
-  background: color-mix(in srgb, var(--ecfAccent) 18%, transparent);
-  color: var(--ecfAccent);
-}
-
-.ecfTileChip .ecfTileIcon {
-  font-size: 1.125rem;
-}
-
-.ecfTileArrow {
-  color: var(--sapContent_LabelColor);
-  opacity: 0;
-  transform: translateX(-0.375rem);
-  transition:
-    opacity 0.2s ease,
-    transform 0.2s ease;
-}
-
-.ecfTile:hover .ecfTileArrow,
-.ecfTile:focus-visible .ecfTileArrow {
-  opacity: 1;
-  transform: translateX(0);
-}
-
-.ecfTileTitle {
-  font-family: var(--sapFontBoldFamily, var(--sapFontFamily)), sans-serif;
-  font-size: 1rem;
-  line-height: 1.3;
-  color: var(--sapTile_TitleTextColor, var(--sapTextColor));
-}
-
-.ecfTileSub {
-  margin-top: 0.125rem;
-  font-size: 0.875rem;
-  color: var(--sapTile_TextColor, var(--sapContent_LabelColor));
-}
-
-.ecfTileEnd {
-  margin-top: auto;
-  padding-top: 1rem;
-}
-
-.ecfTileValue {
-  font-family: var(--sapFontLightFamily, var(--sapFontFamily)), sans-serif;
-  font-size: 2.5rem;
-  line-height: 1.1;
-  font-variant-numeric: tabular-nums;
-  color: var(--sapTextColor);
-}
-
-.ecfTileValue-Critical {
-  color: var(--sapCriticalTextColor);
-}
-
-.ecfTileValue-Error {
-  color: var(--sapNegativeTextColor);
-}
-
-.ecfTileFooter {
-  min-height: 1.125rem;
-  margin-top: 0.375rem;
-  font-size: 0.8125rem;
-  color: var(--sapContent_LabelColor);
-}
-
-@keyframes ecfTileIn {
-  from {
-    opacity: 0;
-    transform: translateY(0.5rem);
-  }
+  margin-top: 1.5rem;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ecfTile,
-  .ecfTile::before,
-  .ecfTileArrow,
   .ecfLogo {
-    animation: none;
     transition: none;
   }
-}
-
-.sapUiTheme-sap_horizon_hcb .ecfTile::before,
-.sapUiTheme-sap_horizon_hcw .ecfTile::before {
-  display: none;
 }
 
 /* The page of a requirement: blocks of text in a width that reads well. */

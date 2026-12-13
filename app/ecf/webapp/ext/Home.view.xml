@@ -1,88 +1,114 @@
-<mvc:View
-  xmlns:mvc="sap.ui.core.mvc"
-  xmlns="sap.m"
-  xmlns:ecf="ecf.ui.control"
-  controllerName="ecf.ui.ext.Home"
->
-  <Page id="home" showHeader="false" class="ecfHomePage">
+<mvc:View xmlns:mvc="sap.ui.core.mvc" xmlns="sap.m" controllerName="ecf.ui.ext.Home">
+  <Page id="home" showHeader="false">
     <VBox id="homeBox" class="ecfHome" renderType="Bare">
-      <VBox id="hero" class="ecfHero" renderType="Bare">
-        <Title id="homeTitle" text="{i18n>homeWelcome}" level="H1" class="ecfHeroTitle" wrapping="true" />
-        <Text id="homeSummary" text="{home>/summary}" class="ecfHeroText" />
-      </VBox>
-      <FlexBox id="tiles" class="ecfTiles" renderType="Bare">
-        <ecf:Tile
+      <Title id="homeTitle" text="{i18n>homeWelcome}" level="H1" titleStyle="H4" wrapping="true" />
+      <Text id="homeSummary" text="{home>/summary}" class="ecfHomeText" />
+      <HBox id="tiles" class="ecfTiles" wrap="Wrap" renderType="Bare">
+        <GenericTile
           id="tileWork"
-          title="{i18n>navWork}"
-          subtitle="{i18n>tileWorkSub}"
-          icon="sap-icon://task"
-          accent="mango"
-          value="{home>/forMe}"
-          state="{= ${home>/forMe} > 0 ? 'Critical' : 'None' }"
-          footer="{home>/workFooter}"
+          class="ecfTile"
+          header="{i18n>navWork}"
+          subheader="{i18n>tileWorkSub}"
           press=".onWork"
-        />
-        <ecf:Tile
+        >
+          <TileContent id="tileWorkContent" footer="{home>/workFooter}">
+            <NumericContent
+              id="tileWorkNumber"
+              value="{home>/forMe}"
+              valueColor="{= ${home>/forMe} > 0 ? 'Critical' : 'Neutral' }"
+              withMargin="false"
+            />
+          </TileContent>
+        </GenericTile>
+        <GenericTile
           id="tileRuns"
-          title="{i18n>navRuns}"
-          subtitle="{i18n>tileRunsSub}"
-          icon="sap-icon://process"
-          accent="blue"
-          value="{home>/active}"
-          state="{= ${home>/failed} > 0 ? 'Error' : 'None' }"
-          footer="{home>/runsFooter}"
+          class="ecfTile"
+          header="{i18n>navRuns}"
+          subheader="{i18n>tileRunsSub}"
           press=".onRuns"
-        />
-        <ecf:Tile
+        >
+          <TileContent id="tileRunsContent" footer="{home>/runsFooter}">
+            <NumericContent
+              id="tileRunsNumber"
+              value="{home>/active}"
+              valueColor="{= ${home>/failed} > 0 ? 'Error' : 'Neutral' }"
+              withMargin="false"
+            />
+          </TileContent>
+        </GenericTile>
+        <GenericTile
           id="tileRequirements"
-          title="{i18n>navRequirements}"
-          subtitle="{i18n>tileRequirementsSub}"
-          icon="sap-icon://document-text"
-          accent="indigo"
-          value="{home>/requirementsInWork}"
-          footer="{home>/requirementsFooter}"
+          class="ecfTile"
+          header="{i18n>navRequirements}"
+          subheader="{i18n>tileRequirementsSub}"
           press=".onRequirements"
-        />
-        <ecf:Tile
+        >
+          <TileContent id="tileRequirementsContent" footer="{home>/requirementsFooter}">
+            <NumericContent
+              id="tileRequirementsNumber"
+              value="{home>/requirementsInWork}"
+              valueColor="Neutral"
+              withMargin="false"
+            />
+          </TileContent>
+        </GenericTile>
+        <GenericTile
           id="tileFeatures"
-          title="{i18n>navFeatures}"
-          subtitle="{i18n>tileRequirementsSub}"
-          icon="sap-icon://puzzle"
-          accent="teal"
-          value="{home>/featuresInWork}"
-          footer="{home>/featuresFooter}"
+          class="ecfTile"
+          header="{i18n>navFeatures}"
+          subheader="{i18n>tileRequirementsSub}"
           press=".onFeatures"
-        />
-        <ecf:Tile
+        >
+          <TileContent id="tileFeaturesContent" footer="{home>/featuresFooter}">
+            <NumericContent
+              id="tileFeaturesNumber"
+              value="{home>/featuresInWork}"
+              valueColor="Neutral"
+              withMargin="false"
+            />
+          </TileContent>
+        </GenericTile>
+        <GenericTile
           id="tilePulls"
-          title="{i18n>navPullRequests}"
-          subtitle="{i18n>tilePullsSub}"
-          icon="sap-icon://source-code"
-          accent="green"
-          value="{home>/pullRequestsOpen}"
-          footer="{home>/pullsFooter}"
+          class="ecfTile"
+          header="{i18n>navPullRequests}"
+          subheader="{i18n>tilePullsSub}"
           press=".onPullRequests"
-        />
-        <ecf:Tile
+        >
+          <TileContent id="tilePullsContent" footer="{home>/pullsFooter}">
+            <NumericContent
+              id="tilePullsNumber"
+              value="{home>/pullRequestsOpen}"
+              valueColor="Neutral"
+              withMargin="false"
+            />
+          </TileContent>
+        </GenericTile>
+        <GenericTile
           id="tileAdmin"
-          title="{i18n>navAdmin}"
-          subtitle="{i18n>tileAdminSub}"
-          icon="sap-icon://action-settings"
-          accent="grey"
-          footer="{home>/adminFooter}"
+          class="ecfTile"
+          header="{i18n>navAdmin}"
+          subheader="{i18n>tileAdminSub}"
           press=".onAdmin"
           visible="{home>/admin}"
-        />
-        <ecf:Tile
+        >
+          <TileContent id="tileAdminContent" footer="{home>/adminFooter}">
+            <ImageContent id="tileAdminIcon" src="sap-icon://action-settings" />
+          </TileContent>
+        </GenericTile>
+        <GenericTile
           id="tileAudit"
-          title="{i18n>navAudit}"
-          subtitle="{i18n>tileAuditSub}"
-          icon="sap-icon://inspection"
-          accent="grey"
+          class="ecfTile"
+          header="{i18n>navAudit}"
+          subheader="{i18n>tileAuditSub}"
           press=".onAudit"
           visible="{home>/auditor}"
-        />
-      </FlexBox>
+        >
+          <TileContent id="tileAuditContent">
+            <ImageContent id="tileAuditIcon" src="sap-icon://inspection" />
+          </TileContent>
+        </GenericTile>
+      </HBox>
     </VBox>
   </Page>
 </mvc:View>

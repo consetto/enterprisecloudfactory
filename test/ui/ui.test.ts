@@ -211,8 +211,8 @@ describe('the UI of ECF in a browser', () => {
     // The home page: what waits for me, and what waits at all.
     const work = asReviewer.page.locator('.ecfTile').filter({ hasText: 'My work' });
     await work.getByText('2 waiting in all').waitFor();
-    expect(await work.locator('.ecfTileValue').textContent()).toBe('1');
-    // The welcome says the same in a sentence, and the tile is one link with all it shows.
+    expect(await work.locator('.sapMNCValue').textContent()).toBe('1');
+    // The welcome says the same in a sentence, and a screen reader hears what the tile shows.
     await asReviewer.page.getByText('One run waits for you. One run has failed.').waitFor();
     expect(await work.getAttribute('aria-label')).toBe(
       'My work, Waiting for me, 1, 2 waiting in all',

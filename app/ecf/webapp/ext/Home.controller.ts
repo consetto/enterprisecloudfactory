@@ -1,5 +1,6 @@
 import type ResourceBundle from 'sap/base/i18n/ResourceBundle';
 import PageController from 'sap/fe/core/PageController';
+import type FlexBox from 'sap/m/FlexBox';
 import EventBus from 'sap/ui/core/EventBus';
 import JSONModel from 'sap/ui/model/json/JSONModel';
 import type ResourceModel from 'sap/ui/model/resource/ResourceModel';
@@ -26,8 +27,8 @@ interface Overview {
 const atHome = () => /^#?\/?(\?.*)?$/.test(window.location.hash);
 
 /**
- * The home page (requirements UI-03, D58): a welcome with what waits for the person, and a tile
- * per area, with the number that says whether there is something to do. The numbers follow the project the frame of the page is set to.
+ * The home page (requirements UI-03, D58): a welcome with what waits for the person, and a tile of
+ * UI5 per area, with the number that says whether there is something to do. The numbers follow the project the frame of the page is set to.
  *
  * @namespace ecf.ui.ext
  */
@@ -100,6 +101,16 @@ export default class HomeController extends PageController {
     return parts.join(' ');
   }
 
+  /**
+   * UI5's tile writes the name a screen reader reads when the tile is drawn, and a number that
+   * comes later changes only what is seen: the tiles are drawn again, so that both say the same.
+   */
+  private renderTiles(): void {
+    for (const tile of (this.byId('tiles') as FlexBox | undefined)?.getItems() ?? []) {
+      tile.invalidate();
+    }
+  }
+
   private async load(): Promise<void> {
     const model = this.getView()?.getModel('home') as JSONModel | undefined;
     if (!model) return;
@@ -118,6 +129,7 @@ export default class HomeController extends PageController {
         featuresFooter: this.text('tileRequirementsFooter', String(numbers.features)),
         pullsFooter: this.text('tileRequirementsFooter', String(numbers.pullRequests)),
       });
+      this.renderTiles();
     } catch {
       // The numbers stay as they were: the lists behind the tiles say what is there.
     }
