@@ -8,6 +8,7 @@ import HBox from 'sap/m/HBox';
 import IconTabFilter from 'sap/m/IconTabFilter';
 import IconTabHeader from 'sap/m/IconTabHeader';
 import Image from 'sap/m/Image';
+import Link from 'sap/m/Link';
 import List from 'sap/m/List';
 import MessageToast from 'sap/m/MessageToast';
 import NotificationListItem from 'sap/m/NotificationListItem';
@@ -37,6 +38,8 @@ import scope from '../scope';
  */
 const SERVICE = '/odata/v4/run/';
 const VERSION = '0.1.0';
+/** Where ECF is presented: the last line of "About". */
+const WEBSITE = 'http://enterprisecloudfactory.com/';
 
 /** The themes a person can choose, in the order of the settings. */
 const THEMES = ['device', 'light', 'dark', 'contrast-black', 'contrast-white'] as const;
@@ -236,6 +239,9 @@ async function start(): Promise<void> {
           new Text({ text: text('aboutText') }),
           new Text({ text: text('aboutNoSap') }).addStyleClass('sapUiSmallMarginTop'),
           new Text({ text: text('aboutVersion', VERSION) }).addStyleClass('sapUiSmallMarginTop'),
+          new Link({ text: WEBSITE, href: WEBSITE, target: '_blank' }).addStyleClass(
+            'sapUiSmallMarginTop',
+          ),
         ],
       }).addStyleClass('sapUiSmallMargin'),
     ],

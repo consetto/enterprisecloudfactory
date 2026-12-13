@@ -1328,7 +1328,7 @@ TypeScript, with one page of ECF's own for the diff.
 
 | Part | As built |
 | --- | --- |
-| Frame | The mark and the name of ECF, the two entries "My work" and "Runs", who is signed in, and "About", which says what ECF is and that it is no SAP product. The light or the dark Horizon theme, as the browser says. |
+| Frame | The mark and the name of ECF, the two entries "My work" and "Runs", who is signed in, and "About", which says what ECF is, who is behind it (point 125) and that it is no SAP product. The light or the dark Horizon theme, as the browser says. |
 | My work | A list report on the runs with two views: "For me" and "All waiting". A run waits for a person when a stage is to be started, a gate waits for an approval, a commit is awaited after a block, a step failed, or the run is paused. The list says what is asked, the detail of it (why a step failed, how far the approval of the pull request is), since when, and until when. |
 | For me | The run waits for the person who asks when they hold the role that can act (a developer starts, repairs and resumes; a reviewer approves) or are accountable for its stage. The backend answers a filter on that for the signed-in person. |
 | Runs | A list report on all runs with filters for status, template and project, and "Start a run" with a value help over the work items ECF has read. |
@@ -2216,6 +2216,7 @@ Settled while building the deployment step:
 | 121 | **The frame and the home page look like Cloud ALM's launchpad** (asked for on 2026-12-12). The single row with small tabs and UI5's plain tiles looked unfinished beside Cloud ALM. | Two rows and a welcome (7.17). The tiles of ECF's own of this point were taken back with point 123. |
 | 122 | **A Markdown file is shown as a page, switchable to its source** (asked for on 2026-12-12). A design is read by people who are not served by its source. | Formatted by default on the page of a feature; HTML in the file is text, and what Markdown becomes is sanitized (7.17). |
 | 123 | **The home page uses UI5's own tile** (asked for on 2026-12-13). Beside Cloud ALM's launchpad the tiles of ECF's own, with a colour per area, and the heavy welcome with a light behind it were too much. | The standard tile with a number and a plain heading, as the launchpad has them; the frame of point 121 stays (7.17). |
+| 125 | **"About" names who is behind ECF** (asked for on 2026-12-13). | "ECF is an open-source project by Consetto GmbH", and the address of its website as the last line. |
 
 Chosen while building the generating step, within these points and for the product owner to
 see: the change travels from the job as the changed files with their whole content, and ECF
