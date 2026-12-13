@@ -1464,7 +1464,8 @@ ALM's launchpad, in the colours of the theme the person chose.
 | Frame | Two rows instead of one. On top the mark and the name of ECF, at the right the project, the bell and the person. Below the entries, in the larger bold type of a launchpad, the first one in line with the mark. A column of flex boxes (`shell/init.ts`), no page header of UI5, whose heights cannot be changed |
 | Home page | A welcome with one sentence that says what waits for the person and what failed, from the numbers the tiles show. Behind it a faint light in the colours of the mark; the contrast themes have none |
 | Tiles | A control of ECF's own (`control/Tile.ts`) in place of UI5's tile: the symbol of the area in an accent colour of the theme, the name, the number, a line below. A grid that fills the width. Under the pointer and with the keyboard a tile lifts and shows where it leads. One link each, with everything it shows as its accessible name; Enter and Space follow it. No motion for a person who asked the system for less |
-| Not changed | The lists and object pages of Fiori elements, and the pages of ECF's own below the frame |
+| Headings of the lists | Each list is headed by what it lists ("Runs", "My work"). Fiori elements shows the name of the application above a list without saved views, the same on every list, and has no setting for another text: an extension of the list pages (`ext/ListTitle`) sets it |
+| Not changed | Otherwise the lists and object pages of Fiori elements, and the pages of ECF's own below the frame |
 
 **A Markdown file as a page (built on 2026-12-12; point 122).** On the page of a feature a
 Markdown file, such as the design an agent drafted, is shown formatted; a switch "Formatted /

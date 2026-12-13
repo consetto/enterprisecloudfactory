@@ -73,6 +73,9 @@
         "sap.ui.controllerExtensions": {
           "sap.fe.templates.ObjectPage.ObjectPageController#ecf.ui::RunPage": {
             "controllerName": "ecf.ui.ext.RunPage"
+          },
+          "sap.fe.templates.ListReport.ListReportController": {
+            "controllerName": "ecf.ui.ext.ListTitle"
           }
         }
       }

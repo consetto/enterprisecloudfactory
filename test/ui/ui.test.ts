@@ -461,6 +461,10 @@ describe('the UI of ECF in a browser', () => {
     // The pull requests of the runs, open ones with what is asked.
     await page.locator('.ecfEntries').getByText('Pull requests', { exact: true }).click();
     await page.getByText('Open (2)').waitFor();
+    // A list is headed by what it lists, not by the name of the application once more.
+    const heading = page.locator('[id$="fe::DynamicPageTitle"]').filter({ visible: true });
+    await heading.getByText('Pull requests', { exact: true }).waitFor();
+    expect(await heading.getByText('Enterprise Cloud Factory').count()).toBe(0);
     await page.getByText('Approve and merge').first().waitFor();
     await context.close();
   });
