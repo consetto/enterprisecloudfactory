@@ -208,12 +208,8 @@ annotate RunService.Runs with @(
       ![@UI.Hidden]: {$edmJson: {$Not: {$Path: 'canRetry'}}},
       Label : 'Run the step again'
     },
-    {
-      $Type : 'UI.DataFieldForAction',
-      Action: 'RunService.attachPullRequest',
-      ![@UI.Hidden]: {$edmJson: {$Not: {$Path: 'canAttach'}}},
-      Label : 'Attach a pull request'
-    },
+    // "Attach a pull request" is an action of the page's own (manifest): it looks first whether
+    // there is a pull request to choose.
     {
       $Type : 'UI.DataFieldForAction',
       Action: 'RunService.nameFeature',
@@ -340,7 +336,32 @@ annotate RunService.Runs actions {
       in.pullRequest
     ]}
   )(
-    number @title: 'Number of the pull request'
+    number @title: 'Pull request'
+    @Common.ValueListWithFixedValues
+    @Common.ValueList: {
+      Label         : 'Open pull requests',
+      CollectionPath: 'OpenPullRequests',
+      Parameters    : [
+        {
+          $Type            : 'Common.ValueListParameterIn',
+          LocalDataProperty: in.project_ID,
+          ValueListProperty: 'project'
+        },
+        {
+          $Type            : 'Common.ValueListParameterInOut',
+          LocalDataProperty: number,
+          ValueListProperty: 'number'
+        },
+        {
+          $Type            : 'Common.ValueListParameterDisplayOnly',
+          ValueListProperty: 'branch'
+        },
+        {
+          $Type            : 'Common.ValueListParameterDisplayOnly',
+          ValueListProperty: 'author'
+        }
+      ]
+    }
   );
   nameFeature       @(
     Core.OperationAvailable: {$edmJson: {$Path: 'in/canName'}},
@@ -1091,4 +1112,14 @@ annotate RunService.PullRequestList with {
       }
     ]
   };
+};
+
+// The open pull requests a person chooses from: the number with the title beside it.
+annotate RunService.OpenPullRequests with {
+  project @UI.Hidden;
+  number  @title: 'Number'  @Common.Text: title  @Common.TextArrangement: #TextLast;
+  title   @title: 'Title';
+  branch  @title: 'Branch';
+  author  @title: 'Opened by';
+  draft   @title: 'Draft';
 };

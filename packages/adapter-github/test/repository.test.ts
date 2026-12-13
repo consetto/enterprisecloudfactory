@@ -393,6 +393,24 @@ describe('pull requests at GitHub', () => {
     });
   });
 
+  it('lists the open ones that go into a branch, and says when there are more', async () => {
+    const { repository, work } = fakeGitHub({
+      [`GET ${ROOT}/pulls`]: () => ({
+        json: [pull({ number: 13 }), pull({ number: 12 })],
+      }),
+    });
+    const found = await repository.openPullRequests('main');
+    expect(found.pulls.map((one) => one.number)).toEqual([13, 12]);
+    expect(found.complete).toBe(true);
+    expect(work()[0]?.query).toEqual({
+      per_page: '100',
+      base: 'main',
+      state: 'open',
+      sort: 'updated',
+      direction: 'desc',
+    });
+  });
+
   it('changes and closes one, and comments on it', async () => {
     const { repository, work } = fakeGitHub({
       [`PATCH ${ROOT}/pulls/12`]: () => ({ json: pull({ state: 'closed' }) }),

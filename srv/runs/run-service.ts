@@ -12,6 +12,7 @@ import cds from '@sap/cds';
 import { recordAuditEvent } from '../audit/audit-store.ts';
 import {
   attachPullRequest,
+  readOpenPullRequests,
   readPullRequests,
   readSettledPullRequests,
 } from '../git/pull-requests.ts';
@@ -42,6 +43,35 @@ import { sweepRuns } from './sweep.ts';
 import { RunError, startRunFor } from './transitions.ts';
 
 const LOG = cds.log('runs');
+
+type Token = string | { ref?: string[]; val?: unknown; xpr?: Token[] };
+
+/** The project a read of the open pull requests names: `project eq '…'` in its filter or its key. */
+function projectAskedFor(query: unknown): string | undefined {
+  const select = (query as { SELECT?: { where?: Token[]; from?: { ref?: unknown[] } } }).SELECT;
+  const inTokens = (tokens: Token[] | undefined): string | undefined => {
+    for (const [index, token] of (tokens ?? []).entries()) {
+      if (typeof token === 'string') continue;
+      if (token.xpr) {
+        const nested = inTokens(token.xpr);
+        if (nested !== undefined) return nested;
+      }
+      const value = tokens?.[index + 2];
+      if (
+        token.ref?.length === 1 &&
+        token.ref[0] === 'project' &&
+        tokens?.[index + 1] === '=' &&
+        typeof value === 'object' &&
+        typeof value.val === 'string'
+      ) {
+        return value.val;
+      }
+    }
+    return undefined;
+  };
+  const key = (select?.from?.ref?.[0] as { where?: Token[] } | undefined)?.where;
+  return inTokens(key) ?? inTokens(select?.where);
+}
 
 export class RunService extends cds.ApplicationService {
   override init() {
@@ -181,6 +211,22 @@ export class RunService extends cds.ApplicationService {
       try {
         await attachPullRequest(provider, ID, (req.data as { number: number }).number, req.user.id);
         return answer(ID);
+      } catch (error) {
+        if (error instanceof GitError) return req.reject(error.status, error.message);
+        throw error;
+      }
+    });
+
+    // The list a person chooses a pull request from: read from the provider for the project asked for.
+    this.before('READ', 'OpenPullRequests', async (req) => {
+      const project = projectAskedFor(req.query);
+      if (project === undefined) {
+        return req.reject(400, 'The open pull requests are read for one project: filter by it.');
+      }
+      const provider = gitProvider();
+      if (!provider) return req.reject(503, 'No connection to a git provider is configured.');
+      try {
+        await readOpenPullRequests(provider, project);
       } catch (error) {
         if (error instanceof GitError) return req.reject(error.status, error.message);
         throw error;

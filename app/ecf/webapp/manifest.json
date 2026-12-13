@@ -231,6 +231,15 @@
               "content": {
                 "header": {
                   "actions": {
+                    "attachPullRequest": {
+                      "press": "ecf.ui.ext.RunActions.attachPullRequest",
+                      "text": "{i18n>attachPullRequest}",
+                      "visible": "{canAttach}",
+                      "position": {
+                        "placement": "After",
+                        "anchor": "DataFieldForAction::RunService.retry"
+                      }
+                    },
                     "showChange": {
                       "press": "ecf.ui.ext.RunActions.showChange",
                       "text": "{i18n>showChange}",

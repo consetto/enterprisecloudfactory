@@ -131,6 +131,23 @@ service RunService {
       function change() returns LargeString;
     };
 
+  /**
+   * The open pull requests a person can attach to a run of a project (COD-03): those of its
+   * repository that go into its branch. Read for one project, named in the filter, and read
+   * again from the git provider when the last reading is older than some seconds.
+   */
+  @readonly
+  @cds.search: {title, branch, author}
+  entity OpenPullRequests as
+    projection on ecf.OpenPullRequests {
+      key project.ID as project,
+      key number,
+          title,
+          branch,
+          author,
+          draft
+    };
+
   /** The pull request of each run, as ECF read it last, and the commit its review judged. */
   @readonly
   entity PullRequests as projection on ecf.RunPullRequests;
@@ -199,7 +216,9 @@ service RunService {
   entity Projects   as
     projection on ecf.Projects {
       key ID,
-          name
+          name,
+          repository,
+          branch
     };
 
   /** The work items ECF has read, to choose one to start a run for. */

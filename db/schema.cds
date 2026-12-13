@@ -231,6 +231,23 @@ view LatestFeatureRunStarts as
     feature;
 
 /**
+ * The open pull requests of the repository of a project that go into its branch, as ECF last read
+ * them from the git provider: what a person chooses from to attach one to a run (COD-03). ECF
+ * reads them again when a person opens the list; nothing else depends on them.
+ */
+entity OpenPullRequests {
+  key project : Association to Projects;
+  key number  : Integer;
+      title   : String(600) not null;
+      /** The branch with the change. */
+      branch  : String(200) not null;
+      /** Who opened it, by the name at the provider. */
+      author  : String(100) not null;
+      draft   : Boolean     not null default false;
+      readAt  : Timestamp   not null;
+}
+
+/**
  * Every pull request ECF's runs worked with: the one each run has now, and those it had
  * before, which were merged when they passed their gate. A pull request that several runs
  * worked with is here once for each.

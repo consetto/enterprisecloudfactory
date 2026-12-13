@@ -8,7 +8,7 @@ import {
   type Route,
 } from '../../packages/adapter-github/test/fake-github.ts';
 import { resetRate } from '../../srv/git/deliveries.ts';
-import { readPullRequests } from '../../srv/git/pull-requests.ts';
+import { forgetOpenPullRequests, readPullRequests } from '../../srv/git/pull-requests.ts';
 import { setGitProvider, setTemplateSource, setWorkItemPort } from '../../srv/ports.ts';
 import { readAllProjects } from '../../srv/reading/reader.ts';
 import { handleTransitions } from '../../srv/runs/transitions.ts';
@@ -477,6 +477,64 @@ describe('a gate that a pull request decides', () => {
       status: 409,
       message: 'The project of the run has no repository connected.',
     });
+  });
+
+  it('is chosen from the open pull requests of the project, read from GitHub', async () => {
+    const { projectId } = await runAtGate();
+    const open = (number: number, title: string) => ({
+      number,
+      title,
+      state: 'open',
+      draft: false,
+      merged_at: null,
+      html_url: `https://github.com/${REPOSITORY}/pull/${number}`,
+      head: { ref: `feature/${number}`, sha: HEAD },
+      base: { ref: 'main' },
+      user: { id: 500, login: 'developer', type: 'User' },
+    });
+    let asked: Record<string, string> | undefined;
+    let listed = [open(31, 'Promotions: overlap check'), open(30, 'Tax of an order')];
+    routes[`GET ${ROOT}/pulls`] = (call) => {
+      asked = call.query;
+      return { json: listed };
+    };
+    const list = async (more = '') =>
+      (
+        await GET(
+          `${RUNS}/OpenPullRequests?$filter=project eq '${projectId}'${more}&$orderby=number desc`,
+          as('developer'),
+        )
+      ).data.value as { number: number; title: string; branch: string; author: string }[];
+
+    forgetOpenPullRequests();
+    expect(await list()).toMatchObject([
+      { number: 31, title: 'Promotions: overlap check', branch: 'feature/31', author: 'developer' },
+      { number: 30, title: 'Tax of an order' },
+    ]);
+    // Only the open ones that go into the branch of the project are asked for.
+    expect(asked).toMatchObject({ base: 'main', state: 'open' });
+    // A person who types finds by the title, and one reading serves these reads.
+    asked = undefined;
+    expect((await list('&$search=tax')).map((one) => one.number)).toEqual([30]);
+    expect((await list(' and number eq 31')).map((one) => one.number)).toEqual([31]);
+    expect(asked).toBeUndefined();
+    // The next reading shows what GitHub has then: one is merged, another one came.
+    listed = [open(32, 'Net amount of an invoice'), open(31, 'Promotions: overlap check')];
+    forgetOpenPullRequests();
+    expect((await list()).map((one) => one.number)).toEqual([32, 31]);
+
+    // Not without the project, and not for a project without a repository.
+    expect(await refused(GET(`${RUNS}/OpenPullRequests`, as('developer')))).toEqual({
+      status: 400,
+      message: 'The open pull requests are read for one project: filter by it.',
+    });
+    const without = await runAtGate('in-cloud-alm', null);
+    forgetOpenPullRequests();
+    expect(
+      await refused(
+        GET(`${RUNS}/OpenPullRequests?$filter=project eq '${without.projectId}'`, as('developer')),
+      ),
+    ).toEqual({ status: 409, message: 'The project of the run has no repository connected.' });
   });
 
   it('goes on waiting when GitHub cannot be read, and is read again the next time', async () => {

@@ -176,6 +176,12 @@ export class MemoryGit implements GitProviderPort {
       },
       pullRequestsOf: async (branch) =>
         [...this.pulls.values()].filter((pull) => pull.head.branch === branch),
+      openPullRequests: async (base) => ({
+        pulls: [...this.pulls.values()]
+          .filter((pull) => pull.state === 'open' && pull.base.branch === base)
+          .sort((a, b) => b.number - a.number),
+        complete: true,
+      }),
       startPipeline: async (input) => {
         if (this.startRefusal !== undefined) {
           const message = this.startRefusal;

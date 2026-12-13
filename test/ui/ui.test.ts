@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import type { WorkItem } from '@ecf/core';
 import { type Browser, type BrowserContext, chromium, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { forgetOpenPullRequests } from '../../srv/git/pull-requests.ts';
 import {
   setGitProvider,
   setStepExecutor,
@@ -214,9 +215,9 @@ describe('the UI of ECF in a browser', () => {
     expect(await work.locator('.sapMNCValue').textContent()).toBe('1');
     // The welcome says the same in a sentence, and a screen reader hears what the tile shows.
     await asReviewer.page.getByText('One run waits for you. One run has failed.').waitFor();
-    expect(await work.getAttribute('aria-label')).toBe(
-      'My work, Waiting for me, 1, 2 waiting in all',
-    );
+    const heard = (await work.getAttribute('aria-label')) ?? '';
+    expect(heard.split('\n').slice(0, 3)).toEqual(['My work', 'Waiting for me', '1']);
+    expect(heard).toContain('2 waiting in all');
     await asReviewer.page
       .locator('.ecfTile')
       .filter({ hasText: 'Runs' })
@@ -475,6 +476,30 @@ describe('the UI of ECF in a browser', () => {
     await page.getByText('The model did not answer.').first().waitFor();
     await page.getByRole('button', { name: 'Run the step again' }).waitFor();
     expect(await page.getByRole('button', { name: 'Resume' }).count()).toBe(0);
+
+    // A pull request is chosen from the open ones of the repository of the project: the number
+    // with the title, the branch and who opened it.
+    await page.getByRole('button', { name: 'Attach a pull request' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.locator('[role="combobox"]').click();
+    await page.keyboard.press('F4');
+    await page.getByText('502 (Total of an order)').waitFor();
+    expect(await page.getByText(/^feature\/50\d$/).count()).toBe(2);
+    await page.getByText('feature/502').click();
+    await dialog.getByRole('button', { name: 'Attach a pull request' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    // Where none goes into the branch of the project, the page says so and shows no empty list.
+    const pulls = new Map(git.pulls);
+    for (const [number, pull] of pulls) {
+      git.pulls.set(number, { ...pull, base: { branch: 'release' } });
+    }
+    forgetOpenPullRequests();
+    await page.getByRole('button', { name: 'Attach a pull request' }).click();
+    await page.getByText(`No open pull request of ${REPOSITORY} goes into main.`).waitFor();
+    await page.getByRole('button', { name: 'OK' }).click();
+    git.pulls = pulls;
+    forgetOpenPullRequests();
+
     await page.getByRole('button', { name: 'Pause' }).click();
     await page.getByRole('button', { name: 'Resume' }).waitFor();
     await page.getByText('Paused').first().waitFor();

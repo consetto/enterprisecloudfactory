@@ -259,6 +259,13 @@ export interface GitRepository {
   pullRequest(number: number): Promise<PullRequest | null>;
   /** The pull requests for a branch, open ones first, then the newest. */
   pullRequestsOf(branch: string): Promise<readonly PullRequest[]>;
+  /**
+   * The open pull requests that go into a branch, the one changed last first: what a person
+   * chooses from. No more than a hundred; `complete` says whether these are all.
+   */
+  openPullRequests(
+    base: string,
+  ): Promise<{ readonly pulls: readonly PullRequest[]; readonly complete: boolean }>;
   updatePullRequest(
     number: number,
     change: { readonly title?: string; readonly body?: string; readonly close?: true },

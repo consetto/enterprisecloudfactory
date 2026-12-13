@@ -403,6 +403,20 @@ export class GitHubRepository implements GitRepository {
     ];
   }
 
+  async openPullRequests(
+    base: string,
+  ): Promise<{ readonly pulls: readonly PullRequest[]; readonly complete: boolean }> {
+    const { entries, complete } = await this.api.list<Json>(
+      `${this.root}/pulls`,
+      {
+        ...(await this.call('read')),
+        query: { base, state: 'open', sort: 'updated', direction: 'desc' },
+      },
+      100,
+    );
+    return { pulls: entries.slice(0, 100).map(pullRequestOf), complete };
+  }
+
   async updatePullRequest(
     pullNumber: number,
     change: { readonly title?: string; readonly body?: string; readonly close?: true },

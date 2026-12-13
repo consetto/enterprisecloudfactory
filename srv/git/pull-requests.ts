@@ -23,7 +23,73 @@ const RUNS = 'ecf.Runs';
 const PROJECTS = 'ecf.Projects';
 const LINKS = 'ecf.RunPullRequests';
 
+const OPEN = 'ecf.OpenPullRequests';
+
 const LOG = cds.log('git');
+
+/** How long a reading of the open pull requests of a project serves the next reads. */
+const OPEN_FRESH_MS = 15_000;
+// On the global object, like the ports: a test and the backend it starts load this file
+// separately and must still see the same readings.
+const OPEN_KEY = Symbol.for('ecf.git.open-pull-requests');
+const openHolder = globalThis as { [OPEN_KEY]?: Map<string, number> };
+const openReadings = () => {
+  openHolder[OPEN_KEY] ??= new Map<string, number>();
+  return openHolder[OPEN_KEY];
+};
+
+/** For tests: the next read of the open pull requests asks the provider again. */
+export function forgetOpenPullRequests(): void {
+  delete openHolder[OPEN_KEY];
+}
+
+/**
+ * Reads the open pull requests of the repository of a project that go into its branch, and keeps
+ * them for the list a person chooses from (COD-03). A list that fills while a person types asks
+ * many times: one reading serves them for some seconds.
+ */
+export async function readOpenPullRequests(
+  provider: GitProviderPort,
+  projectId: string,
+  now = Date.now(),
+): Promise<void> {
+  if (now - (openReadings().get(projectId) ?? 0) < OPEN_FRESH_MS) return;
+  const { SELECT, DELETE, UPSERT } = cds.ql;
+  const project = (await cds.tx(() => SELECT.one.from(PROJECTS).where({ ID: projectId }))) as
+    | { repository: string | null; branch: string | null }
+    | undefined;
+  if (!project) throw new GitError(404, 'There is no such project.');
+  if (!project.repository) {
+    throw new GitError(409, 'The project of the run has no repository connected.');
+  }
+  const repository = provider.repository(project.repository);
+  const branch = project.branch ?? (await repository.info()).defaultBranch;
+  const { pulls } = await repository.openPullRequests(branch);
+  const readAt = new Date(now).toISOString();
+  await cds.tx(async () => {
+    // Written over what is there, so that two readings at the same time do not collide.
+    const numbers = pulls.map((pull) => pull.number);
+    await DELETE.from(OPEN).where(
+      numbers.length === 0
+        ? { project_ID: projectId }
+        : { project_ID: projectId, number: { 'not in': numbers } },
+    );
+    if (pulls.length > 0) {
+      await UPSERT.into(OPEN).entries(
+        pulls.map((pull) => ({
+          project_ID: projectId,
+          number: pull.number,
+          title: pull.title.slice(0, 600),
+          branch: pull.head.branch.slice(0, 200),
+          author: pull.author.login.slice(0, 100),
+          draft: pull.draft,
+          readAt,
+        })),
+      );
+    }
+  });
+  openReadings().set(projectId, now);
+}
 
 interface LinkRow {
   run_ID: string;
