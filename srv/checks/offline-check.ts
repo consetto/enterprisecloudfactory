@@ -47,6 +47,7 @@ import {
 } from '@ecf/step-runner';
 import cds from '@sap/cds';
 import { mappedFolders } from '../git/folders.ts';
+import { namedPullRequest } from '../git/pull-requests.ts';
 import { gitProvider } from '../ports.ts';
 import { type RunnerSettings, runnerSettings } from '../runner/settings.ts';
 import { stepWaits } from '../runs/steps.ts';
@@ -449,19 +450,24 @@ export class OfflineCheckExecutor implements StepExecutor {
     )) as { state: string } | undefined;
     if (known && known.state !== 'starting') return 'accepted';
 
-    const link = (await cds.tx(() =>
-      SELECT.one
-        .from(LINKS)
-        .columns('repository', 'number', 'reviewedCommit', 'reviewStage')
-        .where({ run_ID: request.run.id }),
-    )) as
-      | {
-          repository: string;
-          number: number;
-          reviewedCommit: string | null;
-          reviewStage: string | null;
-        }
-      | undefined;
+    const linkOfRun = async () =>
+      (await cds.tx(() =>
+        SELECT.one
+          .from(LINKS)
+          .columns('repository', 'number', 'reviewedCommit', 'reviewStage')
+          .where({ run_ID: request.run.id }),
+      )) as
+        | {
+            repository: string;
+            number: number;
+            reviewedCommit: string | null;
+            reviewStage: string | null;
+          }
+        | undefined;
+    // A run without a pull request takes the open one that names its work item (point 126).
+    const link =
+      (await linkOfRun()) ??
+      ((await namedPullRequest(provider, request.run.id)) ? await linkOfRun() : undefined);
     if (!link) return failed(NO_PULL_REQUEST);
     const project = (await cds.tx(() =>
       SELECT.one.from(PROJECTS).columns('branch').where({ ID: request.run.project }),

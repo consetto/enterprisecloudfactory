@@ -11,6 +11,7 @@ import {
 import cds from '@sap/cds';
 import { recordAuditEvent } from '../audit/audit-store.ts';
 import {
+  attachNamedPullRequests,
   attachPullRequest,
   readOpenPullRequests,
   readPullRequests,
@@ -209,7 +210,10 @@ export class RunService extends cds.ApplicationService {
       if (!provider) return req.reject(503, 'No connection to a git provider is configured.');
       const [{ ID }] = req.params as [{ ID: string }];
       try {
-        await attachPullRequest(provider, ID, (req.data as { number: number }).number, req.user.id);
+        await attachPullRequest(provider, ID, (req.data as { number: number }).number, {
+          kind: 'person',
+          id: req.user.id,
+        });
         return answer(ID);
       } catch (error) {
         if (error instanceof GitError) return req.reject(error.status, error.message);
@@ -341,6 +345,8 @@ export class RunTasks extends cds.ApplicationService {
         if (result.decided > 0 || result.returned > 0 || result.failed > 0) {
           LOG.info('read pull requests', result);
         }
+        // A run that failed for lack of a pull request takes the one opened for its work item.
+        await attachNamedPullRequests(provider);
         // What became of the pull requests of runs that ended, for the list of pull requests.
         await readSettledPullRequests(provider);
       } catch (error) {

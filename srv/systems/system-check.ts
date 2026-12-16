@@ -68,7 +68,12 @@ export const SYSTEM_CHECK = 'system-check';
 export const SYSTEM_CHECK_NAME = 'ECF system check';
 /** Why a step that needs the pull request of the run cannot start without one. */
 export const NO_PULL_REQUEST =
-  'No pull request is attached to the run. A developer attaches the pull request with the change, and then lets the step run again.';
+  'No pull request is attached to the run. ECF attaches the open pull request that names the work item in its branch or its title, as soon as there is exactly one. A developer can attach any other.';
+/** How such a reason begins. Runs keep the words of the version that wrote their reason. */
+const NO_PULL_REQUEST_START = 'No pull request is attached to the run.';
+/** Whether a step failed because its run had no pull request. */
+export const lacksPullRequest = (reason: string | undefined): boolean =>
+  reason?.startsWith(NO_PULL_REQUEST_START) === true;
 
 const LOG = cds.log('systems');
 

@@ -81,6 +81,10 @@ function pullRequestOf(row: Json): PullRequest {
     head: { branch: text(object(row, 'head'), 'ref'), commit: text(object(row, 'head'), 'sha') },
     base: { branch: text(object(row, 'base'), 'ref') },
     author: accountOf(object(row, 'user')),
+    // A fork that was deleted has no repository any more: it was not this one.
+    fromFork:
+      text(object(object(row, 'head'), 'repo'), 'full_name') !==
+      text(object(object(row, 'base'), 'repo'), 'full_name'),
     mergedAt: merged === '' ? null : merged,
     url: text(row, 'html_url'),
   };

@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { commitMessage, pullRequestBody, pullRequestTitle, workBranch } from '../src/index.ts';
+import {
+  commitMessage,
+  namesWorkItem,
+  pullRequestBody,
+  pullRequestNaming,
+  pullRequestTitle,
+  workBranch,
+} from '../src/index.ts';
 
 describe('the branch of a work item', () => {
   it('is named after the work item, in letters every provider takes', () => {
@@ -16,6 +23,43 @@ describe('the branch of a work item', () => {
     const name = workBranch('3-106', 'word '.repeat(40));
     expect(name.length).toBeLessThanOrEqual(80);
     expect(name.endsWith('-word')).toBe(true);
+  });
+});
+
+describe('the pull request of a work item', () => {
+  it('names the work item in its branch or its title, with the id standing by itself', () => {
+    expect(namesWorkItem('feature/3-103-overview', '3-103')).toBe(true);
+    expect(namesWorkItem('ecf/3-103', '3-103')).toBe(true);
+    expect(namesWorkItem('3-103: Better overview of open items', '3-103')).toBe(true);
+    expect(namesWorkItem('Better overview (3-103)', '3-103')).toBe(true);
+    // Other work items, and no id at all.
+    expect(namesWorkItem('feature/13-103-overview', '3-103')).toBe(false);
+    expect(namesWorkItem('feature/3-1035', '3-103')).toBe(false);
+    expect(namesWorkItem('v3-103', '3-103')).toBe(false);
+    expect(namesWorkItem('feature/overview', '3-103')).toBe(false);
+    expect(namesWorkItem('anything', ' ')).toBe(false);
+    // The second place counts when the first does not.
+    expect(namesWorkItem('13-103 and 3-103', '3-103')).toBe(true);
+  });
+
+  it('is the only open one that names it and comes from the repository itself', () => {
+    const pull = (number: number, branch: string, title: string, fromFork = false) => ({
+      number,
+      title,
+      head: { branch },
+      fromFork,
+    });
+    const other = pull(1, 'feature/tax', 'Tax of an order');
+    const byBranch = pull(2, 'feature/3-103-overview', 'Overview');
+    const byTitle = pull(3, 'overview', '3-103 Better overview');
+    expect(pullRequestNaming([other, byBranch], '3-103')?.number).toBe(2);
+    expect(pullRequestNaming([other, byTitle], '3-103')?.number).toBe(3);
+    // None, or several: a person says which.
+    expect(pullRequestNaming([other], '3-103')).toBeUndefined();
+    expect(pullRequestNaming([byBranch, byTitle], '3-103')).toBeUndefined();
+    // Whoever may open a pull request from a fork does not choose what a run reviews.
+    expect(pullRequestNaming([pull(4, 'feature/3-103', 'x', true)], '3-103')).toBeUndefined();
+    expect(pullRequestNaming([pull(4, '3-103', 'x', true), byTitle], '3-103')?.number).toBe(3);
   });
 });
 

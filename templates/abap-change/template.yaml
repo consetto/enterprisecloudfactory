@@ -3,8 +3,10 @@
 # system of the project, on a transport request, and runs the system's checks on it.
 #
 # How a change written by a person gets here: add the tag below to the requirement in Cloud ALM,
-# or start the run by hand, then attach the pull request to the run. A commit after the review
-# sends the run back to the review. Code reaches the development system only after people
+# or start the run by hand, and open the pull request with the display id of the requirement in
+# its branch or its title, as in "feature/3-103-overview": ECF attaches it to the run. A pull
+# request named otherwise a developer attaches. A commit after the review sends the run back to
+# the review. Code reaches the development system only after people
 # approved it; a project with a sandbox can have the system's checks before that as well.
 #
 # The repository needs the manifest .ecf/manifest.yaml on its governing branch: it names the

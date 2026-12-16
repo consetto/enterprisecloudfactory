@@ -108,6 +108,11 @@ export interface PullRequest {
   /** The branch the change is to go into. */
   readonly base: { readonly branch: string };
   readonly author: GitAccount;
+  /**
+   * Whether its branch lives in another repository than the one it is to go into. Who opens
+   * such a pull request needs no right to write to the repository.
+   */
+  readonly fromFork: boolean;
   /** When it was merged, as the provider wrote it; nothing unless it is merged. */
   readonly mergedAt: string | null;
   /** The address of the pull request for people. */

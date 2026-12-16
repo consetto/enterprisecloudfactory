@@ -39,9 +39,13 @@ export async function attachPullRequest(this: ExtensionAPI, context?: Context): 
       const { repository, branch } = await read<{ repository: string; branch: string | null }>(
         `Projects('${key}')?$select=repository,branch`,
       );
-      MessageBox.information(texts.getText('attachNone', [repository, branch ?? '']) ?? '', {
-        title: texts.getText('attachNoneTitle'),
-      });
+      const workItem = (await run.requestProperty('displayId')) as string;
+      MessageBox.information(
+        texts.getText('attachNone', [repository, branch ?? '', workItem]) ?? '',
+        {
+          title: texts.getText('attachNoneTitle'),
+        },
+      );
       return;
     }
   } catch (error) {

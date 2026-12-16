@@ -109,6 +109,7 @@ export class MemoryGit implements GitProviderPort {
       head: { branch: `feature/${number}`, commit },
       base: { branch: 'main' },
       author: { id: '500', login: 'developer', kind: 'person' },
+      fromFork: false,
       mergedAt: null,
       url: `https://git.example.com/${REPOSITORY}/pull/${number}`,
       ...before,
@@ -167,6 +168,7 @@ export class MemoryGit implements GitProviderPort {
           head: { branch: input.head, commit: this.branches.get(input.head) ?? BASE },
           base: { branch: input.base },
           author: { id: '900', login: 'ecf[bot]', kind: 'program' },
+          fromFork: false,
           mergedAt: null,
           url: `https://git.example.com/${REPOSITORY}/pull/${number}`,
         };

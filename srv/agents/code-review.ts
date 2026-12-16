@@ -55,6 +55,7 @@ import {
 } from '@ecf/core';
 import cds from '@sap/cds';
 import { assembleChange, objectsOf } from '../git/change.ts';
+import { namedPullRequest } from '../git/pull-requests.ts';
 import { gitProvider, systemPort, workItemPort } from '../ports.ts';
 import { compareWithSystem, type SystemComparison } from '../systems/comparison.ts';
 import { NO_PULL_REQUEST } from '../systems/system-check.ts';
@@ -512,12 +513,17 @@ export class CodeReviewExecutor implements StepExecutor {
     };
     const blocking: readonly Severity[] = step.blocking ?? ['error'];
 
-    const link = (await cds.tx(() =>
-      SELECT.one
-        .from(LINKS)
-        .columns('repository', 'number', 'commentId')
-        .where({ run_ID: request.run.id }),
-    )) as LinkRow | undefined;
+    const linkOfRun = async () =>
+      (await cds.tx(() =>
+        SELECT.one
+          .from(LINKS)
+          .columns('repository', 'number', 'commentId')
+          .where({ run_ID: request.run.id }),
+      )) as LinkRow | undefined;
+    // A run without a pull request takes the open one that names its work item (point 126).
+    const link =
+      (await linkOfRun()) ??
+      ((await namedPullRequest(provider, request.run.id)) ? await linkOfRun() : undefined);
     if (!link) {
       return {
         outcome: 'failed',

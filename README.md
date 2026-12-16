@@ -107,7 +107,9 @@ keeps its process templates under `.ecf/templates/` in its repository.
 The template `code-review` has an AI agent review the pull request with the change for a
 requirement. It needs the GitHub App, the repository of the project, and the key for the Claude
 API. Add the tag `ecf-code-review` to the requirement, or start the run by hand
-(`/odata/v4/run/start`), and attach the pull request as a developer:
+(`/odata/v4/run/start`). ECF attaches the open pull request that names the requirement by its
+display id in its branch or its title, as in `feature/3-103-overview`. Any other one a developer
+attaches, in the page of the run or with a call:
 
     curl -u developer: -H 'content-type: application/json' -d '{"number":<pull request>}' \
       "http://localhost:4004/odata/v4/run/Runs(<run id>)/attachPullRequest"

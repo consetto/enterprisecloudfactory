@@ -858,7 +858,17 @@ commit names no author, so it is the App's and GitHub signs it. There is no oper
 
 **A gate that a pull request decides.** A run has one pull request (changed on 2026-12-05,
 section 11, point 34): a developer attaches one, also one a person wrote (COD-03); a pull
-request ECF opens itself is attached the same way once generation exists. It is what the code
+request ECF opens itself is attached the same way once generation exists. A pull request a
+person wrote ECF also finds itself (point 126): the open one that goes into the branch of the
+project and names the work item of the run by its display id, in its branch or its title, as
+`feature/3-103-overview` does for `3-103`. The id stands by itself, so `13-103` names another
+work item. ECF takes it only when exactly one does, and never one from a fork, which someone
+without a right to write can open; in every other case a developer says which. A step that
+needs the pull request looks before it fails for lack of one, and for runs that failed so the
+reading at intervals and a delivery about a pull request of the repository look again, so the
+order of starting the run and opening the pull request does not matter. The rule is in the core
+(`pullRequestNaming`); the audit record names the run engine as who attached, and the display
+id it went by. It is what the code
 review of the run reviews (section 7.10) and what a gate with the channel `pull-request` waits
 for. The rule is in the core
 (`judgePullRequest`): an approval counts from a person, for the commit the pull request points to,
@@ -1564,7 +1574,7 @@ Threats and the control that answers each:
 | A poisoned result reaches Cloud ALM | Every text written to Cloud ALM passes the sanitiser shared with calmcp; no secrets, raw logs or full sources are written (VIS-17). |
 | Data leaves to a model endpoint the customer did not approve | An allow-list of agent products, models and endpoints per installation and project; the endpoint is recorded with every invocation (AI-10, NFR-06). |
 | A compromised dependency or image | Lock files, dependency review, pinned actions and image digests, a software bill of materials and provenance for every release. |
-| The backend is asked without a sign-in, or by a person without the role | Every service asks for a role; only the endpoint classes below that say so answer without a sign-in, and none of them returns data. What the services show is read-only and changed by actions only (section 8.2). |
+| The backend is asked without a sign-in, or by a person without the role | Every service asks for a role; only the endpoint classes below that say so answer without a sign-in, and none of them returns data. What the services show is read-only and changed by actions only (section 8.2). Which pull request a run takes a developer says; ECF takes one itself only from a branch of the repository, which needs the right to write there (section 7.9, point 126). |
 | The audit record is changed afterwards | The chain of hashes, one writer, and triggers in the database (section 8.4). |
 | A deployment changes what does not belong to the change | A deployment writes only into the packages of the manifest, never over what another run, another request or another person changed, and only to systems whose role was named (section 7.11). |
 | Text from Cloud ALM or a repository acts in the page of a person | The UI shows such text as text. A Markdown file is shown as a page only through a sanitizer, and HTML written into it is shown as the text it is; a text handed to a control is escaped or set through its setter (section 7.17). The content security policy allows no inline script, so that a fault in this stops there. |
@@ -2219,6 +2229,7 @@ Settled while building the deployment step:
 | 123 | **The home page uses UI5's own tile** (asked for on 2026-12-13). Beside Cloud ALM's launchpad the tiles of ECF's own, with a colour per area, and the heavy welcome with a light behind it were too much. | The standard tile with a number and a plain heading, as the launchpad has them; the frame of point 121 stays (7.17). |
 | 124 | **The pull request to attach is chosen from a list** (asked for on 2026-12-13). The dialog asked for a number, which a person had to look up at the git provider. | The open pull requests of the repository that go into the branch of the project, read from the provider when the list is opened (7.17). |
 | 125 | **"About" names who is behind ECF** (asked for on 2026-12-13). | "ECF is an open-source project by Consetto GmbH", and the address of its website as the last line. |
+| 126 | **ECF finds the pull request of a run itself** (asked for on 2026-12-13). In the templates for a change a person wrote, the run failed until a developer attached the pull request, and the page did not say how one gets there. | The open pull request that names the work item by its display id in its branch or its title is attached by ECF, when exactly one does and it is no fork; otherwise a developer chooses from the list of point 124 (7.9). |
 
 Chosen while building the generating step, within these points and for the product owner to
 see: the change travels from the job as the changed files with their whole content, and ECF

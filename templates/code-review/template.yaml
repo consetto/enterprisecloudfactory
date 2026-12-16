@@ -4,8 +4,10 @@
 # in the pull request, as before; ECF reads that decision.
 #
 # How a change written by a person gets here: add the tag below to the requirement in Cloud ALM,
-# or start the run by hand, then attach the pull request to the run. The review starts when the
-# pull request is attached. A commit after the review sends the run back to the review.
+# or start the run by hand, and open the pull request with the display id of the requirement in
+# its branch or its title, as in "feature/3-103-overview": ECF attaches it to the run. A pull
+# request named otherwise a developer attaches. The review starts when the run has its pull
+# request. A commit after the review sends the run back to the review.
 #
 # What the agent is told is in the files next to this one. Adapt them to your project.
 schema: ecf/template/v1

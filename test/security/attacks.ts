@@ -544,6 +544,24 @@ export const THREATS: readonly Threat[] = [
     threat: 'The backend is asked without a sign-in, or by a person without the role',
     attacks: [
       {
+        attack:
+          'Someone who may not write to the repository opens a pull request from a fork that names a work item, so that its run takes it for its change',
+        refusedBy: [
+          ...proof(
+            `${CORE}/work-branch.test.ts`,
+            'is the only open one that names it and comes from the repository itself',
+          ),
+          ...proof(
+            `${GITHUB}/repository.test.ts`,
+            'says when one comes from a fork, also from one that is gone',
+          ),
+          ...proof(
+            `${INTEGRATION}/code-review.test.ts`,
+            'takes by itself the open pull request that names its work item',
+          ),
+        ],
+      },
+      {
         attack: 'A request without a sign-in, or with a user ECF does not know',
         refusedBy: [
           ...proof(

@@ -10,11 +10,18 @@
  * commit than the one reviewed, the run returns to the stage that reviews, and an approval of a
  * commit that was not reviewed passes no gate.
  */
-import { type GitProviderPort, judgePullRequest, openGate, type RunState } from '@ecf/core';
+import {
+  type GitProviderPort,
+  judgePullRequest,
+  openGate,
+  type PullRequest,
+  pullRequestNaming,
+  type RunState,
+} from '@ecf/core';
 import cds from '@sap/cds';
 import { recordAuditEvent } from '../audit/audit-store.ts';
-import { applyRunEvent, ENGINE, inTransaction, type RunRow } from '../runs/store.ts';
-import { NO_PULL_REQUEST } from '../systems/system-check.ts';
+import { type Actor, applyRunEvent, ENGINE, inTransaction, type RunRow } from '../runs/store.ts';
+import { lacksPullRequest } from '../systems/system-check.ts';
 import { templateOfRevision } from '../templates/templates.ts';
 import { baseOf } from './own-changes.ts';
 import { GitError, mappedAccounts } from './repositories.ts';
@@ -107,7 +114,8 @@ export async function attachPullRequest(
   provider: GitProviderPort,
   runId: string,
   number: number,
-  person: string,
+  by: Actor,
+  named?: string,
 ): Promise<void> {
   const { SELECT, UPSERT } = cds.ql;
   const run = (await cds.tx(() => SELECT.one.from(RUNS).where({ ID: runId }))) as
@@ -157,12 +165,12 @@ export async function attachPullRequest(
       headCommit: pull.head.commit,
       baseCommit: base,
       attachedAt: new Date().toISOString(),
-      attachedBy: person,
+      attachedBy: by.id,
       readAt: null,
       note: null,
     });
     await recordAuditEvent({
-      actor: { kind: 'person', id: person },
+      actor: by,
       action: 'run.pull-request-attached',
       subject: { type: 'run', id: runId },
       details: {
@@ -170,15 +178,112 @@ export async function attachPullRequest(
         repository: project.repository,
         number,
         commit: pull.head.commit,
+        // ECF chose it because it names the work item; a person chose it otherwise.
+        ...(named === undefined ? {} : { named }),
       },
     });
   });
   // A step that failed because the run had no pull request runs now.
-  if (state.failure) {
-    if (state.failure.reason === NO_PULL_REQUEST) {
-      await applyRunEvent(runId, { type: 'retry' }, { kind: 'person', id: person });
+  if (lacksPullRequest(state.failure?.reason)) {
+    await applyRunEvent(runId, { type: 'retry' }, by);
+  }
+}
+
+/**
+ * Attaches to a run without a pull request the open one that names its work item (point 126):
+ * the display id in its branch or its title, from a branch of the repository itself, going into
+ * the branch of the project. Only when exactly one does; otherwise a person says which.
+ *
+ * @param open The open pull requests of projects asked for before, in a pass over several runs.
+ * @returns The number of the pull request, or nothing when none was attached.
+ */
+export async function attachNamedPullRequest(
+  provider: GitProviderPort,
+  runId: string,
+  open = new Map<string, readonly PullRequest[]>(),
+): Promise<number | undefined> {
+  const { SELECT } = cds.ql;
+  const run = (await cds.tx(() => SELECT.one.from(RUNS).where({ ID: runId }))) as
+    | RunRow
+    | undefined;
+  if (!run || run.status === 'completed' || run.status === 'stopped') return undefined;
+  const linked = await cds.tx(() =>
+    SELECT.one.from(LINKS).columns('number').where({ run_ID: runId }),
+  );
+  if (linked) return undefined;
+  let pulls = open.get(run.project_ID);
+  if (!pulls) {
+    const project = (await cds.tx(() => SELECT.one.from(PROJECTS).where({ ID: run.project_ID }))) as
+      | { repository: string | null; branch: string | null }
+      | undefined;
+    if (!project?.repository) return undefined;
+    const repository = provider.repository(project.repository);
+    const branch = project.branch ?? (await repository.info()).defaultBranch;
+    pulls = (await repository.openPullRequests(branch)).pulls;
+    open.set(run.project_ID, pulls);
+  }
+  const found = pullRequestNaming(pulls, run.displayId);
+  if (!found) return undefined;
+  await attachPullRequest(provider, runId, found.number, ENGINE, run.displayId);
+  LOG.info('attached the pull request that names the work item', {
+    run: runId,
+    workItem: run.displayId,
+    number: found.number,
+  });
+  return found.number;
+}
+
+/**
+ * The same for a step that finds its run without a pull request. A provider that does not answer
+ * leaves the run without one: the step fails for it, and the next reading looks again.
+ */
+export async function namedPullRequest(provider: GitProviderPort, runId: string): Promise<boolean> {
+  try {
+    return (await attachNamedPullRequest(provider, runId)) !== undefined;
+  } catch (error) {
+    LOG.warn('looking for the pull request of a run failed', {
+      run: runId,
+      error: (error as Error).message,
+    });
+    return false;
+  }
+}
+
+/**
+ * Looks for the pull requests of the runs that failed for lack of one: a person started the run
+ * first and opened the pull request then. Each such run takes the one that names its work item
+ * and runs its step again.
+ *
+ * @param only Just the runs of projects with this repository: after a delivery about it.
+ * @returns How many pull requests were attached.
+ */
+export async function attachNamedPullRequests(
+  provider: GitProviderPort,
+  only?: { readonly repository: string },
+): Promise<number> {
+  const { SELECT } = cds.ql;
+  const failed = (await cds.tx(() =>
+    SELECT.from(RUNS)
+      .columns('ID', 'state')
+      .where(
+        only ? { status: 'failed', 'project.repository': only.repository } : { status: 'failed' },
+      ),
+  )) as { ID: string; state: string }[];
+  const open = new Map<string, readonly PullRequest[]>();
+  let attached = 0;
+  for (const run of failed) {
+    if (!lacksPullRequest((JSON.parse(run.state) as RunState).failure?.reason)) continue;
+    try {
+      if ((await attachNamedPullRequest(provider, run.ID, open)) !== undefined) attached += 1;
+    } catch (error) {
+      // The provider did not answer, or the pull request changed meanwhile: the next pass asks again.
+      LOG.warn('looking for the pull request of a run failed', {
+        run: run.ID,
+        error: (error as Error).message,
+      });
     }
   }
+  return attached;
 }
 
 export interface PullRequestsRead {

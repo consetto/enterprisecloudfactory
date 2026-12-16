@@ -9,7 +9,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import cds from '@sap/cds';
 import { gitProvider } from '../ports.ts';
-import { readPullRequests } from './pull-requests.ts';
+import { attachNamedPullRequests, readPullRequests } from './pull-requests.ts';
 
 const DELIVERIES = 'ecf.GitDeliveries';
 /** A delivery about a pull request is far smaller. */
@@ -103,6 +103,8 @@ export async function deliveryHandler(req: IncomingMessage, res: ServerResponse)
     if (event.type === 'pull-request') {
       // After the answer: the provider does not wait for what ECF makes of it.
       await readPullRequests(provider, { repository: event.repository, number: event.number });
+      // It may be the one a run of the repository failed for lack of.
+      await attachNamedPullRequests(provider, { repository: event.repository });
     }
   } catch (error) {
     LOG.error('taking a delivery failed', { error: (error as Error).message });

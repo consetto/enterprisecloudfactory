@@ -123,8 +123,10 @@ export {
   type DesignPullRequestWords,
   designBranch,
   designPullRequestBody,
+  namesWorkItem,
   type PullRequestWords,
   pullRequestBody,
+  pullRequestNaming,
   pullRequestTitle,
   workBranch,
 } from './git/work-branch.ts';

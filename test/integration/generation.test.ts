@@ -568,6 +568,7 @@ describe('an agent that generates a change in a job of the pipeline', () => {
       head: { branch: natural, commit: head },
       base: { branch: 'main' },
       author: { id: '900', login: 'ecf[bot]', kind: 'program' },
+      fromFork: false,
       mergedAt: null,
       url: 'https://git.example.com/example/orders/pull/77',
     });

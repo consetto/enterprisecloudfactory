@@ -19,6 +19,7 @@ const pull = (state: PullRequest['state'] = 'open'): PullRequest => ({
   head: { branch: 'ecf/3-49', commit: HEAD },
   base: { branch: 'main' },
   author: ECF,
+  fromFork: false,
   mergedAt: state === 'merged' ? '2026-12-04T12:00:00Z' : null,
   url: 'https://git.example.com/pull/12',
 });

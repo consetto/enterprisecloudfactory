@@ -17,7 +17,7 @@ import { BackendAgents } from '../../srv/agents/backend.ts';
 import { CHECK_NAME, CodeReviewExecutor } from '../../srv/agents/code-review.ts';
 import { DesignExecutor } from '../../srv/agents/design.ts';
 import { RequirementReviewExecutor } from '../../srv/agents/requirement-review.ts';
-import { readPullRequests } from '../../srv/git/pull-requests.ts';
+import { attachNamedPullRequests, readPullRequests } from '../../srv/git/pull-requests.ts';
 import {
   setGitProvider,
   setStepExecutor,
@@ -171,7 +171,7 @@ interface Run {
 
 let counter = 0;
 /** A project with the repository and the template, and a requirement whose run has started. */
-async function started(options: { template?: string; system?: boolean } = {}) {
+async function started(options: { template?: string; system?: boolean; status?: string } = {}) {
   counter += 1;
   const projectId = `00000000-0000-0000-0007-${String(counter).padStart(12, '0')}`;
   port.projects.set(projectId, { id: projectId, name: `Project ${counter}` });
@@ -216,7 +216,7 @@ async function started(options: { template?: string; system?: boolean } = {}) {
   await readAllProjects(port);
   await handleTransitions(port);
   // Without a pull request the review cannot start, and says so.
-  const run = await runOf(item, 'failed');
+  const run = await runOf(item, options.status ?? 'failed');
   return { projectId, item, run, number: 100 + counter };
 }
 
@@ -245,7 +245,7 @@ async function reviewed(
 const link = async (run: Run) =>
   (
     await rows(
-      `SELECT headCommit, reviewedCommit, reviewStage, reviewOutcome, commentId, note
+      `SELECT number, attachedBy, headCommit, reviewedCommit, reviewStage, reviewOutcome, commentId, note
          FROM ecf_RunPullRequests WHERE run_ID = '${run.ID}'`,
     )
   )[0];
@@ -297,7 +297,7 @@ describe('a code review', () => {
       (await rows(`SELECT reason FROM ecf_StepExecutions WHERE run_ID = '${at.run.ID}'`))[0]
         ?.reason,
     ).toBe(
-      'No pull request is attached to the run. A developer attaches the pull request with the change, and then lets the step run again.',
+      'No pull request is attached to the run. ECF attaches the open pull request that names the work item in its branch or its title, as soon as there is exactly one. A developer can attach any other.',
     );
     expect(agent.tasks).toHaveLength(0);
 
@@ -315,6 +315,53 @@ describe('a code review', () => {
       reviewedcommit: commitOf(1),
       reviewstage: 'review',
       reviewoutcome: 'passed',
+    });
+  });
+
+  it('takes by itself the open pull request that names its work item', async () => {
+    const good = changed(
+      '    result = REDUCE i( INIT s = 0 FOR item IN items NEXT s = s + item ).',
+    );
+    const named = (number: number, branch: string, more: Record<string, unknown> = {}) =>
+      git.push(number, commitOf(1), good, { head: { branch, commit: commitOf(1) }, ...more });
+
+    // The pull request was there before the run: its first step finds it, and nothing fails.
+    named(700, `feature/7-${counter + 1}-total`);
+    const first = await started({ status: 'awaiting-decision' });
+    expect(await link(first.run)).toMatchObject({ number: 700, attachedby: 'run-engine' });
+    const [audit] = await rows(
+      `SELECT actorKind, details FROM ecf_AuditEvents
+       WHERE action = 'run.pull-request-attached' AND subjectId = '${first.run.ID}'`,
+    );
+    expect(audit?.actorkind).toBe('system');
+    expect(JSON.parse(audit?.details)).toMatchObject({ number: 700, named: first.item.displayId });
+
+    // The run was there first and failed for lack of one. Nothing names its work item yet.
+    const late = await started();
+    expect(await attachNamedPullRequests(git)).toBe(0);
+    // One from a fork names it: whoever may open such a one does not choose what a run reviews.
+    named(701, `feature/${late.item.displayId}`, { fromFork: true });
+    expect(await attachNamedPullRequests(git)).toBe(0);
+    // Then a person opens one, with the work item in its title: the next reading takes it, and
+    // the step that failed runs again.
+    named(702, 'feature/total', { title: `${late.item.displayId}: Total of an order` });
+    // As after a delivery about a pull request: only the runs of that repository are looked at.
+    expect(await attachNamedPullRequests(git, { repository: 'example/elsewhere' })).toBe(0);
+    expect(await attachNamedPullRequests(git, { repository: REPOSITORY })).toBe(1);
+    const run = await runOf(late.item, 'awaiting-decision');
+    expect(await link(run)).toMatchObject({ number: 702, reviewoutcome: 'passed' });
+    expect(await attachNamedPullRequests(git)).toBe(0);
+
+    // Two name the work item: ECF does not choose, a developer does.
+    const twice = await started();
+    named(703, `feature/${twice.item.displayId}-a`);
+    named(704, `feature/${twice.item.displayId}-b`);
+    expect(await attachNamedPullRequests(git)).toBe(0);
+    expect((await runOf(twice.item, 'failed')).status).toBe('failed');
+    await attach(twice.run, 704);
+    expect(await link(await runOf(twice.item, 'awaiting-decision'))).toMatchObject({
+      number: 704,
+      attachedby: 'developer',
     });
   });
 

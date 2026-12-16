@@ -14,8 +14,8 @@ const pull = (change: Record<string, unknown> = {}) => ({
   draft: false,
   merged_at: null,
   html_url: 'https://github.com/consetto/test-repo/pull/12',
-  head: { ref: 'ecf/3-49-promotions', sha: HEAD },
-  base: { ref: 'main', sha: NEXT },
+  head: { ref: 'ecf/3-49-promotions', sha: HEAD, repo: { full_name: 'consetto/test-repo' } },
+  base: { ref: 'main', sha: NEXT, repo: { full_name: 'consetto/test-repo' } },
   user: { id: 4711, login: 'ecf-consetto-dev[bot]', type: 'Bot' },
   ...change,
 });
@@ -349,6 +349,7 @@ describe('pull requests at GitHub', () => {
       head: { branch: 'ecf/3-49-promotions', commit: HEAD },
       base: { branch: 'main' },
       author: { id: '4711', login: 'ecf-consetto-dev[bot]', kind: 'program' },
+      fromFork: false,
       mergedAt: null,
       url: 'https://github.com/consetto/test-repo/pull/12',
     });
@@ -391,6 +392,23 @@ describe('pull requests at GitHub', () => {
       sort: 'created',
       direction: 'desc',
     });
+  });
+
+  it('says when one comes from a fork, also from one that is gone', async () => {
+    const fork = {
+      ref: 'ecf/3-49-promotions',
+      sha: HEAD,
+      repo: { full_name: 'someone/test-repo' },
+    };
+    const gone = { ref: 'ecf/3-49-promotions', sha: HEAD, repo: null };
+    const { repository } = fakeGitHub({
+      [`GET ${ROOT}/pulls/12`]: () => ({ json: pull() }),
+      [`GET ${ROOT}/pulls/13`]: () => ({ json: pull({ number: 13, head: fork }) }),
+      [`GET ${ROOT}/pulls/14`]: () => ({ json: pull({ number: 14, head: gone }) }),
+    });
+    expect((await repository.pullRequest(12))?.fromFork).toBe(false);
+    expect((await repository.pullRequest(13))?.fromFork).toBe(true);
+    expect((await repository.pullRequest(14))?.fromFork).toBe(true);
   });
 
   it('lists the open ones that go into a branch, and says when there are more', async () => {

@@ -150,6 +150,7 @@ describe.skipIf(!configured)('GitHub, as the App of ECF', () => {
       head: { branch, commit: second },
       base: { branch: main },
       author: { kind: 'program' },
+      fromFork: false,
       mergedAt: null,
     });
     expect(await repo().pullRequest(pull)).toEqual(opened);

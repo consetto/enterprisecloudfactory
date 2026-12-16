@@ -48,6 +48,43 @@ export function workBranch(displayId: string, title: string): string {
   return name;
 }
 
+/**
+ * Whether a text, the branch or the title of a pull request, names a work item by its display
+ * id: `3-103` in `feature/3-103-overview` or in "3-103: Better overview". The id stands by
+ * itself: `13-103` and `3-1035` name other work items.
+ */
+export function namesWorkItem(text: string, displayId: string): boolean {
+  const id = displayId.trim().toLowerCase();
+  if (id === '') return false;
+  const words = text.toLowerCase();
+  for (let at = words.indexOf(id); at >= 0; at = words.indexOf(id, at + 1)) {
+    const before = words[at - 1] ?? '';
+    const after = words[at + id.length] ?? '';
+    if (!/[\p{L}\p{N}]/u.test(before) && !/\p{N}/u.test(after)) return true;
+  }
+  return false;
+}
+
+/**
+ * The pull request of a work item among the open ones of a repository: the one that names it in
+ * its branch or its title and comes from a branch of the repository itself. Nothing when none
+ * does or several do: then a person says which.
+ */
+export function pullRequestNaming<
+  P extends {
+    readonly title: string;
+    readonly head: { readonly branch: string };
+    readonly fromFork: boolean;
+  },
+>(pulls: readonly P[], displayId: string): P | undefined {
+  const naming = pulls.filter(
+    (pull) =>
+      !pull.fromFork &&
+      (namesWorkItem(pull.head.branch, displayId) || namesWorkItem(pull.title, displayId)),
+  );
+  return naming.length === 1 ? naming[0] : undefined;
+}
+
 export interface CommitWords {
   readonly displayId: string;
   /** What the agent says it changed. */
