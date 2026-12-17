@@ -106,6 +106,25 @@ export interface AgentPort {
   run(task: AgentTask): Promise<AgentAnswer>;
 }
 
+/** The longest heading of a section. */
+const MAX_HEADING = 200;
+
+/**
+ * The title of a section as one heading line. A title stands outside the fence, where the agent
+ * reads the words of the process: a line break in it would start text that looks like those.
+ */
+function headingOf(title: string): string {
+  return [...title]
+    .map((character) => {
+      const code = character.codePointAt(0) ?? 0;
+      return code < 32 || code === 127 || code === 0x2028 || code === 0x2029 ? ' ' : character;
+    })
+    .join('')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_HEADING);
+}
+
 /**
  * The task as the text an agent reads. Material that anyone may have written is fenced with a
  * mark that the material itself cannot contain, so that it cannot pose as the end of its fence.
@@ -115,10 +134,11 @@ export interface AgentPort {
 export function renderSections(sections: readonly TaskSection[], mark: string): string {
   return sections
     .map((section) => {
-      if (!section.untrusted) return `## ${section.title}\n\n${section.text.trim()}`;
+      const title = headingOf(section.title);
+      if (!section.untrusted) return `## ${title}\n\n${section.text.trim()}`;
       const text = section.text.replaceAll(mark, '[mark removed]').trim();
       return [
-        `## ${section.title}`,
+        `## ${title}`,
         '',
         `<material mark="${mark}">`,
         text === '' ? '(empty)' : text,

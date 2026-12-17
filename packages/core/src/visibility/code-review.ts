@@ -68,10 +68,31 @@ export interface CodeReviewContext {
   readonly runId: string;
 }
 
+/** The longest path shown. A longer one is no path of a repository a person would open. */
+const MAX_PATH_SHOWN = 300;
+
+/**
+ * A path as the content of a code span: on one line and without the character that ends the
+ * span, so that nothing in it is read as Markdown. A line break in a path would end the span,
+ * and what follows would be links, mentions and pictures under the name of ECF.
+ */
+export function plainPath(path: string): string {
+  return [...path]
+    .map((character) => {
+      const code = character.codePointAt(0) ?? 0;
+      return code < 32 || code === 127 || code === 0x2028 || code === 0x2029 ? ' ' : character;
+    })
+    .join('')
+    .replaceAll('`', '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_PATH_SHOWN);
+}
+
 const where = (finding: CodeFinding) =>
   finding.path === null
     ? ''
-    : ` \`${finding.path.replaceAll('`', '')}${finding.line === null ? '' : `:${finding.line}`}\``;
+    : ` \`${plainPath(finding.path)}${finding.line === null ? '' : `:${finding.line}`}\``;
 
 function findingBlock(finding: CodeFinding): string {
   const lines = [

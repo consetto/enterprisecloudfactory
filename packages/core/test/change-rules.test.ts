@@ -42,6 +42,12 @@ describe('the rules a change of an agent passes before ECF commits it', () => {
       '.mcp.json',
       'Jenkinsfile',
       '.gitattributes',
+      // In a folder of development objects as well: git and the provider read them in every folder.
+      'src/.gitattributes',
+      'src/sub/.gitmodules',
+      'docs/CODEOWNERS',
+      'src/.husky/pre-commit',
+      'src/.pre-commit-config.yaml',
     ]) {
       expect(isGoverningPath(path), path).toBe(true);
     }
@@ -72,6 +78,20 @@ describe('the rules a change of an agent passes before ECF commits it', () => {
       'The change holds files that are no text, which ECF does not commit: src/logo.png.',
     ]);
     expect(judge(change('src/a.abap', 'src/a.abap')).join(' ')).toContain('twice');
+    // Two paths that differ only in case are one file on many machines.
+    expect(judge(change('src/zcl_a.clas.abap', 'src/ZCL_A.clas.abap'))).toEqual([
+      'The change names files twice: src/ZCL_A.clas.abap.',
+    ]);
+  });
+
+  it('refuses a change of very many files for its number, without comparing them', () => {
+    const many = Array.from({ length: 200_000 }, (_, index) => ({
+      path: `src/f${index}.abap`,
+      content: 'x',
+    }));
+    const before = Date.now();
+    expect(judge(many)).toEqual(['The change touches 200000 files; 100 are the limit.']);
+    expect(Date.now() - before).toBeLessThan(1000);
   });
 
   it('holds limits for the number of files and their size', () => {

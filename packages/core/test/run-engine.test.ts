@@ -100,16 +100,16 @@ const reviewed = (approach: string): StepResult => ({
 });
 
 /** A run that has passed the requirement review and waits for the approval in Cloud ALM. */
-function atFirstGate(): Run {
-  const run = new Run();
+function atFirstGate(template?: Template): Run {
+  const run = new Run(template);
   run.send({ type: 'start' });
   run.finish(reviewed('development'));
   return run;
 }
 
 /** A run whose code is generated and checked offline, waiting for the code review. */
-function atCodeReview(): Run {
-  const run = atFirstGate();
+function atCodeReview(template?: Template): Run {
+  const run = atFirstGate(template);
   run.decision('approved', 'decided in Cloud ALM');
   run.accountable('dana');
   run.finish(); // draft
@@ -361,6 +361,31 @@ describe('a run', () => {
         detail: 'Stage "implementation" was entered 3 times, which is its limit.',
       });
       expect(run.state.rounds.implementation).toBe(3);
+    });
+
+    it('holds the limit of a stage on the way down as well, not only of the one returned to', () => {
+      // The review may be entered twice; the implementation before it three times.
+      const template: Template = {
+        ...abapFeature,
+        stages: abapFeature.stages.map((stage) =>
+          stage.id === 'review' ? { ...stage, maxRounds: 2 } : stage,
+        ),
+      };
+      const run = atCodeReview(template);
+      run.finish({ outcome: 'succeeded', checks: 'blocked' }); // code-review, round 1
+      run.finish(); // generate
+      run.finish({ outcome: 'succeeded', checks: 'passed' }); // offline
+      expect(run.state.stage).toBe('review');
+      expect(run.round).toBe(2);
+      run.finish({ outcome: 'succeeded', checks: 'blocked' }); // code-review, round 2
+      run.finish(); // generate, round 3
+      run.finish({ outcome: 'succeeded', checks: 'passed' }); // offline: the review is not entered a third time
+      expect(run.status).toBe('stopped');
+      expect(run.state.end).toEqual({
+        reason: 'rework-limit',
+        detail: 'Stage "review" was entered 2 times, which is its limit.',
+      });
+      expect(run.state.rounds).toMatchObject({ implementation: 3, review: 2 });
     });
   });
 

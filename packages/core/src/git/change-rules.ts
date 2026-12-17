@@ -12,7 +12,15 @@ import type { FileChange } from './port.ts';
  * Files that govern how changes are built, checked and judged. An agent never changes them: a
  * change to one of these needs its own pull request by a person.
  */
-const GOVERNING_FOLDERS = ['.github/', '.gitlab/', '.ecf/', '.claude/', '.git/'] as const;
+const GOVERNING_FOLDERS = [
+  '.github/',
+  '.gitlab/',
+  '.ecf/',
+  '.claude/',
+  '.git/',
+  '.husky/',
+  '.devcontainer/',
+] as const;
 const GOVERNING_FILES = [
   '.gitlab-ci.yml',
   'azure-pipelines.yml',
@@ -25,8 +33,21 @@ const GOVERNING_FILES = [
   'AGENTS.md',
   'CODEOWNERS',
 ] as const;
-/** By name, wherever they lie: instructions for agents and the configuration of checks. */
-const GOVERNING_NAMES = [/^claude\.md$/i, /^agents\.md$/i, /^abaplint\.jsonc?$/i, /^\.mcp\.json$/i];
+/**
+ * By name, wherever they lie: instructions for agents, the configuration of checks, and what git
+ * and the git provider read in every folder. A `.gitattributes` in a folder can mark its files
+ * as generated, and the provider then hides their change from the person who reviews.
+ */
+const GOVERNING_NAMES = [
+  /^claude\.md$/i,
+  /^agents\.md$/i,
+  /^abaplint\.jsonc?$/i,
+  /^\.mcp\.json$/i,
+  /^\.gitattributes$/i,
+  /^\.gitmodules$/i,
+  /^codeowners$/i,
+  /^\.pre-commit-config\.ya?ml$/i,
+];
 
 export interface ChangeLimits {
   /** How many files a change may touch. */
@@ -86,11 +107,14 @@ const some = (paths: readonly string[]): string =>
 export function judgeChange(input: ChangeToJudge): string[] {
   const limits = input.limits ?? DEFAULT_CHANGE_LIMITS;
   const problems: string[] = [];
-  const paths = input.changes.map((change) => change.path);
-
   if (input.changes.length === 0 && input.binary.length === 0) {
     return ['The change is empty: the agent changed no file.'];
   }
+  // Before anything is compared: a change of very many files is refused for its number alone.
+  if (input.changes.length > limits.files * 10) {
+    return [`The change touches ${input.changes.length} files; ${limits.files} are the limit.`];
+  }
+  const paths = input.changes.map((change) => change.path);
   if (input.binary.length > 0) {
     problems.push(
       `The change holds files that are no text, which ECF does not commit: ${some(input.binary)}.`,
@@ -100,7 +124,14 @@ export function judgeChange(input: ChangeToJudge): string[] {
   if (odd.length > 0) {
     problems.push(`The change names paths that are no paths of a repository: ${some(odd)}.`);
   }
-  const twice = paths.filter((path, index) => paths.indexOf(path) !== index);
+  // Without regard to case: on many machines two such paths are one file.
+  const seen = new Set<string>();
+  const twice = paths.filter((path) => {
+    const lower = path.toLowerCase();
+    if (seen.has(lower)) return true;
+    seen.add(lower);
+    return false;
+  });
   if (twice.length > 0) problems.push(`The change names files twice: ${some(twice)}.`);
 
   const plain = paths.filter(isPlainPath);

@@ -164,6 +164,22 @@ function textFault(value: unknown, where: string): Fault {
   return undefined;
 }
 
+/** The longest path of a finding. */
+const MAX_PATH = 500;
+
+/** A path names a file: one line, without control characters. Anything else is no path. */
+function pathFault(value: unknown, where: string): Fault {
+  const fault = textFault(value, where);
+  if (fault !== undefined) return fault;
+  const path = value as string;
+  if (path.length > MAX_PATH) return `${where} is longer than ${MAX_PATH} characters`;
+  const control = [...path].some((character) => {
+    const code = character.codePointAt(0) ?? 0;
+    return code < 32 || code === 127 || code === 0x2028 || code === 0x2029;
+  });
+  return control ? `${where} is no path: it holds a line break or a control character` : undefined;
+}
+
 function listFault(value: unknown, where: string): Fault {
   if (!Array.isArray(value)) return `${where} is not a list`;
   if (value.length > MAX_ITEMS) return `${where} has more than ${MAX_ITEMS} entries`;
@@ -197,7 +213,7 @@ function findingFault(finding: CodeFinding, where: string): Fault {
     ) ??
     choiceFault(finding.severity, CODE_SEVERITIES, `${where}.severity`) ??
     choiceFault(finding.topic, CODE_TOPICS, `${where}.topic`) ??
-    (finding.path === null ? undefined : textFault(finding.path, `${where}.path`)) ??
+    (finding.path === null ? undefined : pathFault(finding.path, `${where}.path`)) ??
     (finding.line === null || (Number.isInteger(finding.line) && finding.line >= 1)
       ? undefined
       : `${where}.line is no line number`) ??

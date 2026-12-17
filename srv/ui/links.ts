@@ -1,4 +1,5 @@
 /** Addresses into the UI that ECF writes where people read its results (UI-17). */
+import { plainPath } from '@ecf/core';
 
 /**
  * The place of a finding as Markdown: the file and the line, as a link to that line in the diff
@@ -9,7 +10,7 @@ export function placeOfFinding(
   path: string,
   line: number | null,
 ): string {
-  const place = `\`${path.replaceAll('`', '')}${line === null ? '' : `:${line}`}\``;
+  const place = `\`${plainPath(path)}${line === null ? '' : `:${line}`}\``;
   if (!runUrl) return place;
   const query = `path=${encodeURIComponent(path)}${line === null ? '' : `&line=${line}`}`;
   return `[${place}](${runUrl}?${query})`;

@@ -168,6 +168,8 @@ interface Gathered {
   notRead: string[];
   notGiven: string[];
   files: ReadonlyMap<string, string>;
+  /** The files the change touches, also those it removes. */
+  touched: ReadonlySet<string>;
   base: string;
   comparison: SystemComparison | undefined;
   documents: DocumentRead[];
@@ -384,6 +386,7 @@ export class CodeReviewExecutor implements StepExecutor {
       notRead,
       notGiven,
       files: head.files,
+      touched: new Set(comparison.files.map((file) => file.path)),
       base: comparison.mergeBase,
       comparison: compared,
       documents,
@@ -423,7 +426,11 @@ export class CodeReviewExecutor implements StepExecutor {
       if (finding.path === null) return { ...finding, line: null };
       const path = finding.path.replace(/^(\.?\/)+/, '');
       const content = gathered.files.get(path);
-      if (content === undefined) return { ...finding, path, line: null };
+      if (content === undefined) {
+        // A file the change removes has no line any more. A path that names neither a file of
+        // the revision nor one of the change is not shown as a place: it is text of the agent.
+        return { ...finding, path: gathered.touched.has(path) ? path : null, line: null };
+      }
       const last = linesOf(content).length;
       return {
         ...finding,

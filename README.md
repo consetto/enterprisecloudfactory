@@ -41,7 +41,9 @@ To look at the UI as one of the mocked users without the browser asking for a si
 
 The backend runs its TypeScript sources directly; there is no build step during development. In
 development and in tests, users are mocked: `viewer`, `requirement-engineer`, `developer`, `reviewer`, `process-admin`,
-`system-admin` and `auditor`, each with the role of that name and an empty password. Integration
+`system-admin` and `auditor`, each with the role of that name and an empty password. With these
+users the backend answers only requests from the machine it runs on, and none that a proxy passed
+on; `ECF_DEVELOPMENT_SIGN_IN=network` opens it for a development container. Integration
 tests run against PostgreSQL only, each test file in a database schema of its own.
 
 To let the local backend read a Cloud ALM tenant, start it with the credentials of an API service

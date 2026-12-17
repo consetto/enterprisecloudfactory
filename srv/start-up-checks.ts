@@ -30,3 +30,41 @@ export function unsafeSignIn(
     'Set NODE_ENV=production and bind an identity service.'
   );
 }
+
+/** Whether the sign-in takes its users from the configuration file. */
+export function isDevelopmentSignIn(authKind: string | undefined): boolean {
+  return authKind === undefined || DEVELOPMENT_SIGN_IN.has(authKind);
+}
+
+/** What says that a request came through a proxy, and so from another machine. */
+const FORWARDED = ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-real-ip'] as const;
+
+/**
+ * Whether a request under the development sign-in is answered.
+ *
+ * A platform is refused at the start (above). Everywhere else, a virtual machine or a container
+ * that somebody started without the production profile, the backend would accept the users of
+ * the configuration file from the whole network, the system admin among them, without a
+ * password. So with that sign-in it answers only requests that come from the machine it runs
+ * on and that no proxy passed on. `ECF_DEVELOPMENT_SIGN_IN=network` opens it for those who
+ * mean it, as for a development container.
+ *
+ * @param remoteAddress The address the connection comes from.
+ * @param headers The headers of the request, names in lower case.
+ * @returns Why the request is refused, or nothing when it is answered.
+ */
+export function refusedUnderDevelopmentSignIn(
+  remoteAddress: string | undefined,
+  headers: Readonly<Record<string, unknown>>,
+  env: Readonly<Record<string, string | undefined>>,
+): string | undefined {
+  if (env.ECF_DEVELOPMENT_SIGN_IN === 'network') return undefined;
+  const address = (remoteAddress ?? '').replace(/^::ffff:/i, '');
+  const here = address === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(address);
+  if (here && !FORWARDED.some((name) => headers[name] !== undefined)) return undefined;
+  return (
+    'This backend signs in the test users of its configuration file, which is for development: ' +
+    'it answers only requests from the machine it runs on. Set NODE_ENV=production and bind an ' +
+    'identity service, or set ECF_DEVELOPMENT_SIGN_IN=network to open it knowingly.'
+  );
+}

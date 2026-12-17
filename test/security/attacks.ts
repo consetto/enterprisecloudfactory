@@ -60,6 +60,20 @@ export const THREATS: readonly Threat[] = [
         ],
       },
       {
+        attack:
+          'The title of a document or of a work item carries line breaks, so that what follows reads like the words of the process outside the fence',
+        refusedBy: [
+          ...proof(
+            `${CORE}/agents.test.ts`,
+            'keeps the title of a section on its one heading line',
+          ),
+          ...proof(
+            `${INTEGRATION}/review.test.ts`,
+            'reads documents of Cloud ALM that the template names, as guidelines that stay material',
+          ),
+        ],
+      },
+      {
         attack: 'The code under review tells the reviewing agent to pass it',
         refusedBy: proof(
           `${INTEGRATION}/code-review.test.ts`,
@@ -143,6 +157,15 @@ export const THREATS: readonly Threat[] = [
             'a change that touches files that govern the process: refused as a whole',
           ),
         ],
+      },
+      {
+        attack:
+          'The change adds a .gitattributes in a folder of development objects that marks its files as generated, so that the provider hides their change from the reviewer; or two files whose paths differ only in case',
+        refusedBy: proof(
+          `${CORE}/change-rules.test.ts`,
+          'knows governing files by folder and by name, whatever their case',
+          'refuses binary files, an empty change, and a file named twice',
+        ),
       },
       {
         attack:
@@ -348,29 +371,6 @@ export const THREATS: readonly Threat[] = [
         ),
       },
       {
-        attack: 'ECF, or an agent, approves or merges',
-        refusedBy: [
-          ...proof(
-            `${UNIT}/github-connection.test.ts`,
-            'has no operation that merges a pull request',
-          ),
-          ...proof(
-            `${CORE}/pull-request-approval.test.ts`,
-            'waits while it is open, also when it is approved: people merge',
-          ),
-          ...proof(`${INTEGRATION}/runs.test.ts`, 'does not count when ECF wrote the value itself'),
-          ...proof(
-            `${CORE}/templates.test.ts`,
-            'does not take an approval in Cloud ALM for one: nobody knows who gave it (GOV-11)',
-          ),
-        ],
-      },
-      {
-        attack: 'A person without the role starts a stage, steers a run, or decides a gate in ECF',
-        refusedBy: proof(
-          `${INTEGRATION}/runs.test.ts`,
-          'lets only a person with the role of the stage start it',
-      {
         attack:
           'A person approves their own work: with a second account, after pushing a commit to a pull request ECF opened, or after starting the run',
         refusedBy: [
@@ -399,6 +399,29 @@ export const THREATS: readonly Threat[] = [
           ),
         ],
       },
+      {
+        attack: 'ECF, or an agent, approves or merges',
+        refusedBy: [
+          ...proof(
+            `${UNIT}/github-connection.test.ts`,
+            'has no operation that merges a pull request',
+          ),
+          ...proof(
+            `${CORE}/pull-request-approval.test.ts`,
+            'waits while it is open, also when it is approved: people merge',
+          ),
+          ...proof(`${INTEGRATION}/runs.test.ts`, 'does not count when ECF wrote the value itself'),
+          ...proof(
+            `${CORE}/templates.test.ts`,
+            'does not take an approval in Cloud ALM for one: nobody knows who gave it (GOV-11)',
+          ),
+        ],
+      },
+      {
+        attack: 'A person without the role starts a stage, steers a run, or decides a gate in ECF',
+        refusedBy: proof(
+          `${INTEGRATION}/runs.test.ts`,
+          'lets only a person with the role of the stage start it',
           'are the only ones who steer; everyone with a role reads',
         ),
       },
@@ -489,6 +512,20 @@ export const THREATS: readonly Threat[] = [
           ...proof(
             `${CORE}/design.test.ts`,
             'keeps a table cell and a list entry on one line, whatever the agent wrote',
+          ),
+        ],
+      },
+      {
+        attack:
+          'The reviewing agent names as the file of a finding a text with line breaks, which would leave its code span and become links, mentions and pictures under the name of ECF',
+        refusedBy: [
+          ...proof(
+            `${CORE}/code-review.test.ts`,
+            'keeps a path inside its code span, whatever the path holds',
+          ),
+          ...proof(
+            `${INTEGRATION}/code-review.test.ts`,
+            'places a finding only where the reviewed revision has a line',
           ),
         ],
       },
@@ -618,6 +655,21 @@ export const THREATS: readonly Threat[] = [
             `${UNIT}/production-profile.test.ts`,
             'signs people in through the identity service, and knows no user of its own',
             'serves no page that lists its services, and carries no database password',
+          ),
+        ],
+      },
+      {
+        attack:
+          'The backend runs on a virtual machine or in a container without the production profile, and is asked from the network with the users of the configuration file',
+        refusedBy: [
+          ...proof(
+            `${UNIT}/start-up-checks.test.ts`,
+            'refuses a request from another machine, and one a proxy passed on',
+            'is opened for the network only by who says so',
+          ),
+          ...proof(
+            `${INTEGRATION}/security.test.ts`,
+            'are signed in only for requests from this machine that no proxy passed on',
           ),
         ],
       },

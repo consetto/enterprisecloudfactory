@@ -381,8 +381,21 @@ class Move {
           this.note('stage.passed');
           const index = this.template.stages.findIndex((candidate) => candidate.id === stage.id);
           const next = this.template.stages[index + 1];
-          if (next) this.enter(next.id);
-          else this.end('completed');
+          if (!next) {
+            this.end('completed');
+            break;
+          }
+          // A stage on the way down is entered again with every return to a stage before it.
+          // Where the template gives it a limit of its own, that limit holds here as well.
+          const entered = this.state.rounds[next.id] ?? 0;
+          if (next.maxRounds !== undefined && entered >= next.maxRounds) {
+            this.end(
+              'rework-limit',
+              `Stage "${next.id}" was entered ${entered} times, which is its limit.`,
+            );
+            break;
+          }
+          this.enter(next.id);
           break;
         }
       }

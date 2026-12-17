@@ -222,6 +222,7 @@ export {
   checkFindingsOf,
   codeBlock,
   plainMarkdown,
+  plainPath,
   renderCodeReview,
   reviewMark,
   reviewTitle,

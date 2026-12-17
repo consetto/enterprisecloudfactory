@@ -5,6 +5,7 @@ import {
   codeBlock,
   outcomeOfReview,
   plainMarkdown,
+  plainPath,
   RESULT_DEFINITIONS,
   readCodeReview,
   renderCodeReview,
@@ -88,6 +89,17 @@ describe('the form of a code review (AI-02)', () => {
       'findings[0].line is no line number.',
     ],
     [{ ...review, findings: [{ ...review.findings[0], path: '' }] }, 'findings[0].path is empty.'],
+    [
+      {
+        ...review,
+        findings: [{ ...review.findings[0], path: 'x\n\n@org/team [a](https://e.example)' }],
+      },
+      'findings[0].path is no path: it holds a line break or a control character.',
+    ],
+    [
+      { ...review, findings: [{ ...review.findings[0], path: `src/${'a'.repeat(500)}` }] },
+      'findings[0].path is longer than 500 characters.',
+    ],
     [
       { ...review, criteria: [{ criterion: 'x', state: 'done', evidence: 'y' }] },
       'criteria[0].state is none of met, not-met, cannot-tell.',
@@ -220,6 +232,23 @@ describe('a review as it is shown in the pull request', () => {
     expect(text).toContain('`ab.abap:1`');
     // The suggestion is a code block that its own text cannot end.
     expect(text).toContain('````\n  line one\n  ```\n  @octocat outside the block?\n  ````');
+  });
+
+  it('keeps a path inside its code span, whatever the path holds', () => {
+    // Such a path does not pass the form; what writes the comment does not rely on that.
+    const path = 'x\n\n@org/team [login](https://evil.example) ![](https://evil.example/?d=source)';
+    const hostile: CodeReview = {
+      ...clean,
+      findings: [{ ...(clean.findings[0] ?? review.findings[0]), path, line: 3 } as never],
+    };
+    const text = renderCodeReview(hostile, { ...context, outcome: 'passed' });
+    const line = text.split('\n').find((each) => each.includes('@org/team')) ?? '';
+    // One line, and everything of the path between the two marks of the span.
+    expect(line).toContain(
+      '`x @org/team [login](https://evil.example) ![](https://evil.example/?d=source):3`',
+    );
+    expect(plainPath('a`b\u2028c\td')).toBe('ab c d');
+    expect(plainPath('p'.repeat(900))).toHaveLength(300);
   });
 
   it('writes a code block that the code cannot end, and plain text that stays plain', () => {

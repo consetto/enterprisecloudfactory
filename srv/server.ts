@@ -32,7 +32,11 @@ import {
 import { readinessHandler } from './readiness.ts';
 import { fillListColumns } from './reading/reader.ts';
 import { GenerationExecutor } from './runner/generation.ts';
-import { unsafeSignIn } from './start-up-checks.ts';
+import {
+  isDevelopmentSignIn,
+  refusedUnderDevelopmentSignIn,
+  unsafeSignIn,
+} from './start-up-checks.ts';
 import { configuredDeploymentTargets, configuredSystems } from './systems/connection.ts';
 import { SystemCheckExecutor } from './systems/system-check.ts';
 import { scheduleTask } from './tasks.ts';
@@ -59,6 +63,17 @@ cds.on('bootstrap', (app) => {
   app.get('/ready', readinessHandler);
   // Where the git provider delivers its events. No sign-in: a delivery carries a signature.
   app.post('/webhooks/github', deliveryHandler);
+  // Everything below signs a person in. With the test users of the configuration file that is
+  // done only for requests from this machine (start-up-checks.ts).
+  if (isDevelopmentSignIn(cds.env.requires.auth?.kind)) {
+    app.use((req, res, next) => {
+      // CAP's liveness check signs nobody in and tells nothing.
+      if (req.path === '/health') return next();
+      const why = refusedUnderDevelopmentSignIn(req.socket.remoteAddress, req.headers, process.env);
+      if (why === undefined) return next();
+      res.status(403).type('text/plain').send(why);
+    });
+  }
   // The permanent address of a run (VIS-18, UI-17), which ECF writes to work items and to pull
   // requests. It leads to the page of the run in the UI; with `path`, and `line`, to that place
   // in the change of the run.

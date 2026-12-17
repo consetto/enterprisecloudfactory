@@ -78,6 +78,28 @@ describe('a request without a sign-in', () => {
   });
 });
 
+describe('the test users of the configuration file', () => {
+  it('are signed in only for requests from this machine that no proxy passed on', async () => {
+    const run = '/odata/v4/run/Runs';
+    expect((await GET(run, { ...as('system-admin'), ...ANY })).status).toBe(200);
+    // A reverse proxy on the same machine: every request of the network looks local.
+    for (const header of ['x-forwarded-for', 'forwarded', 'x-real-ip']) {
+      const answer = await GET(run, {
+        ...as('system-admin'),
+        ...ANY,
+        headers: { [header]: '203.0.113.9' },
+      });
+      expect(answer.status, header).toBe(403);
+      expect(String(answer.data)).toContain('only requests from the machine it runs on');
+    }
+    const forwarded = { ...ANY, headers: { 'x-forwarded-for': '203.0.113.9' } };
+    expect((await GET('/ui/index.html', forwarded)).status).toBe(403);
+    // What signs nobody in stays as it is.
+    expect((await GET('/health', forwarded)).data).toEqual({ status: 'UP' });
+    expect((await GET('/ready', forwarded)).data).toEqual({ status: 'UP' });
+  });
+});
+
 describe('the services', () => {
   it('take no row from anyone: what they show is changed by actions only', async () => {
     const id = '1b4e28ba-2fa1-41d2-883f-0016d3cca427';
