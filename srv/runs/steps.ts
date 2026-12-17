@@ -5,6 +5,12 @@
  * executor of the step, and gives the result back to the engine. The call to the executor runs
  * outside any database transaction: it may take minutes.
  *
+ * It also runs after the queue was answered. The queue carries out its messages in groups and
+ * takes the next group when the last one is done, so a step that the queue waited for would hold
+ * up everything else of the instance for as long as it takes: the reading of Cloud ALM, the
+ * sweep, the steps of other runs. Nothing is lost by answering early. A step that is at work
+ * says so with its sign of life, and the sweep starts one again whose instance died.
+ *
  * A step is carried out at least once. That it has its effect once is the executor's part, by the
  * key of the request; that its result counts once is the engine's.
  */
@@ -190,6 +196,74 @@ export function stepWaits(request: StepRequest) {
 }
 
 const OVERDUE = Symbol('overdue');
+/** The execution is no longer this instance's to carry out: given up, withdrawn or cancelled. */
+const WITHDRAWN = Symbol('withdrawn');
+
+interface RunSettings {
+  parallelSteps?: number;
+  askAgainSeconds?: number;
+}
+const runSettings = (): RunSettings =>
+  (cds.env as { ecf?: { runs?: RunSettings } }).ecf?.runs ?? {};
+
+/**
+ * How many steps one instance carries out at the same time. A step can be an agent with a model
+ * call, a deployment, or a lint of a repository in a process of its own: more of them than this
+ * at once would take the memory and the database connections of the instance.
+ */
+export function parallelSteps(): number {
+  const limit = runSettings().parallelSteps;
+  return typeof limit === 'number' && limit >= 1 ? Math.floor(limit) : 6;
+}
+
+/** After how long a step is asked for again that found the instance busy, in milliseconds. */
+function askAgainMs(): number {
+  const seconds = runSettings().askAgainSeconds;
+  return typeof seconds === 'number' && seconds > 0 ? seconds * 1000 : 10_000;
+}
+
+// On the global object, like the ports: a test and the backend it starts load this file
+// separately and must still count the same steps.
+const AT_WORK = Symbol.for('ecf.runs.steps-at-work');
+const holder = globalThis as { [AT_WORK]?: Set<string> };
+const atWork = (): Set<string> => {
+  holder[AT_WORK] ??= new Set<string>();
+  return holder[AT_WORK];
+};
+
+/** The step executions this instance carries out at the moment. */
+export function stepsAtWork(): number {
+  return atWork().size;
+}
+
+/**
+ * Takes a step execution the queue delivered: starts it and returns, so that the queue goes on
+ * with what else it has. An instance that carries out as many steps as it may leaves the
+ * execution where it is and asks the queue for it again a little later; another instance may
+ * take it then.
+ */
+export async function takeStep(executionId: string): Promise<void> {
+  const working = atWork();
+  if (working.has(executionId)) return;
+  if (working.size >= parallelSteps()) {
+    await cds.tx(async () => {
+      const { UPDATE } = cds.ql;
+      // Asked for again: for the sweep it is no step that nobody took from the queue.
+      const waiting = await UPDATE.entity(STEPS)
+        .set({ dispatchedAt: new Date().toISOString() })
+        .where({ ID: executionId, state: 'pending' });
+      if (waiting === 0) return;
+      const tasks = (await cds.connect.to('RunTasks')) as unknown as {
+        schedule(event: string, data: object): { after(delay: string): Promise<unknown> };
+      };
+      await tasks.schedule('dispatchStep', { execution: executionId }).after(`${askAgainMs()}ms`);
+    });
+    return;
+  }
+  working.add(executionId);
+  // Not awaited: see the head of this file. `runStep` never throws.
+  void runStep(executionId).finally(() => working.delete(executionId));
+}
 
 /**
  * Carries out one step execution that the queue delivered. Never throws: whatever goes wrong
@@ -223,7 +297,7 @@ export async function runStep(executionId: string): Promise<void> {
 
     const step = findStep(template, row.step)?.step;
     const executor = stepExecutor(row.executor);
-    let result: StepResult | 'accepted' | typeof OVERDUE;
+    let result: StepResult | 'accepted' | typeof OVERDUE | typeof WITHDRAWN;
     if (!step) {
       result = { outcome: 'failed', reason: `The template has no step "${row.step}".` };
     } else if (!executor) {
@@ -236,7 +310,12 @@ export async function runStep(executionId: string): Promise<void> {
       result = { outcome: 'failed', reason: 'A system admin has stopped all agent steps.' };
     } else {
       const state = JSON.parse(run.state) as RunState;
-      const signal = AbortSignal.timeout(row.timeLimitMs);
+      const timeLimit = AbortSignal.timeout(row.timeLimitMs);
+      // Aborted as well when the execution is taken from this instance while it works: the run
+      // was cancelled, or the sweep gave the execution up. An executor that listens stops then,
+      // instead of working on for a result nobody takes.
+      const withdrawn = new AbortController();
+      const signal = AbortSignal.any([timeLimit, withdrawn.signal]);
       const request: StepRequest = {
         key: `${run.ID}:${row.stage}:${row.round}:${row.step}:${row.attempt}`,
         run: {
@@ -256,28 +335,44 @@ export async function runStep(executionId: string): Promise<void> {
       };
       beat = setInterval(() => {
         cds
-          .tx(() =>
-            UPDATE.entity(STEPS)
+          .tx(async () => {
+            const alive = await UPDATE.entity(STEPS)
               .set({ heartbeatAt: new Date().toISOString() })
-              .where({ ID: executionId, state: 'running' }),
-          )
+              .where({ ID: executionId, state: 'running' });
+            if (alive !== 0) return;
+            // Not running any more. Work that goes on elsewhere and reports back is no reason
+            // to stop; anything else is.
+            const now = (await SELECT.one
+              .from(STEPS)
+              .columns('state')
+              .where({ ID: executionId })) as { state: string } | undefined;
+            if (now?.state !== 'waiting') withdrawn.abort();
+          })
           .catch((error) =>
             LOG.warn('no heartbeat written', { executionId, reason: reasonOf(error) }),
           );
       }, heartbeatMs());
       beat.unref();
-      const overdue = new Promise<typeof OVERDUE>((resolve) => {
-        signal.addEventListener('abort', () => resolve(OVERDUE), { once: true });
+      const ended = new Promise<typeof OVERDUE | typeof WITHDRAWN>((resolve) => {
+        timeLimit.addEventListener('abort', () => resolve(OVERDUE), { once: true });
+        withdrawn.signal.addEventListener('abort', () => resolve(WITHDRAWN), { once: true });
       });
       try {
-        result = await Promise.race([executor.execute(request), overdue]);
+        result = await Promise.race([executor.execute(request), ended]);
       } catch (error) {
-        result = signal.aborted ? OVERDUE : { outcome: 'failed', reason: reasonOf(error) };
+        result = withdrawn.signal.aborted
+          ? WITHDRAWN
+          : timeLimit.aborted
+            ? OVERDUE
+            : { outcome: 'failed', reason: reasonOf(error) };
       }
     }
     clearInterval(beat);
 
-    if (result === OVERDUE) {
+    if (result === WITHDRAWN) {
+      // The run has moved on without this execution. Its result would not be taken.
+      LOG.info('stopped a step that was taken from this instance', { executionId });
+    } else if (result === OVERDUE) {
       await giveUpStep(executionId, 'overdue');
     } else if (result === 'accepted') {
       // The work goes on elsewhere and reports back. Until then only the time limit watches it.

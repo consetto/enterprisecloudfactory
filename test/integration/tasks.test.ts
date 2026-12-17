@@ -61,6 +61,25 @@ describe('the watch over the scheduled tasks', () => {
     await waiting();
   });
 
+  it('starts a task afresh that the queue gave up after it had failed', async () => {
+    // A database that was away for two minutes: the task failed as often as the queue tries,
+    // and the queue takes it no more. Asking for it again alone does not change that.
+    await sql(
+      `UPDATE cds_outbox_Messages SET status = NULL, attempts = 20, lastError = 'connection refused',
+              lastAttemptTimestamp = now() - interval '10 minutes', timestamp = now() - interval '10 minutes'
+        WHERE task = 'ecf-test-sweep'`,
+    );
+    expect(await watchTasks()).toEqual(['ecf-test-sweep']);
+    await waiting();
+    expect(
+      (
+        await sql(
+          `SELECT attempts, lastError FROM cds_outbox_Messages WHERE task = 'ecf-test-sweep'`,
+        )
+      ).rows[0],
+    ).toEqual({ attempts: 0, lasterror: null });
+  });
+
   it('asks for a task the queue no longer has', async () => {
     await sql(`DELETE FROM cds_outbox_Messages WHERE task = 'ecf-test-sweep'`);
     expect(await watchTasks()).toEqual(['ecf-test-sweep']);

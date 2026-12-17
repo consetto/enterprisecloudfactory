@@ -1,4 +1,5 @@
 import cds from '@sap/cds';
+import { queuedTask } from '../tasks.ts';
 import { runAuditVerification } from './audit-store.ts';
 
 export class AuditService extends cds.ApplicationService {
@@ -15,9 +16,12 @@ export class AuditService extends cds.ApplicationService {
 export class AuditTasks extends cds.ApplicationService {
   override init() {
     // Returns nothing: the queue stores what a task returns, and the outcome has its own table.
-    this.on('verifyRecord', async () => {
-      await runAuditVerification('system');
-    });
+    this.on(
+      'verifyRecord',
+      queuedTask('verifyRecord', async () => {
+        await runAuditVerification('system');
+      }),
+    );
     return super.init();
   }
 }

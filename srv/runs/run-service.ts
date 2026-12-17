@@ -20,6 +20,7 @@ import {
 import { GitError } from '../git/repositories.ts';
 import { gitProvider, workItemPort } from '../ports.ts';
 import { readRunnerJobs } from '../runner/generation.ts';
+import { queuedTask } from '../tasks.ts';
 import { templateOfRevision } from '../templates/templates.ts';
 import { changeOfRun } from '../ui/change.ts';
 import {
@@ -38,7 +39,7 @@ import {
 import { overviewFor, registerRunViews } from '../ui/run-views.ts';
 import { projectScope, saveSettings, settingsOf, type UserSettings } from '../ui/settings.ts';
 import { nameFeatureOfRun, SEVERAL_FEATURES } from '../workitems/feature.ts';
-import { runStep } from './steps.ts';
+import { takeStep } from './steps.ts';
 import { applyRunEvent, type RunRow } from './store.ts';
 import { sweepRuns } from './sweep.ts';
 import { RunError, startRunFor } from './transitions.ts';
@@ -321,26 +322,28 @@ export class RunService extends cds.ApplicationService {
 
 export class RunTasks extends cds.ApplicationService {
   override init() {
-    // Both return nothing: the queue stores what a handler returns, and the outcome is in the
-    // tables of the runs.
-    this.on('dispatchStep', async (msg) => {
-      await runStep((msg.data as { execution: string }).execution);
-    });
+    // All return nothing: the queue stores what a handler returns, and the outcome is in the
+    // tables of the runs. All run outside the transaction of their message (tasks.ts).
+    this.on(
+      'dispatchStep',
+      queuedTask('dispatchStep', async (msg: { data: unknown }) => {
+        await takeStep((msg.data as { execution: string }).execution);
+      }),
+    );
 
-    this.on('sweep', async () => {
-      try {
+    this.on(
+      'sweep',
+      queuedTask('sweep', async () => {
         const result = await sweepRuns();
         if (Object.values(result).some((count) => count > 0)) LOG.info('swept runs', result);
-      } catch (error) {
-        // Nothing is thrown at the queue: the next sweep tries again.
-        LOG.error('the sweep failed', error);
-      }
-    });
+      }),
+    );
 
-    this.on('readPullRequests', async () => {
-      const provider = gitProvider();
-      if (!provider) return;
-      try {
+    this.on(
+      'readPullRequests',
+      queuedTask('readPullRequests', async () => {
+        const provider = gitProvider();
+        if (!provider) return;
         const result = await readPullRequests(provider);
         if (result.decided > 0 || result.returned > 0 || result.failed > 0) {
           LOG.info('read pull requests', result);
@@ -349,25 +352,20 @@ export class RunTasks extends cds.ApplicationService {
         await attachNamedPullRequests(provider);
         // What became of the pull requests of runs that ended, for the list of pull requests.
         await readSettledPullRequests(provider);
-      } catch (error) {
-        // Nothing is thrown at the queue: the next reading tries again.
-        LOG.error('reading pull requests failed', error);
-      }
-    });
+      }),
+    );
 
-    this.on('readRunnerJobs', async () => {
-      const provider = gitProvider();
-      if (!provider) return;
-      try {
+    this.on(
+      'readRunnerJobs',
+      queuedTask('readRunnerJobs', async () => {
+        const provider = gitProvider();
+        if (!provider) return;
         const result = await readRunnerJobs(provider);
         if (result.taken > 0 || result.failed > 0 || result.abandoned > 0) {
           LOG.info('read agent jobs', result);
         }
-      } catch (error) {
-        // Nothing is thrown at the queue: the next reading tries again.
-        LOG.error('reading agent jobs failed', error);
-      }
-    });
+      }),
+    );
     return super.init();
   }
 }

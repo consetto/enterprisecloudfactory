@@ -13,6 +13,7 @@ import {
   workItemPort,
 } from '../ports.ts';
 import { handleTransitions } from '../runs/transitions.ts';
+import { queuedTask } from '../tasks.ts';
 import { connectProject, disconnectProject, ProjectError } from './projects.ts';
 import { readAllProjects } from './reader.ts';
 
@@ -205,33 +206,36 @@ export class AdminService extends cds.ApplicationService {
 export class ReadingTasks extends cds.ApplicationService {
   override init() {
     // Returns nothing: the queue stores what a task returns, and the outcome is on the cursors.
-    this.on('readCloudAlm', async () => {
-      const port = workItemPort();
-      if (!port) return;
-      const options = overlapMs();
-      const results = await readAllProjects(
-        port,
-        options === undefined ? {} : { overlapMs: options },
-      );
-      const count = (outcome: string) => results.filter((r) => r.outcome === outcome).length;
-      LOG.info('read connected projects', {
-        reads: results.length,
-        failed: count('failed'),
-        gaveWay: count('gave-way'),
-        changed: results.reduce((sum, r) => sum + r.changed, 0),
-        transitions: results.reduce((sum, r) => sum + r.transitions, 0),
-      });
-      // What changed is looked at right away. A transition that is left over, because this
-      // instance died in between or handling it failed, is looked at after the next read.
-      try {
-        const handled = await handleTransitions(port);
-        if (Object.values(handled).some((count) => count > 0)) {
-          LOG.info('handled transitions', handled);
+    this.on(
+      'readCloudAlm',
+      queuedTask('readCloudAlm', async () => {
+        const port = workItemPort();
+        if (!port) return;
+        const options = overlapMs();
+        const results = await readAllProjects(
+          port,
+          options === undefined ? {} : { overlapMs: options },
+        );
+        const count = (outcome: string) => results.filter((r) => r.outcome === outcome).length;
+        LOG.info('read connected projects', {
+          reads: results.length,
+          failed: count('failed'),
+          gaveWay: count('gave-way'),
+          changed: results.reduce((sum, r) => sum + r.changed, 0),
+          transitions: results.reduce((sum, r) => sum + r.transitions, 0),
+        });
+        // What changed is looked at right away. A transition that is left over, because this
+        // instance died in between or handling it failed, is looked at after the next read.
+        try {
+          const handled = await handleTransitions(port);
+          if (Object.values(handled).some((count) => count > 0)) {
+            LOG.info('handled transitions', handled);
+          }
+        } catch (error) {
+          LOG.error('handling transitions failed', error);
         }
-      } catch (error) {
-        LOG.error('handling transitions failed', error);
-      }
-    });
+      }),
+    );
     return super.init();
   }
 }

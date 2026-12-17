@@ -61,6 +61,10 @@
     "requires": {
       "db": {
         "kind": "postgres",
+        "pool": {
+          "max": 10,
+          "acquireTimeoutMillis": 30000
+        },
         "[development]": {
           "credentials": {
             "host": "127.0.0.1",
