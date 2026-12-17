@@ -252,6 +252,13 @@ export interface PullRequestApproval {
   readonly by: Role;
   /** How many approvals are needed. One, when the template does not say. */
   readonly count?: number;
+  /**
+   * Whose approval counts (GOV-02, D61). `strict`, also when the template does not say: not that
+   * of a person who wrote a commit of the pull request, started a stage of the run or answers
+   * for one, or started the run. `author`: only the author of the pull request is left out, for
+   * a team too small for more.
+   */
+  readonly separation?: 'strict' | 'author';
 }
 
 export type Approval = CloudAlmApproval | PullRequestApproval;

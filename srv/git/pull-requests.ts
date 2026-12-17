@@ -12,7 +12,9 @@
  */
 import {
   type GitProviderPort,
+  type GitRepository,
   judgePullRequest,
+  type MappedAccount,
   openGate,
   type PullRequest,
   pullRequestNaming,
@@ -343,6 +345,46 @@ export async function readSettledPullRequests(
   return read;
 }
 
+/**
+ * The persons whose own work the change of a run is, each with what they did (GOV-02, D61): who
+ * wrote a commit of the pull request, who started a stage of the run or answers for one, and
+ * who started the run. Their approval of it does not count where the template is strict.
+ */
+async function ownWork(
+  repository: GitRepository,
+  number: number,
+  run: RunRow,
+  accounts: ReadonlyMap<string, MappedAccount>,
+): Promise<{ persons: Map<string, string>; complete: boolean }> {
+  const { SELECT } = cds.ql;
+  const persons = new Map<string, string>();
+  const add = (person: string | null | undefined, did: string) => {
+    if (person && !persons.has(person)) persons.set(person, did);
+  };
+  const writers = await repository.writers(number);
+  for (const account of writers.accounts) {
+    add(accounts.get(account.id)?.person, 'wrote a commit of the pull request');
+  }
+  const started = (await cds.tx(() =>
+    SELECT.from('ecf.RunEvents')
+      .columns('actorId', 'stage')
+      .where({ run_ID: run.ID, what: 'stage.started', actorKind: 'person' }),
+  )) as { actorId: string; stage: string | null }[];
+  for (const event of started)
+    add(event.actorId, `started the stage "${event.stage ?? ''}" of the run`);
+  const answering = (await cds.tx(() =>
+    SELECT.from('ecf.StageInstances')
+      .columns('accountable', 'stage')
+      .where({ run_ID: run.ID, accountable: { '!=': null } }),
+  )) as { accountable: string; stage: string }[];
+  for (const stage of answering) {
+    add(stage.accountable, `answers for the stage "${stage.stage}" of the run`);
+  }
+  const { startedBy } = run as RunRow & { startedBy?: string };
+  if (startedBy && startedBy !== 'transition') add(startedBy, 'started the run');
+  return { persons, complete: writers.complete };
+}
+
 export async function readPullRequests(
   provider: GitProviderPort,
   only?: { readonly repository: string; readonly number: number },
@@ -405,12 +447,30 @@ export async function readPullRequests(
         continue;
       }
 
+      const reviews = await repository.reviews(link.number);
+      // Whose own work the change is matters once somebody approved it; until then it is not asked.
+      const strict = decides.separation !== 'author';
+      const own =
+        strict && reviews.some((review) => review.state === 'approved')
+          ? await ownWork(repository, link.number, run, accounts)
+          : undefined;
+      if (own && !own.complete) {
+        await note(
+          'The pull request has more commits than the provider lists, so ECF cannot tell who wrote them all. An approval does not count until it can.',
+        );
+        continue;
+      }
+      const project = (await cds.tx(() =>
+        SELECT.one.from(PROJECTS).columns('branch').where({ ID: run.project_ID }),
+      )) as { branch: string | null } | undefined;
       const verdict = judgePullRequest({
         pull,
-        reviews: await repository.reviews(link.number),
+        reviews,
         accounts,
         role: decides.by,
         count: decides.count ?? 1,
+        ...(project?.branch ? { target: project.branch } : {}),
+        ...(own ? { own: own.persons } : {}),
       });
       if (verdict.outcome === 'waiting') {
         await note(verdict.reason);

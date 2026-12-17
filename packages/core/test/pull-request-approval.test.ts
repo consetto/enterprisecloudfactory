@@ -107,6 +107,65 @@ describe('a pull request at a gate', () => {
     expect(own.outcome).toBe('waiting');
   });
 
+  it('does not count an approval from another account of the author', () => {
+    // Anna opened it with one account and approves with her other one.
+    const own = judgePullRequest({
+      pull: { ...pull('merged'), author: { id: '1', login: 'anna', kind: 'person' } },
+      reviews: [review('4', 'approved')],
+      accounts,
+      role: 'Reviewer',
+      count: 1,
+    });
+    expect(own).toEqual({
+      outcome: 'waiting',
+      reason: `The pull request is merged, but 0 of 1 approvals for the commit ${HEAD.slice(0, 7)} come from accounts mapped to a person with the role Reviewer. The approval of anna@example.com does not count: anna@example.com opened the pull request.`,
+    });
+  });
+
+  it('does not count the approval of a person whose own work the change is', () => {
+    // ECF opened the pull request; Ben pushed a commit to it, and approves that commit.
+    const own = new Map([['ben@example.com', 'wrote a commit of the pull request']]);
+    const input = { pull: pull('merged'), accounts, role: 'Reviewer', count: 1, own };
+    expect(judgePullRequest({ ...input, reviews: [review('2', 'approved')] })).toEqual({
+      outcome: 'waiting',
+      reason: `The pull request is merged, but 0 of 1 approvals for the commit ${HEAD.slice(0, 7)} come from accounts mapped to a person with the role Reviewer. The approval of ben@example.com does not count: ben@example.com wrote a commit of the pull request.`,
+    });
+    // Another person's approval passes the gate, and Ben's is not named among those that count.
+    expect(
+      judgePullRequest({ ...input, reviews: [review('2', 'approved'), review('1', 'approved')] }),
+    ).toEqual({ outcome: 'approved', by: ['anna@example.com'], revision: HEAD });
+    // Whoever may not approve their own work may still say that it is not ready.
+    expect(
+      judgePullRequest({
+        ...input,
+        pull: pull('open'),
+        reviews: [review('2', 'changes-requested')],
+      }),
+    ).toMatchObject({ outcome: 'rejected', by: 'ben@example.com' });
+  });
+
+  it('decides nothing when it goes into another branch than that of the project', () => {
+    const input = { reviews: [review('1', 'approved')], accounts, role: 'Reviewer', count: 1 };
+    const elsewhere = (state: PullRequest['state']): PullRequest => ({
+      ...pull(state),
+      base: { branch: 'scratch' },
+    });
+    expect(judgePullRequest({ ...input, pull: elsewhere('open'), target: 'main' })).toEqual({
+      outcome: 'waiting',
+      reason: 'The pull request goes into scratch, not into main, the branch of the project.',
+    });
+    // Merged there, the change did not reach the branch: the gate cannot pass any more.
+    expect(judgePullRequest({ ...input, pull: elsewhere('merged'), target: 'main' })).toEqual({
+      outcome: 'rejected',
+      by: 'merged into another branch',
+      revision: HEAD,
+      reason: 'The pull request was merged into scratch, not into main, the branch of the project.',
+    });
+    expect(judgePullRequest({ ...input, pull: pull('merged'), target: 'main' }).outcome).toBe(
+      'approved',
+    );
+  });
+
   it('takes what an account said last: an approval taken back, or given after an objection', () => {
     expect(judge('merged', [review('1', 'approved'), review('1', 'dismissed')])).toMatchObject({
       outcome: 'waiting',

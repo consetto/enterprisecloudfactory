@@ -296,6 +296,14 @@ export interface GitRepository {
   findComment(number: number, containing: string): Promise<string | undefined>;
   /** The reviews of a pull request, in the order they were given. */
   reviews(number: number): Promise<readonly Review[]>;
+  /**
+   * The accounts that wrote the commits of a pull request: whom the provider names as the author
+   * or the committer of each. A commit the provider cannot attribute to an account names nobody.
+   * `complete` says whether the provider listed every commit.
+   */
+  writers(
+    number: number,
+  ): Promise<{ readonly accounts: readonly GitAccount[]; readonly complete: boolean }>;
 
   /**
    * Reports a check on a commit. Where the provider has no checks with findings, the adapter

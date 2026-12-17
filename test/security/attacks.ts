@@ -370,6 +370,35 @@ export const THREATS: readonly Threat[] = [
         refusedBy: proof(
           `${INTEGRATION}/runs.test.ts`,
           'lets only a person with the role of the stage start it',
+      {
+        attack:
+          'A person approves their own work: with a second account, after pushing a commit to a pull request ECF opened, or after starting the run',
+        refusedBy: [
+          ...proof(
+            `${CORE}/pull-request-approval.test.ts`,
+            'does not count an approval from another account of the author',
+            'does not count the approval of a person whose own work the change is',
+          ),
+          ...proof(
+            `${INTEGRATION}/git.test.ts`,
+            'does not count the approval of a person whose own work the change is',
+          ),
+        ],
+      },
+      {
+        attack:
+          'An approved pull request is pointed at another branch and merged there, so that the gate passes for a change that never reached the branch of the project',
+        refusedBy: [
+          ...proof(
+            `${CORE}/pull-request-approval.test.ts`,
+            'decides nothing when it goes into another branch than that of the project',
+          ),
+          ...proof(
+            `${INTEGRATION}/git.test.ts`,
+            'is not passed by a pull request that was merged into another branch',
+          ),
+        ],
+      },
           'are the only ones who steer; everyone with a role reads',
         ),
       },
@@ -383,7 +412,8 @@ export const THREATS: readonly Threat[] = [
       },
     ],
     open: [
-      'Separation of duties as a setting (GOV-02: the approver differs from the requester and from the person who started the agent step) belongs to release 1. Built is: the author of a pull request cannot approve it.',
+      'Separation of duties holds for approvals in a pull request (GOV-02, D61). For an approval in Cloud ALM it cannot be checked: Cloud ALM does not say who changed the field. Who wrote the requirement is not known to ECF either, so that person is not left out.',
+      'A commit whose e-mail address belongs to no account of the git provider names nobody: its writer is not left out of the approvers.',
     ],
   },
   {

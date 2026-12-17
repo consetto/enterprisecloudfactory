@@ -75,6 +75,9 @@ stages:
 
   - id: approval
     name: Approval in the pull request
+    # An approval counts from a reviewer whose own work the change is not: not from who opened
+    # the pull request, wrote one of its commits, started a stage of this run or answers for one.
+    # For a team too small for that, add "separation: author" to the approval.
     gate:
       approval: { channel: pull-request, by: Reviewer, count: 1 }
       onReject: stop

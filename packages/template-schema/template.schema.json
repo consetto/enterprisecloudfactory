@@ -287,6 +287,10 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 10
+              },
+              "separation": {
+                "description": "Whose approval counts. strict (the default): not that of a person who wrote a commit of the pull request, started a stage of the run or answers for one, or started the run. author: only the author of the pull request is left out.",
+                "enum": ["strict", "author"]
               }
             }
           }

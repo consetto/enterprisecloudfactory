@@ -62,6 +62,11 @@ const IN_CLOUD_ALM = MERGE_GATE.replace('merge-gate', 'in-cloud-alm').replace(
   '{ channel: cloud-alm, field: approvalState, approved: APPROVED }',
 );
 
+const SMALL_TEAM = MERGE_GATE.replace('merge-gate', 'small-team').replace(
+  '{ channel: pull-request, by: Reviewer }',
+  '{ channel: pull-request, by: Reviewer, separation: author }',
+);
+
 interface Run {
   ID: string;
   status: string;
@@ -86,6 +91,10 @@ function pull(number: number, change: Record<string, unknown> = {}, reviews: unk
     },
   });
   routes[`GET ${ROOT}/pulls/${number}/reviews`] = () => ({ json: reviews });
+  // The one commit of the pull request, by the account that opened it.
+  routes[`GET ${ROOT}/pulls/${number}/commits`] = () => ({
+    json: [{ sha: HEAD, author: { id: 500, login: 'developer', type: 'User' }, committer: null }],
+  });
 }
 const review = (account: number, state: string, commit = HEAD) => ({
   id: account * 10,
@@ -185,6 +194,7 @@ beforeEach(async () => {
   templates.clear();
   templates.put('merge-gate', MERGE_GATE);
   templates.put('in-cloud-alm', IN_CLOUD_ALM);
+  templates.put('small-team', SMALL_TEAM);
   resetRate();
   await sql('DELETE FROM ecf_GitAccounts');
 });
@@ -392,6 +402,89 @@ describe('a gate that a pull request decides', () => {
     const before = work().length;
     expect(await readPullRequests(github)).toEqual({ read: 0, decided: 0, returned: 0, failed: 0 });
     expect(work().length).toBe(before);
+  });
+
+  it('does not count the approval of a person whose own work the change is', async () => {
+    await mapAccount(101, 'anna@example.com');
+    await mapAccount(102, 'ben@example.com');
+    // Ben pushed a commit to the pull request that somebody else opened, and approves it.
+    const withBen = (number: number) => {
+      routes[`GET ${ROOT}/pulls/${number}/commits`] = () => ({
+        json: [
+          { sha: OLD, author: { id: 500, login: 'developer', type: 'User' }, committer: null },
+          { sha: HEAD, author: null, committer: { id: 102, login: 'login-102', type: 'User' } },
+        ],
+      });
+    };
+    const { run, item } = await runAtGate();
+    pull(21);
+    await attach(run, 21);
+    pull(21, MERGED, [review(102, 'APPROVED')]);
+    withBen(21);
+    expect(await readPullRequests(github)).toMatchObject({ decided: 0 });
+    expect(
+      (await rows(`SELECT note FROM ecf_RunPullRequests WHERE run_ID = '${run.ID}'`))[0]?.note,
+    ).toBe(
+      'The pull request is merged, but 0 of 1 approvals for the commit b1e2d3c come from accounts mapped to a person with the role Reviewer. The approval of ben@example.com does not count: ben@example.com wrote a commit of the pull request.',
+    );
+    // Another person approves: that decides, and only their name is on the decision.
+    pull(21, MERGED, [review(102, 'APPROVED'), review(101, 'APPROVED')]);
+    withBen(21);
+    expect(await readPullRequests(github)).toMatchObject({ decided: 1 });
+    await runOf(item.id, 'completed');
+    expect(await rows(`SELECT person FROM ecf_Decisions WHERE run_ID = '${run.ID}'`)).toEqual([
+      { person: 'anna@example.com' },
+    ]);
+
+    // The person who started the run does not approve its change either.
+    const byHand = await runAtGate();
+    await sql(`UPDATE ecf_Runs SET startedBy = 'dora@example.com' WHERE ID = '${byHand.run.ID}'`);
+    await mapAccount(103, 'dora@example.com');
+    pull(22);
+    await attach(byHand.run, 22);
+    pull(22, MERGED, [review(103, 'APPROVED')]);
+    expect(await readPullRequests(github)).toMatchObject({ decided: 0 });
+    expect(
+      (await rows(`SELECT note FROM ecf_RunPullRequests WHERE run_ID = '${byHand.run.ID}'`))[0]
+        ?.note,
+    ).toContain(
+      'The approval of dora@example.com does not count: dora@example.com started the run.',
+    );
+
+    // A template for a team too small for that leaves out only who opened the pull request.
+    const small = await runAtGate('small-team');
+    pull(23);
+    await attach(small.run, 23);
+    pull(23, MERGED, [review(102, 'APPROVED')]);
+    withBen(23);
+    expect(await readPullRequests(github)).toMatchObject({ decided: 1 });
+    await runOf(small.item.id, 'completed');
+  });
+
+  it('is not passed by a pull request that was merged into another branch', async () => {
+    await mapAccount(101, 'anna@example.com');
+    const { run, item } = await runAtGate();
+    pull(24);
+    await attach(run, 24);
+    // After it was attached, its target is changed; approved, but still open.
+    pull(24, { base: { ref: 'scratch' } }, [review(101, 'APPROVED')]);
+    expect(await readPullRequests(github)).toMatchObject({ decided: 0 });
+    expect(
+      (await rows(`SELECT note FROM ecf_RunPullRequests WHERE run_ID = '${run.ID}'`))[0]?.note,
+    ).toBe('The pull request goes into scratch, not into main, the branch of the project.');
+    // Merged there, the change never reached the branch of the project: the gate is not passed.
+    pull(24, { ...MERGED, base: { ref: 'scratch' } }, [review(101, 'APPROVED')]);
+    expect(await readPullRequests(github)).toMatchObject({ decided: 1 });
+    expect((await runOf(item.id, 'stopped')).endReason).toBe('rejected');
+    expect(
+      await rows(`SELECT outcome, person, comment FROM ecf_Decisions WHERE run_ID = '${run.ID}'`),
+    ).toEqual([
+      {
+        outcome: 'rejected',
+        person: 'merged into another branch',
+        comment: `The pull request was merged into scratch, not into main, the branch of the project. Pull request 24 of ${REPOSITORY}.`,
+      },
+    ]);
   });
 
   it('does not count an approval that was given for an earlier commit', async () => {
@@ -611,7 +704,7 @@ describe('the templates of a project with a repository', () => {
       `${TEMPLATES}/available(project='${projectId}')`,
       as('process-admin'),
     );
-    expect(data.value).toEqual(['in-cloud-alm', 'merge-gate']);
+    expect(data.value).toEqual(['in-cloud-alm', 'merge-gate', 'small-team']);
   });
 
   it('are refused where a pull request decides and the branch takes changes without one', async () => {

@@ -872,7 +872,14 @@ id it went by. It is what the code
 review of the run reviews (section 7.10) and what a gate with the channel `pull-request` waits
 for. The rule is in the core
 (`judgePullRequest`): an approval counts from a person, for the commit the pull request points to,
-from an account mapped to a person of ECF with the role the gate names, and not from the author.
+from an account mapped to a person of ECF with the role the gate names, and not from a person
+whose own work the change is (GOV-02, point 128). That is who opened the pull request, with
+whichever of their accounts, and, unless the template says `separation: author` on the approval,
+who wrote one of its commits (the accounts the provider names as author or committer), who
+started a stage of the run or answers for one, and who started the run. Such a person can still
+ask for changes. The pull request has to go into the branch of the project: one that goes
+elsewhere leaves the gate waiting, and one that was merged elsewhere rejects it, because the
+change will not reach the branch any more.
 The gate is passed when the pull request is merged with the approvals it asks for. It is rejected
 when such a person asks for changes to that commit, or the pull request is closed without a merge.
 A pull request that is merged without the approvals ECF can attribute leaves the gate waiting, and
@@ -1569,7 +1576,7 @@ Threats and the control that answers each:
 | A branch rewrites its own pipeline, checks or agent role | Pipelines are dispatched on the default branch and call a central workflow pinned by commit. Runner groups accept only that workflow. Governing files are read from the protected ref. The ECF App has no permission to change workflow files. The patch policy rejects such paths. |
 | Forged or replayed webhook | Signature check with a constant-time comparison; delivery id stored and refused on repeat; processing after acknowledgement; missed deliveries fetched from the provider. A webhook is a hint: ECF reads the object again before acting. |
 | Forged or replayed result of a job of the pipeline | ECF does not take a result from whoever sends one: it fetches the result from the git provider, compares it with the digest the provider keeps, and accepts it only for the step and the commit it dispatched, from a run that called the pipeline pinned by its commit. A result counts once, and not after the time of its step. The job's own report to ECF, proven by its identity token (issuer, audience, expiry, repository id, the pinned workflow reference, run id and attempt, commit, and a token id not seen before), comes with the deployment (section 8.7). |
-| A person's or the agent's approval is abused | Agents and Apps cannot approve. Approvals are bound to a commit. Separation of duties is evaluated by the policy module at the moment of decision. ECF never merges. |
+| A person's or the agent's approval is abused | Agents and Apps cannot approve. Approvals are bound to a commit, and count only for a pull request that goes into the branch of the project. An approval does not count from a person whose own work the change is: who opened the pull request, wrote one of its commits, started a stage of the run or answers for one, or started the run (section 7.9, point 128). ECF never merges. |
 | Stolen long-lived credential | The GitHub App issues tokens for one hour, narrowed per task to one repository and the needed permissions. The App key and model keys sit in the secret store, behind a port. SAP credentials exist only in the CI system's environment secrets. |
 | A poisoned result reaches Cloud ALM | Every text written to Cloud ALM passes the sanitiser shared with calmcp; no secrets, raw logs or full sources are written (VIS-17). |
 | Data leaves to a model endpoint the customer did not approve | An allow-list of agent products, models and endpoints per installation and project; the endpoint is recorded with every invocation (AI-10, NFR-06). |
@@ -1688,7 +1695,8 @@ What the controls of section 8.1 still lack. Each line is an entry `open` of the
 | --- | --- |
 | A branch rewrites its own pipeline, checks or agent role | That the ECF App cannot change workflow files is a permission at the git provider, and that runner groups accept only the central workflow is a setting there: the installation guide has to say both, no test of ECF proves them. |
 | Forged or replayed result of a job of the pipeline | A job does not report to ECF: ECF fetches the result from the git provider and checks the pinned pipeline, the step and the commit. The report of the job with its identity token (issuer, audience, expiry, token id) is not built; it comes with the deployment, when the pipeline can reach the backend. |
-| A person's or the agent's approval is abused | Separation of duties as a setting (GOV-02: the approver differs from the requester and from the person who started the agent step) belongs to release 1. Built is: the author of a pull request cannot approve it. |
+| A person's or the agent's approval is abused | Separation of duties holds for approvals in a pull request (GOV-02, D61). For an approval in Cloud ALM it cannot be checked: Cloud ALM does not say who changed the field. Who wrote the requirement is not known to ECF either, so that person is not left out. |
+| A person's or the agent's approval is abused | A commit whose e-mail address belongs to no account of the git provider names nobody: its writer is not left out of the approvers. |
 | Stolen long-lived credential | The secret store of the platform (SAP Credential Store, or a user-provided service) is not connected: until the deployment the keys come from the environment of the process. |
 | Data leaves to a model endpoint the customer did not approve | The allow-list of agent products, models and endpoints per installation and project (AI-10) belongs to release 1 and is not built. Today the endpoint is the one of the installation, and it is recorded with every call. |
 | A compromised dependency or image | The image of the step runner, pinned by digest, is not built: jobs install the agent product at a version the pipeline names. |
@@ -2231,6 +2239,7 @@ Settled while building the deployment step:
 | 125 | **"About" names who is behind ECF** (asked for on 2026-12-13). | "ECF is an open-source project by Consetto GmbH", and the address of its website as the last line. |
 | 126 | **ECF finds the pull request of a run itself** (asked for on 2026-12-13). In the templates for a change a person wrote, the run failed until a developer attached the pull request, and the page did not say how one gets there. | The open pull request that names the work item by its display id in its branch or its title is attached by ECF, when exactly one does and it is no fork; otherwise a developer chooses from the list of point 124 (7.9). |
 | 127 | **A failed deployment takes nothing live that it could not put back** (code review of 2026-12-16, H-4). A part that could not be read before it was written was not noted, and taking the deployment back then activated the object with the new part and reported it as put back. | A read that fails ends the deployment before the part is written; only a part the system says it does not have counts as new. An object with a new part is not activated again when the deployment is taken back, and the report says that the system keeps a version that is not active. An object nothing was written to is not activated either. |
+| 128 | **Separation of duties for approvals in a pull request** (D61, built on 2026-12-16; code review H-7). Only the account that opened the pull request was left out, so a developer who pushed a commit to a pull request of ECF could approve that commit, and so could a second account of the author. | Strict unless the template says `separation: author` on the approval: no approval counts from a person who opened the pull request, with whichever account, wrote one of its commits, started a stage of the run or answers for one, or started the run. The run says whose approval did not count and why. A pull request that goes into another branch than that of the project decides nothing; merged there, it rejects the gate (7.9). |
 
 Chosen while building the generating step, within these points and for the product owner to
 see: the change travels from the job as the changed files with their whole content, and ECF

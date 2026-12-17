@@ -33,6 +33,8 @@ import { readZip } from './zip.ts';
 
 /** GitHub takes this many findings with one call. */
 const FINDINGS_PER_CALL = 50;
+/** GitHub lists at most this many commits of a pull request. */
+const COMMITS_OF_PULL = 250;
 /** GitHub lists at most this many changed files of a comparison. */
 const COMPARED_FILES = 300;
 /** The longest summary and the longest description GitHub takes. */
@@ -489,6 +491,30 @@ export class GitHubRepository implements GitRepository {
       });
     }
     return reviews;
+  }
+
+  async writers(
+    pullNumber: number,
+  ): Promise<{ readonly accounts: readonly GitAccount[]; readonly complete: boolean }> {
+    const { entries, complete } = await this.api.list<Json>(
+      `${this.root}/pulls/${pullNumber}/commits`,
+      await this.call('read'),
+      COMMITS_OF_PULL,
+    );
+    const accounts = new Map<string, GitAccount>();
+    for (const entry of entries) {
+      for (const user of [object(entry, 'author'), object(entry, 'committer')]) {
+        // A commit whose e-mail address belongs to no account names nobody here.
+        if (user === null) continue;
+        const account = accountOf(user);
+        if (account.id !== '') accounts.set(account.id, account);
+      }
+    }
+    // GitHub lists no more commits of a pull request than this, however many it has.
+    return {
+      accounts: [...accounts.values()],
+      complete: complete && entries.length < COMMITS_OF_PULL,
+    };
   }
 
   async reportCheck(report: CheckReport): Promise<void> {

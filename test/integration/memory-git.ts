@@ -8,6 +8,7 @@ import type {
   CheckReport,
   FileChange,
   FileVersion,
+  GitAccount,
   GitProviderPort,
   GitRepository,
   PipelineRun,
@@ -33,6 +34,8 @@ export class MemoryGit implements GitProviderPort {
 
   skipped = new Map<string, { path: string; reason: string }[]>();
   pulls = new Map<number, PullRequest>();
+  /** Who wrote the commits of a pull request, where a test says so; its author otherwise. */
+  writersOf = new Map<number, GitAccount[]>();
   reviews = new Map<number, Review[]>();
   checks: CheckReport[] = [];
   comments = new Map<string, { number: number; body: string }>();
@@ -251,6 +254,13 @@ export class MemoryGit implements GitProviderPort {
       },
       pullRequest: async (number) => this.pulls.get(number) ?? null,
       reviews: async (number) => this.reviews.get(number) ?? [],
+      writers: async (number) => {
+        const pull = this.pulls.get(number);
+        return {
+          accounts: this.writersOf.get(number) ?? (pull ? [pull.author] : []),
+          complete: true,
+        };
+      },
       reportCheck: async (report) => {
         if (this.checkFailure) {
           const failure = this.checkFailure;

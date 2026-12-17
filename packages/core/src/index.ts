@@ -83,6 +83,7 @@ export {
   CLOSED_WITHOUT_MERGE,
   judgePullRequest,
   type MappedAccount,
+  MERGED_ELSEWHERE,
   type PullRequestVerdict,
 } from './git/approval.ts';
 export {
