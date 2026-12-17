@@ -190,7 +190,11 @@ export interface UsersOutcome {
 /** One connection to the system, for one deployment. */
 export interface AbapSession {
   state(ref: ObjectRef): Promise<ObjectState>;
-  /** The source of one part as a developer sees it, or nothing when there is none. */
+  /**
+   * The source of one part as a developer sees it, or nothing when the system has no such part.
+   *
+   * @throws When the part could not be read: that is not the same as a part that is not there.
+   */
   source(ref: ObjectRef, part: Part): Promise<string | null>;
   /** The objects of which the system holds a version that is not active. */
   inactive(): Promise<readonly ObjectRef[]>;

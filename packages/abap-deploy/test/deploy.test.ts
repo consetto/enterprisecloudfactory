@@ -393,6 +393,57 @@ describe('a deployment that fails', () => {
     ]);
   });
 
+  it('does not activate a part it added to an object, when it takes the deployment back', async () => {
+    const base = [
+      ...PACKAGE,
+      ...classFiles('ZCL_PROMO', 'result = 1.'),
+      ...classFiles('ZCL_OLD', 'result = 1.'),
+    ];
+    const head = [
+      ...PACKAGE,
+      // The class gets tests: a part the system does not have yet.
+      ...classFiles('ZCL_PROMO', 'result = 2.', { testclasses: '" new tests' }),
+      ...classFiles('ZCL_ZZZ', 'REFUSED'),
+      ...classFiles('ZCL_OLD', 'result = 1.'),
+    ];
+    const system = systemWith(base);
+    // A system that has no such part until it is written. (An ABAP system keeps an empty
+    // template of every part of a class; other systems and other parts need not.)
+    system.objects.get('CLAS ZCL_PROMO')?.active?.delete('testclasses');
+    const report = await deploy(planOf(base, head), system);
+
+    expect(report.outcome).toBe('failed');
+    expect(results(report)).toMatchObject({ 'CLAS ZCL_PROMO': 'draft', 'CLAS ZCL_ZZZ': 'failed' });
+    expect(report.objects.find((object) => object.name === 'ZCL_PROMO')?.messages).toEqual([
+      'The active version is as it was. The system also holds a version that is not active, with what this deployment added and could not take away again: testclasses.',
+    ]);
+    const stored = system.objects.get('CLAS ZCL_PROMO');
+    // What runs is what ran before: no new tests, and the old source.
+    expect(stored?.active?.get('main')).toContain('result = 1.');
+    expect(stored?.active?.has('testclasses')).toBe(false);
+    expect(stored?.draft?.get('main')).toContain('result = 1.');
+    expect(system.changes.filter((change) => change.startsWith('activate'))).toEqual([]);
+  });
+
+  it('writes nothing to a part it could not read before', async () => {
+    const base = [...PACKAGE, ...classFiles('ZCL_OLD', 'result = 1.')];
+    const head = [...PACKAGE, ...classFiles('ZCL_OLD', 'result = 2.')];
+    const system = systemWith(base);
+    const source = system.source.bind(system);
+    let asked = 0;
+    system.source = async (ref, part) => {
+      asked += 1;
+      // The plan read it; the read before the write is refused.
+      if (asked > 1) throw new Error('No authorization to read ZCL_OLD.');
+      return source(ref, part);
+    };
+    const report = await deploy(planOf(base, head), system);
+    expect(report.outcome).toBe('failed');
+    expect(report.problems.join(' ')).toContain('No authorization to read ZCL_OLD.');
+    expect(system.changes).toEqual([]);
+    expect(system.objects.get('CLAS ZCL_OLD')?.active?.get('main')).toContain('result = 1.');
+  });
+
   it('says so when what it wrote cannot be put back', async () => {
     const base = [...PACKAGE, ...classFiles('ZCL_OLD', 'result = 1.')];
     const head = [
@@ -451,8 +502,9 @@ describe('a deployment that fails', () => {
     expect(report.problems).toEqual([
       'CLAS ZCL_A: The system refused the part main: The source was changed since it was read.',
     ]);
-    // Nothing of this deployment was written, so nothing is put back over the other change.
-    expect(system.changes).toEqual(['write CLAS ZCL_A main checked', 'activate CLAS ZCL_A']);
+    // Nothing of this deployment was written, so nothing is put back over the other change,
+    // and nothing is activated.
+    expect(system.changes).toEqual(['write CLAS ZCL_A main checked']);
     expect(system.objects.get('CLAS ZCL_A')?.active?.get('main')).toBe('changed by someone else');
   });
 

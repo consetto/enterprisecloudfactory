@@ -31,6 +31,7 @@ import type {
   ObjectRef,
   ObjectState,
   PackageSettings,
+  Part,
   SourcePart,
   TableSettings,
   TransportRequest,
@@ -278,7 +279,10 @@ interface Looked {
 /** An object this deployment changed, with what it was before as far as it was overwritten. */
 interface Changed {
   readonly entry: Looked;
+  /** The parts that were written, as they were before. */
   readonly parts: SourcePart[];
+  /** The parts that were written and were not there before: nothing can be written back for them. */
+  readonly added: Part[];
   values?: { readonly description: string; readonly definition: ValueDefinition };
 }
 
@@ -582,6 +586,8 @@ export async function deploy(
     const reactivate: DeployObject[] = [];
     for (const changed of [...changedHere].reverse()) {
       const { object } = changed.entry;
+      // Nothing of it was written: there is nothing to put back, and nothing to activate.
+      if (changed.parts.length === 0 && changed.added.length === 0 && !changed.values) continue;
       const report = reportOf(object);
       let said = '';
       try {
@@ -600,6 +606,12 @@ export async function deploy(
         if (report.result !== 'failed') report.result = 'draft';
         report.messages.push(
           `The system holds the version that was written. It is not active, and could not be put back: ${said}`,
+        );
+      } else if (changed.added.length > 0) {
+        // Activating the object again would make the new part live: the opposite of taking it back.
+        if (report.result !== 'failed') report.result = 'draft';
+        report.messages.push(
+          `The active version is as it was. The system also holds a version that is not active, with what this deployment added and could not take away again: ${changed.added.join(', ')}.`,
         );
       } else if (changed.entry.draft) {
         if (report.result !== 'failed') report.result = 'restored';
@@ -678,7 +690,7 @@ export async function deploy(
           }
         }
       } else if (entry.action === 'change') {
-        const changed: Changed = { entry, parts: [] };
+        const changed: Changed = { entry, parts: [], added: [] };
         changedHere.push(changed);
         if (definition.kind === 'source') {
           for (const part of entry.parts) {
@@ -689,8 +701,9 @@ export async function deploy(
               ...write,
               ...(expected ? { expected } : {}),
             });
-            if ((written.ok || written.unknown) && before !== null) {
-              changed.parts.push({ part: part.part, source: before });
+            if (written.ok || written.unknown) {
+              if (before === null) changed.added.push(part.part);
+              else changed.parts.push({ part: part.part, source: before });
             }
             if (!written.ok) {
               fail(object, `The system refused the part ${part.part}: ${written.message}`);

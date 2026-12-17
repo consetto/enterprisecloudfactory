@@ -15,7 +15,13 @@
  */
 import type { SystemPort, SystemSession, SystemTool, ToolOutcome } from '@ecf/core';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { type Arc1Connection, checkConnection, connect, reasonOf } from './connection.ts';
+import {
+  type Arc1Connection,
+  checkConnection,
+  connect,
+  reasonOf,
+  saysNotFound,
+} from './connection.ts';
 
 export type { Arc1Connection } from './connection.ts';
 export { Arc1Deployment, DEPLOYMENT_TOOLS } from './deployment.ts';
@@ -142,7 +148,7 @@ export class Arc1System implements SystemPort {
         .join('\n');
       if (result.isError === true) {
         // ARC-1 answers a read of what is not there as an error that says so.
-        if (/not found|does not exist|404|no such/i.test(answer)) return null;
+        if (saysNotFound(answer)) return null;
         throw new Error(
           `Reading ${object.type} ${object.name} failed: ${answer.replace(/\s+/g, ' ').slice(0, 300)}`,
         );

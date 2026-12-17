@@ -196,6 +196,26 @@ describe('the state of an object, read through ARC-1', () => {
 });
 
 describe('writing through ARC-1', () => {
+  it('reads the source of a part, and tells a part that is not there from a read that failed', async () => {
+    const { system } = arc1((_tool, input) =>
+      input.include === 'testclasses'
+        ? { text: 'ADT API error: status 404: Resource does not exist.', isError: true }
+        : input.include === 'macros'
+          ? {
+              text: 'ADT API error: status 403: No authorization to read ZCL_PROMO.',
+              isError: true,
+            }
+          : JSON.stringify({ source: 'CLASS zcl_promo DEFINITION PUBLIC. ENDCLASS.\n' }),
+    );
+    const session = await system.open();
+    expect(await session.source(classObject, 'main')).toContain('CLASS zcl_promo');
+    expect(await session.source(classObject, 'testclasses')).toBeNull();
+    // Taken for "not there", the part would be written and could not be put back.
+    await expect(session.source(classObject, 'macros')).rejects.toThrow(
+      'Reading CLAS ZCL_PROMO (macros) failed: ADT API error: status 403: No authorization to read ZCL_PROMO.',
+    );
+  });
+
   it('creates a class with its main source, and writes a further part as an update of it', async () => {
     const { system, calls } = arc1(() => 'Created CLAS ZCL_PROMO in package ZPROMO.');
     const session = await system.open();

@@ -36,7 +36,13 @@ import type {
   WriteOptions,
 } from '@ecf/abap-deploy';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { type Arc1Connection, checkConnection, connect, reasonOf } from './connection.ts';
+import {
+  type Arc1Connection,
+  checkConnection,
+  connect,
+  reasonOf,
+  saysNotFound,
+} from './connection.ts';
 
 /**
  * The tools of ARC-1 a deployment uses. Packages are created with `SAPManage`. `SAPTransport`
@@ -376,7 +382,11 @@ class Arc1Session implements AbapSession {
       },
       READ_TIMEOUT_MS,
     );
-    if (answer.failed) return null;
+    if (answer.failed) {
+      // Only a part that is not there has no source. A read that failed says nothing about it.
+      if (saysNotFound(answer.text)) return null;
+      throw new Error(`Reading ${ref.type} ${ref.name} (${part}) failed: ${reasonOf(answer.text)}`);
+    }
     const source = (jsonOf(answer.text) as Json).source;
     return typeof source === 'string' ? source : null;
   }
@@ -493,7 +503,10 @@ class Arc1Session implements AbapSession {
       { type: 'TABL/DTT', name: table.name },
       READ_TIMEOUT_MS,
     );
-    if (answer.failed) return null;
+    if (answer.failed) {
+      if (saysNotFound(answer.text)) return null;
+      throw new Error(`Reading the settings of ${table.name} failed: ${reasonOf(answer.text)}`);
+    }
     const source = (jsonOf(answer.text) as Json).source as Json | undefined;
     const buffering = source?.buffering as Json | undefined;
     if (!source || !buffering) return null;
@@ -621,7 +634,7 @@ class Arc1Session implements AbapSession {
   async request(id: string): Promise<TransportRequest | null> {
     const answer = await this.call('SAPTransport', { action: 'get', id }, READ_TIMEOUT_MS);
     if (answer.failed) {
-      if (/status 404|does not exist/i.test(answer.text)) return null;
+      if (saysNotFound(answer.text)) return null;
       throw new Error(`SAPTransport failed: ${reasonOf(answer.text)}`);
     }
     const row = jsonOf(answer.text) as Json;

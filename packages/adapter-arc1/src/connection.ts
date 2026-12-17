@@ -69,3 +69,11 @@ export async function connect(
     );
   }
 }
+
+/**
+ * Whether ARC-1 answered that what was asked for is not there. Every other failure, a lock, a
+ * missing authorisation, a system that does not answer, is no such answer: who takes it for one
+ * writes what is there already, or cannot put back what it changed.
+ */
+export const saysNotFound = (answer: string): boolean =>
+  /not found|does not exist|404|no such/i.test(answer);
