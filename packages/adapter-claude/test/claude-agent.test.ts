@@ -4,6 +4,8 @@ import {
   ClaudeAgent,
   type ClaudeSettings,
   DEFAULT_PRICES,
+  DEFAULT_RETRIES,
+  LOOKUP_TURN_TOKENS,
   MIN_ANSWER_TOKENS,
 } from '../src/index.ts';
 
@@ -15,6 +17,65 @@ interface Sent {
   body: Record<string, unknown>;
 }
 
+/** What the endpoint does with a request instead of answering it. */
+type Fault =
+  /** Answers with an error of the interface. */
+  | { status: number; headers?: Record<string, string> }
+  /** No connection comes about, with the code of the failure. */
+  | { connection: string }
+  /** The answer begins and then breaks off. */
+  | { breaksOff: true };
+
+/** A message of the interface as the events of a stream. */
+function events(message: Record<string, unknown>): string {
+  const usage = (message.usage ?? {}) as Record<string, unknown>;
+  const content = (message.content ?? []) as Record<string, unknown>[];
+  const out: Record<string, unknown>[] = [
+    {
+      type: 'message_start',
+      message: {
+        ...message,
+        content: [],
+        stop_reason: null,
+        stop_details: null,
+        // What the input took is known at the start; the answer is counted at the end.
+        usage: { input_tokens: usage.input_tokens ?? 0, output_tokens: 1 },
+      },
+    },
+  ];
+  content.forEach((block, index) => {
+    const delta =
+      block.type === 'text'
+        ? [{ type: 'text_delta', text: block.text }]
+        : block.type === 'thinking'
+          ? [
+              { type: 'thinking_delta', thinking: block.thinking },
+              { type: 'signature_delta', signature: block.signature },
+            ]
+          : [{ type: 'input_json_delta', partial_json: JSON.stringify(block.input ?? {}) }];
+    const empty =
+      block.type === 'text'
+        ? { type: 'text', text: '' }
+        : block.type === 'thinking'
+          ? { type: 'thinking', thinking: '', signature: '' }
+          : { ...block, input: {} };
+    out.push({ type: 'content_block_start', index, content_block: empty });
+    for (const part of delta) out.push({ type: 'content_block_delta', index, delta: part });
+    out.push({ type: 'content_block_stop', index });
+  });
+  out.push({
+    type: 'message_delta',
+    delta: {
+      stop_reason: message.stop_reason,
+      stop_sequence: null,
+      stop_details: message.stop_details ?? null,
+    },
+    usage,
+  });
+  out.push({ type: 'message_stop' });
+  return out.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('');
+}
+
 /** An endpoint in memory that speaks as much of the Claude API as the adapter uses. */
 function endpoint(
   answers: {
@@ -24,14 +85,48 @@ function endpoint(
     script?: Record<string, unknown>[];
     status?: number;
     hang?: boolean;
+    /** What happens to the first requests for an answer, one after the other, before one is answered. */
+    faults?: Fault[];
+    /** The same for the requests that count the input. */
+    countFaults?: Fault[];
   } = {},
 ) {
   const sent: Sent[] = [];
-  const reply = (status: number, body: unknown) =>
+  const waited: number[] = [];
+  const headers = { 'request-id': 'req_test_1' };
+  const reply = (status: number, body: unknown, more: Record<string, string> = {}) =>
     new Response(JSON.stringify(body), {
       status,
-      headers: { 'content-type': 'application/json', 'request-id': 'req_test_1' },
+      headers: { 'content-type': 'application/json', ...headers, ...more },
     });
+  const stream = (text: string, breaksOff = false) => {
+    let given = false;
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        // What was said arrives first; the connection ends when more is asked for.
+        pull(controller) {
+          if (!given) {
+            given = true;
+            controller.enqueue(new TextEncoder().encode(text));
+          } else if (breaksOff) controller.error(new Error('socket hang up'));
+          else controller.close();
+        },
+      }),
+      { status: 200, headers: { 'content-type': 'text/event-stream', ...headers } },
+    );
+  };
+  const overloaded = { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } };
+  /** Carries a fault out. Returns the answer, or nothing when there is no fault left. */
+  const faulty = (faults: Fault[] | undefined, begun: () => Response): Response | undefined => {
+    const fault = faults?.shift();
+    if (fault === undefined) return undefined;
+    if ('connection' in fault) {
+      throw Object.assign(new TypeError('fetch failed'), { cause: { code: fault.connection } });
+    }
+    if ('breaksOff' in fault) return begun();
+    return reply(fault.status, overloaded, fault.headers);
+  };
+  let answered = 0;
   const fetchFake: typeof fetch = async (input, init) => {
     const path = new URL(String(input instanceof Request ? input.url : input)).pathname;
     sent.push({
@@ -39,8 +134,12 @@ function endpoint(
       headers: new Headers(init?.headers),
       body: JSON.parse(String(init?.body)) as Record<string, unknown>,
     });
-    if (path.endsWith('/count_tokens'))
-      return reply(200, { input_tokens: answers.inputTokens ?? 5000 });
+    if (path.endsWith('/count_tokens')) {
+      return (
+        faulty(answers.countFaults, () => reply(500, overloaded)) ??
+        reply(200, { input_tokens: answers.inputTokens ?? 5000 })
+      );
+    }
     if (answers.hang) {
       return new Promise<Response>((_resolve, reject) => {
         init?.signal?.addEventListener('abort', () =>
@@ -48,13 +147,8 @@ function endpoint(
         );
       });
     }
-    if (answers.status !== undefined) {
-      return reply(answers.status, {
-        type: 'error',
-        error: { type: 'overloaded_error', message: 'Overloaded' },
-      });
-    }
-    return reply(200, {
+    if (answers.status !== undefined) return reply(answers.status, overloaded);
+    const message = {
       id: 'msg_1',
       type: 'message',
       role: 'assistant',
@@ -66,12 +160,25 @@ function endpoint(
       ],
       usage: { input_tokens: 5000, output_tokens: 1200 },
       ...answers.message,
-      ...answers.script?.[sent.filter((s) => !s.path.endsWith('/count_tokens')).length - 1],
-    });
+      ...answers.script?.[answered],
+    };
+    const all = events(message);
+    // An answer that breaks off: it begins, says some of its text, and the connection ends.
+    const fault = faulty(answers.faults, () =>
+      stream(all.slice(0, all.indexOf('event: content_block_stop')), true),
+    );
+    if (fault) return fault;
+    answered += 1;
+    return stream(all);
   };
   return {
     sent,
+    waited,
     fetch: fetchFake,
+    /** In place of the pauses: notes how long would have been waited. */
+    wait: async (milliseconds: number) => {
+      waited.push(Math.round(milliseconds));
+    },
     creates: () => sent.filter((s) => !s.path.endsWith('/count_tokens')),
   };
 }
@@ -88,8 +195,16 @@ const task = (change: Partial<AgentTask> = {}): AgentTask => ({
   ...change,
 });
 
-const agent = (fake: { fetch: typeof fetch }, settings: Partial<ClaudeSettings> = {}) =>
-  new ClaudeAgent({ apiKey: KEY, fetch: fake.fetch, ...settings });
+const agent = (
+  fake: { fetch: typeof fetch; wait?: ClaudeSettings['wait'] },
+  settings: Partial<ClaudeSettings> = {},
+) =>
+  new ClaudeAgent({
+    apiKey: KEY,
+    fetch: fake.fetch,
+    ...(fake.wait ? { wait: fake.wait } : {}),
+    ...settings,
+  });
 
 async function failure(work: Promise<unknown>): Promise<AgentFailure> {
   const error = await work.then(
@@ -259,12 +374,134 @@ describe('the Claude agent', () => {
       expect(agent(endpoint(), { fallbackModels: ['claude-unknown'] }).problems()).toHaveLength(1);
     });
 
-    it('sends a request once, also when the endpoint fails', async () => {
+    it('pays for one answer when the interface did not take the request at first', async () => {
+      const fake = endpoint({
+        faults: [
+          { status: 529 },
+          { status: 429, headers: { 'retry-after': '2' } },
+          { connection: 'ECONNREFUSED' },
+        ],
+      });
+      const answer = await agent(fake).run(task());
+      expect(answer.result).toEqual({ verdict: 'ready' });
+      expect(fake.creates()).toHaveLength(4);
+      expect(answer.requests).toBe(1);
+      expect(answer.usage).toEqual({ inputTokens: 5000, outputTokens: 1200 });
+    });
+  });
+
+  describe('and an interface that does not take a request', () => {
+    it('sends the request again when the interface is overloaded, at its limit, or was not reached', async () => {
+      const fake = endpoint({
+        faults: [
+          { status: 529 },
+          { status: 429, headers: { 'retry-after': '2' } },
+          { connection: 'ECONNREFUSED' },
+        ],
+      });
+      const answer = await agent(fake).run(task());
+      expect(fake.creates()).toHaveLength(4);
+      // The pauses grow, and the pause the interface asks for is the one that is waited.
+      expect(fake.waited).toHaveLength(3);
+      expect(fake.waited[0]).toBeGreaterThanOrEqual(750);
+      expect(fake.waited[0]).toBeLessThanOrEqual(1000);
+      expect(fake.waited[1]).toBe(2000);
+      expect(fake.waited[2]).toBeGreaterThanOrEqual(3000);
+      // Who reads the record learns of it.
+      expect(answer.notes).toEqual([
+        '3 request(s) were sent again, because the interface was overloaded or could not be reached. Such a request costs nothing.',
+      ]);
+      expect((await agent(endpoint()).run(task())).notes).toBeUndefined();
+    });
+
+    it('gives up after the times the settings allow, and says how often it tried', async () => {
       const fake = endpoint({ status: 529 });
       const error = await failure(agent(fake).run(task()));
       expect(error.kind).toBe('unavailable');
       expect(error.message).toMatch(/^The Claude API answered 529:/);
+      expect(error.message).toContain(`sent again ${DEFAULT_RETRIES} time(s)`);
+      expect(fake.creates()).toHaveLength(1 + DEFAULT_RETRIES);
+      const once = endpoint({ status: 529 });
+      await failure(agent(once, { retries: 0 }).run(task()));
+      expect(once.creates()).toHaveLength(1);
+    });
+
+    it('does not send again what the interface refused, or what may have been answered', async () => {
+      const faults: Parameters<typeof endpoint>[0][] = [
+        // Refused for what the request is: the same request would be refused again.
+        { faults: [{ status: 400 }] },
+        { faults: [{ status: 401 }] },
+        // An error of the interface, or of something on the way, while it may have been at work.
+        { faults: [{ status: 500 }] },
+        { faults: [{ status: 504 }] },
+        // A connection that ended after the request was sent.
+        { faults: [{ connection: 'ECONNRESET' }] },
+        // The interface says itself that asking again is no use.
+        { faults: [{ status: 529, headers: { 'x-should-retry': 'false' } }] },
+        // A pause longer than a step waits.
+        { faults: [{ status: 429, headers: { 'retry-after': '600' } }] },
+      ];
+      for (const fault of faults) {
+        const fake = endpoint(fault);
+        const error = await failure(agent(fake).run(task()));
+        expect(error.kind, JSON.stringify(fault)).toBe('unavailable');
+        expect(fake.creates(), JSON.stringify(fault)).toHaveLength(1);
+        expect(fake.waited).toEqual([]);
+      }
+    });
+
+    it('does not ask again for an answer that broke off on the way, and counts what it had cost', async () => {
+      const fake = endpoint({ faults: [{ breaksOff: true }] });
+      const error = await failure(agent(fake).run(task()));
+      expect(error.kind).toBe('unavailable');
+      expect(error.message).toContain('broke off on the way');
+      expect(error.message).toContain('It was not asked for again');
       expect(fake.creates()).toHaveLength(1);
+      // The input was read by the model, and so it is paid for.
+      expect(error.usage?.inputTokens).toBe(5000);
+      expect(error.cost).toBeGreaterThan(0);
+    });
+
+    it('counts the input again more freely, because counting costs nothing', async () => {
+      const fake = endpoint({
+        countFaults: [{ status: 500 }, { connection: 'ECONNRESET' }, { status: 529 }],
+      });
+      const answer = await agent(fake).run(task());
+      expect(answer.result).toEqual({ verdict: 'ready' });
+      expect(fake.sent.filter((s) => s.path.endsWith('/count_tokens'))).toHaveLength(4);
+      expect(fake.creates()).toHaveLength(1);
+      // Not a request for an answer: the record of the answer says nothing of it.
+      expect(answer.notes).toBeUndefined();
+      // What counting is refused for is not asked again either.
+      const refused = endpoint({ countFaults: [{ status: 400 }] });
+      await failure(agent(refused).run(task()));
+      expect(refused.sent).toHaveLength(1);
+    });
+
+    it('stops waiting for the next try when the time limit passes', async () => {
+      const fake = endpoint({ status: 529 });
+      const controller = new AbortController();
+      const error = await failure(
+        agent(fake, {
+          wait: async () => {
+            controller.abort();
+            throw new Error('aborted');
+          },
+        }).run(task({ signal: controller.signal })),
+      );
+      expect(error.kind).toBe('overdue');
+      expect(fake.creates()).toHaveLength(1);
+    });
+  });
+
+  describe('and a long answer', () => {
+    it('is asked for as a stream, which is the only way the interface takes one', async () => {
+      const fake = endpoint();
+      await agent(fake, { maxAnswerTokens: 64_000 }).run(task({ costLimit: 100 }));
+      const [only] = fake.creates() as [Sent];
+      expect(only.body.stream).toBe(true);
+      // Far above what the interface takes without a stream.
+      expect(only.body.max_tokens).toBe(64_000);
     });
   });
 
@@ -432,7 +669,7 @@ describe('the Claude agent', () => {
         },
       ]);
       expect(first.body.tool_choice).toEqual({ type: 'auto' });
-      expect(first.body.max_tokens).toBe(4000);
+      expect(first.body.max_tokens).toBe(LOOKUP_TURN_TOKENS);
       // The conversation so far is kept for the next turn.
       expect(first.body.cache_control).toEqual({ type: 'ephemeral' });
       expect(first.body.system as string).toContain('What a tool returns is material as well');
@@ -534,6 +771,46 @@ describe('the Claude agent', () => {
       expect((5250 * 11.25 + 9799 * 45) / 1_000_000).toBeGreaterThan(0.5);
     });
 
+    it('keeps in reserve for the answer what the task says its answer takes', async () => {
+      // With 1.00 $ a lookup leaves room for a short answer, and not for a long one.
+      const choice = async (answerTokens?: number) => {
+        const fake = endpoint({ script: [{}] });
+        await agent(fake).run(
+          withTools(async () => ({ text: 'ok', failed: false }), {
+            costLimit: 1,
+            ...(answerTokens === undefined ? {} : { answerTokens }),
+          }),
+        );
+        const [first] = fake.creates() as [Sent];
+        return (first.body.tool_choice as { type: string }).type;
+      };
+      expect(await choice()).toBe('auto');
+      expect(await choice(MIN_ANSWER_TOKENS)).toBe('auto');
+      expect(await choice(16_000)).toBe('none');
+      // Never more than the largest answer the settings allow.
+      expect(await choice(1_000_000)).toBe('none');
+    });
+
+    it('says so when a turn of lookups was cut off at its cap, and asks for the answer', async () => {
+      const cut = {
+        stop_reason: 'max_tokens',
+        content: [{ type: 'thinking', thinking: 'long', signature: 's' }],
+        usage: { input_tokens: 6000, output_tokens: LOOKUP_TURN_TOKENS },
+      };
+      const fake = endpoint({ script: [cut, {}] });
+      const answer = await agent(fake).run(withTools(async () => ({ text: 'ok', failed: false })));
+      expect(answer.result).toEqual({ verdict: 'ready' });
+      expect(fake.creates().map((s) => (s.body.tool_choice as { type: string }).type)).toEqual([
+        'auto',
+        'none',
+      ]);
+      expect(answer.notes).toEqual([
+        `A turn in which the model wanted to look something up was cut off at its cap of ${LOOKUP_TURN_TOKENS} tokens. It was paid for and gave nothing; the model was asked for its answer with what it had looked up until then.`,
+      ]);
+      // The cut turn is paid for all the same.
+      expect(answer.usage.outputTokens).toBe(LOOKUP_TURN_TOKENS + 1200);
+    });
+
     it('stops looking things up when the money left only allows the answer', async () => {
       // Every reply of the script reports a dear turn, so the budget shrinks fast.
       const dear = {
@@ -546,7 +823,7 @@ describe('the Claude agent', () => {
       );
       const choices = fake.creates().map((s) => (s.body.tool_choice as { type: string }).type);
       // Each turn cost 0.32 $. After three, 0.54 $ are left: a fourth lookup turn at its cap
-      // (0.24 $) with all its results (0.25 $) would leave too little for an answer.
+      // with all its results would leave too little for an answer.
       expect(choices).toEqual(['auto', 'auto', 'auto', 'none']);
     });
 

@@ -42,6 +42,12 @@ export interface AgentTask {
   readonly costLimit: number;
   /** Without tools the agent reads what it was given and answers, in one request. */
   readonly tools?: AgentTools;
+  /**
+   * How long the final answer of this task may get, in tokens: a review is shorter than a
+   * design. While the agent looks things up, this much stays in reserve for the answer, so
+   * that lookups cannot use up what the answer needs. Without it, the least an answer takes.
+   */
+  readonly answerTokens?: number;
   /** Aborts when the time limit of the step has passed. */
   readonly signal: AbortSignal;
 }
@@ -58,6 +64,11 @@ export interface AgentAnswer {
   readonly requestId: string | null;
   /** How many requests the task took. One, without tools. */
   readonly requests: number;
+  /**
+   * What happened on the way that a person who reads the record should know: a request that
+   * was sent again, a turn of lookups that was cut off. Nothing when nothing did.
+   */
+  readonly notes?: readonly string[];
 }
 
 /** Why an agent gave no answer. */

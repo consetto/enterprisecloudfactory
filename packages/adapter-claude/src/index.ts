@@ -7,7 +7,17 @@
  * Cost (requirement AI-11, D41): the interface enforces no limit in money, so the limit is kept
  * here. The input is counted before it is sent, and the cap for the answer is set so that the
  * largest possible answer still fits the limit. A request that leaves no room for an answer is
- * not sent. A request is sent once: nothing here repeats it.
+ * not sent.
+ *
+ * A request is sent again only when the interface did not take it: it answered that it is
+ * overloaded or that the rate limit is reached, or no connection came about. Such a request
+ * cost nothing. A request that may have been answered is never sent again by itself: the
+ * second answer would cost as much as the first. Counting the input costs nothing and is
+ * repeated more freely.
+ *
+ * Answers are streamed. The interface takes a long answer in no other way, and an answer that
+ * breaks off on the way is known to have begun: it is not asked for again, and what the model
+ * had reported of its cost by then is counted.
  *
  * With tools (AD-18) a task takes several requests: the model asks for a lookup, ECF carries it
  * out and sends the conversation again with the result. The limit then holds for all requests
@@ -65,8 +75,24 @@ export const MIN_ANSWER_TOKENS = 2000;
 /** What is added to the counted input before the cap is computed, against small differences. */
 const INPUT_MARGIN = 1.05;
 
-/** The cap for the answer of a turn in which the model asks for lookups: thinking and the calls. */
-export const LOOKUP_TURN_TOKENS = 4000;
+/**
+ * The cap for the answer of a turn in which the model asks for lookups: its thinking and the
+ * calls. A turn that is cut off here is paid for and gives nothing, so the cap leaves room for
+ * the thinking of a model that thinks before it asks.
+ */
+export const LOOKUP_TURN_TOKENS = 8000;
+
+/** How often a request that the interface did not take is sent again, unless the settings say. */
+export const DEFAULT_RETRIES = 3;
+
+/** The answers with which the interface says that it did not take a request: nothing was billed. */
+const NOT_TAKEN = new Set([429, 503, 529]);
+
+/** The errors of a connection that never came about: nothing was sent. */
+const NOT_SENT = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT']);
+
+/** A wait the interface asks for beyond this is not waited: the step fails and says so. */
+const LONGEST_WAIT_MS = 60_000;
 
 /**
  * How much text the lookups of one turn may return, in characters. More is cut, and the model is
@@ -99,6 +125,10 @@ export interface ClaudeSettings {
   maxAnswerTokens?: number;
   /** Prices by model, on top of the defaults. */
   prices?: Readonly<Record<string, Price>>;
+  /** How often a request the interface did not take is sent again. 0: never. */
+  retries?: number;
+  /** For tests: how a pause before a request is sent again is waited. */
+  wait?: (milliseconds: number, signal: AbortSignal) => Promise<void>;
   /** For tests: the function that sends the requests. */
   fetch?: typeof fetch;
 }
@@ -139,8 +169,89 @@ interface Spent {
   model: string;
 }
 
+/** An answer that broke off after it had begun, with what had arrived of it. */
+class BrokenOff extends Error {
+  override readonly name = 'BrokenOff';
+  readonly begun: Reply;
+
+  constructor(begun: Reply, cause: unknown) {
+    super('The answer broke off.', { cause });
+    this.begun = begun;
+  }
+}
+
+/** The code of the failure of a connection, wherever in the chain of causes it stands. */
+function connectionCode(error: unknown): string | undefined {
+  let at: unknown = error;
+  for (let depth = 0; depth < 4 && at !== null && typeof at === 'object'; depth += 1) {
+    const code = (at as { code?: unknown }).code;
+    if (typeof code === 'string') return code;
+    at = (at as { cause?: unknown }).cause;
+  }
+  return undefined;
+}
+
+/**
+ * How long to wait before a failed request is sent again, in milliseconds, or nothing when it
+ * is not sent again.
+ *
+ * @param attempt How often the request was sent again already.
+ * @param free Whether the request costs nothing and changes nothing, as counting the input.
+ */
+export function retryAfter(error: unknown, attempt: number, free: boolean): number | undefined {
+  // Growing pauses, and not all instances at the same moment.
+  const pause = Math.min(1000 * 2 ** attempt, 8000) * (0.75 + Math.random() * 0.25);
+  if (error instanceof BrokenOff) return undefined;
+  if (error instanceof Anthropic.APIError && error.status !== undefined) {
+    const headers = error.headers as Headers | undefined;
+    const says = headers?.get('x-should-retry');
+    if (says === 'false') return undefined;
+    const taken =
+      !NOT_TAKEN.has(error.status) &&
+      !(free && (error.status === 408 || error.status === 409 || error.status >= 500));
+    if (taken && says !== 'true') return undefined;
+    const milliseconds = Number(headers?.get('retry-after-ms'));
+    const seconds = Number(headers?.get('retry-after'));
+    const asked =
+      Number.isFinite(milliseconds) && milliseconds > 0
+        ? milliseconds
+        : Number.isFinite(seconds) && seconds > 0
+          ? seconds * 1000
+          : undefined;
+    if (asked === undefined) return pause;
+    return asked <= LONGEST_WAIT_MS ? asked : undefined;
+  }
+  if (error instanceof Anthropic.APIUserAbortError) return undefined;
+  if (error instanceof Anthropic.APIConnectionError) {
+    // Without an answer. Sent again only when nothing was sent, or when it costs nothing.
+    const code = connectionCode(error);
+    return free || (code !== undefined && NOT_SENT.has(code)) ? pause : undefined;
+  }
+  return undefined;
+}
+
+const sleep = (milliseconds: number, signal: AbortSignal): Promise<void> =>
+  new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(new Error('aborted'));
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', stop);
+      resolve();
+    }, milliseconds);
+    const stop = () => {
+      clearTimeout(timer);
+      reject(new Error('aborted'));
+    };
+    signal.addEventListener('abort', stop, { once: true });
+  });
+
 /** A reason for a record: one line, and never what a key or a header said. */
 function reasonOf(error: unknown): string {
+  if (error instanceof BrokenOff) {
+    return `The answer of the model broke off on the way (${reasonOf(error.cause)}). It was not asked for again: it had begun, and a second answer would cost as much.`.slice(
+      0,
+      500,
+    );
+  }
   if (error instanceof Anthropic.APIError) {
     const status = error.status === undefined ? '' : ` ${error.status}`;
     return `The Claude API answered${status}: ${error.message}`.replace(/\s+/g, ' ').slice(0, 500);
@@ -158,6 +269,8 @@ export class ClaudeAgent implements AgentPort {
   private readonly effort: Effort;
   private readonly maxAnswerTokens: number;
   private readonly prices: Readonly<Record<string, Price>>;
+  private readonly retries: number;
+  private readonly wait: (milliseconds: number, signal: AbortSignal) => Promise<void>;
 
   constructor(settings: ClaudeSettings) {
     if (settings.apiKey.trim() === '') throw new Error('The key for the Claude API is empty.');
@@ -167,6 +280,11 @@ export class ClaudeAgent implements AgentPort {
     this.effort = settings.effort ?? 'medium';
     this.maxAnswerTokens = settings.maxAnswerTokens ?? 16_000;
     this.prices = { ...DEFAULT_PRICES, ...settings.prices };
+    this.retries =
+      typeof settings.retries === 'number' && settings.retries >= 0
+        ? Math.floor(settings.retries)
+        : DEFAULT_RETRIES;
+    this.wait = settings.wait ?? sleep;
     const workspaceId = settings.workspaceId?.trim();
     // The id becomes a header: nothing but the characters of an id gets that far.
     if (workspaceId !== undefined && !/^[\w-]{1,128}$/.test(workspaceId)) {
@@ -177,8 +295,8 @@ export class ClaudeAgent implements AgentPort {
       ...(workspaceId === undefined
         ? {}
         : { defaultHeaders: { 'anthropic-workspace-id': workspaceId } }),
-      // Sent once. A request that may have been answered is not sent again by itself: the
-      // second answer would cost as much as the first.
+      // What is sent again, and when, is decided here (`retryAfter`), not by the SDK: it
+      // would also repeat a request that may have been answered.
       maxRetries: 0,
       ...(settings.baseUrl === undefined ? {} : { baseURL: settings.baseUrl }),
       ...(settings.fetch === undefined ? {} : { fetch: settings.fetch }),
@@ -197,6 +315,55 @@ export class ClaudeAgent implements AgentPort {
         (model) =>
           `No price is known for the model "${model}", so a cost limit cannot be kept. Add its price to the settings of the installation.`,
       );
+  }
+
+  /**
+   * Sends a request, and again while the interface did not take it.
+   *
+   * @param free Whether the request costs nothing, as counting the input.
+   * @param again Called for every time the request is sent again, with why.
+   */
+  private async sending<T>(
+    send: () => Promise<T>,
+    signal: AbortSignal,
+    free: boolean,
+    again: (why: unknown) => void,
+  ): Promise<T> {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await send();
+      } catch (error) {
+        const pause = attempt < this.retries ? retryAfter(error, attempt, free) : undefined;
+        if (pause === undefined || signal.aborted) throw error;
+        again(error);
+        await this.wait(pause, signal);
+      }
+    }
+  }
+
+  /** Asks for one answer of the model, streamed, and returns it whole. */
+  private async answerOf(body: Record<string, unknown>, signal: AbortSignal): Promise<Reply> {
+    const options = { signal };
+    const stream =
+      this.fallbacks.length === 0
+        ? this.client.messages.stream(body as unknown as Anthropic.MessageStreamParams, options)
+        : this.client.beta.messages.stream(
+            {
+              ...body,
+              betas: [FALLBACK_BETA],
+              fallbacks: this.fallbacks.map((model) => ({ model })),
+            } as unknown as Parameters<typeof this.client.beta.messages.stream>[0],
+            options,
+          );
+    try {
+      const message = await stream.finalMessage();
+      return { ...message, _request_id: stream.request_id ?? null } as unknown as Reply;
+    } catch (error) {
+      // Once the answer has begun, the request was taken and is billed.
+      const begun = stream.currentMessage as unknown as Reply | undefined;
+      if (begun === undefined || signal.aborted) throw error;
+      throw new BrokenOff(begun, error);
+    }
   }
 
   private priceOf(model: string | null | undefined): Price | undefined {
@@ -268,6 +435,16 @@ export class ClaudeAgent implements AgentPort {
     };
     const failure = (kind: ConstructorParameters<typeof AgentFailure>[0], message: string) =>
       new AgentFailure(kind, message, total.usage.inputTokens > 0 ? total : {});
+    // The least that stays for the final answer while the model looks things up.
+    const reserve = Math.min(
+      this.maxAnswerTokens,
+      Math.max(MIN_ANSWER_TOKENS, Math.floor(task.answerTokens ?? MIN_ANSWER_TOKENS)),
+    );
+    const notes: string[] = [];
+    let sentAgain = 0;
+    const again = () => {
+      sentAgain += 1;
+    };
 
     let lookupTurns = 0;
     let requests = 0;
@@ -283,9 +460,15 @@ export class ClaudeAgent implements AgentPort {
           messages,
           ...(tools ? { tool_choice: { type: conclude ? 'none' : 'auto' } } : {}),
         } as unknown as Anthropic.MessageCreateParamsNonStreaming;
-        const counted = await this.client.messages.countTokens(
-          request as unknown as Anthropic.MessageCountTokensParams,
-          { signal: task.signal },
+        const counted = await this.sending(
+          () =>
+            this.client.messages.countTokens(
+              request as unknown as Anthropic.MessageCountTokensParams,
+              { signal: task.signal },
+            ),
+          task.signal,
+          true,
+          () => undefined,
         );
         const inputTokens = Math.ceil(counted.input_tokens * INPUT_MARGIN);
         const left = task.costLimit - total.cost;
@@ -297,7 +480,7 @@ export class ClaudeAgent implements AgentPort {
           const inputThen = Math.ceil(
             (counted.input_tokens + LOOKUP_TURN_TOKENS + LOOKUP_TOKENS_PER_TURN) * INPUT_MARGIN,
           );
-          if (answerTokensWithin(afterLookup, inputThen, prices) < MIN_ANSWER_TOKENS) {
+          if (answerTokensWithin(afterLookup, inputThen, prices) < reserve) {
             conclude = true;
             (request as { tool_choice?: unknown }).tool_choice = { type: 'none' };
           }
@@ -313,7 +496,6 @@ export class ClaudeAgent implements AgentPort {
               : `The cost limit of ${task.costLimit.toFixed(2)} US dollars is used up after ${requests} requests: what is left allows an answer of ${cap} tokens, and ${MIN_ANSWER_TOKENS} are the least.`,
           );
         }
-        const options = { signal: task.signal };
         const body = {
           ...request,
           max_tokens: cap,
@@ -321,22 +503,22 @@ export class ClaudeAgent implements AgentPort {
           ...(tools ? { cache_control: { type: 'ephemeral' as const } } : {}),
         };
         requests += 1;
-        reply = (this.fallbacks.length === 0
-          ? await this.client.messages.create(body, options)
-          : await this.client.beta.messages.create(
-              {
-                ...body,
-                betas: [FALLBACK_BETA],
-                fallbacks: this.fallbacks.map((model) => ({ model })),
-              } as unknown as Parameters<typeof this.client.beta.messages.create>[0],
-              options,
-            )) as unknown as Reply;
+        reply = await this.sending(
+          () => this.answerOf(body as unknown as Record<string, unknown>, task.signal),
+          task.signal,
+          false,
+          again,
+        );
       } catch (error) {
         if (error instanceof AgentFailure) throw error;
         if (task.signal.aborted) {
           throw failure('overdue', 'The time limit passed before the model answered.');
         }
-        throw failure('unavailable', reasonOf(error));
+        // What had arrived of an answer that broke off is paid for.
+        if (error instanceof BrokenOff) add(error.begun);
+        const tried =
+          sentAgain === 0 ? '' : ` The request was sent again ${sentAgain} time(s) before.`;
+        throw failure('unavailable', `${reasonOf(error)}${tried}`.slice(0, 600));
       }
       add(reply);
 
@@ -394,6 +576,9 @@ export class ClaudeAgent implements AgentPort {
           );
         }
         // The turn was spent without a lookup and without an answer. Ask for the answer.
+        notes.push(
+          `A turn in which the model wanted to look something up was cut off at its cap of ${cap} tokens. It was paid for and gave nothing; the model was asked for its answer with what it had looked up until then.`,
+        );
         conclude = true;
         continue;
       }
@@ -420,6 +605,16 @@ export class ClaudeAgent implements AgentPort {
         cost: total.cost,
         requestId: reply._request_id ?? null,
         requests,
+        ...(sentAgain > 0
+          ? {
+              notes: [
+                ...notes,
+                `${sentAgain} request(s) were sent again, because the interface was overloaded or could not be reached. Such a request costs nothing.`,
+              ],
+            }
+          : notes.length > 0
+            ? { notes }
+            : {}),
       };
     }
   }

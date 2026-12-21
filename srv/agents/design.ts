@@ -56,6 +56,11 @@ const INVOCATIONS = 'ecf.AgentInvocations';
 const ARTIFACTS = 'ecf.Artifacts';
 const PROJECTS = 'ecf.Projects';
 const LINKS = 'ecf.RunPullRequests';
+/**
+ * How long a design may get, in tokens: it is a document. While the agent looks things up,
+ * this much stays in reserve for it.
+ */
+const DESIGN_ANSWER_TOKENS = 16_000;
 
 const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
 
@@ -337,6 +342,7 @@ export class DesignExecutor implements StepExecutor {
           costLimit,
           signal: request.signal,
           tools,
+          answerTokens: DESIGN_ANSWER_TOKENS,
         });
       } catch (error) {
         if (!(error instanceof AgentFailure)) throw error;
@@ -381,7 +387,12 @@ export class DesignExecutor implements StepExecutor {
       const content = canonicalJson(draft as unknown as JsonValue);
       // The call and its answer are kept together: a repetition of the step finds the answer.
       await cds.tx(async () => {
-        await INSERT.into(INVOCATIONS).entries(invocation('answered', spent));
+        await INSERT.into(INVOCATIONS).entries(
+          invocation('answered', {
+            ...spent,
+            reason: (answer.notes ?? []).join(' ').slice(0, 1000) || null,
+          }),
+        );
         await INSERT.into(ARTIFACTS).entries({
           ID: cds.utils.uuid(),
           ...at,

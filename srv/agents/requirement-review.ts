@@ -46,6 +46,11 @@ const INVOCATIONS = 'ecf.AgentInvocations';
 const ARTIFACTS = 'ecf.Artifacts';
 const PUBLICATIONS = 'ecf.Publications';
 const PROJECTS = 'ecf.Projects';
+/**
+ * How long a review may get, in tokens. While the agent looks things up, this much stays in
+ * reserve for its answer: findings with their places and reasons, not a short verdict.
+ */
+const REVIEW_ANSWER_TOKENS = 8000;
 
 const RESULT = 'requirement-review';
 /** The tag on every work item a run of ECF works on. */
@@ -505,6 +510,7 @@ export class RequirementReviewExecutor implements StepExecutor {
           costLimit,
           signal: request.signal,
           ...(tools ? { tools } : {}),
+          answerTokens: REVIEW_ANSWER_TOKENS,
         });
       } catch (error) {
         if (!(error instanceof AgentFailure)) throw error;
@@ -541,7 +547,12 @@ export class RequirementReviewExecutor implements StepExecutor {
       const content = canonicalJson(review as unknown as JsonValue);
       // The call and its result are kept together: there is no review without its record.
       await cds.tx(async () => {
-        await INSERT.into(INVOCATIONS).entries(invocation('answered', spent));
+        await INSERT.into(INVOCATIONS).entries(
+          invocation('answered', {
+            ...spent,
+            reason: (answer.notes ?? []).join(' ').slice(0, 1000) || null,
+          }),
+        );
         await INSERT.into(ARTIFACTS).entries({
           ID: cds.utils.uuid(),
           ...at,

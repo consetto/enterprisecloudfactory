@@ -7,12 +7,13 @@
  * a file of the repository, a log or a record. A key that is not tied to one workspace needs the
  * id of the workspace beside it, in ANTHROPIC_WORKSPACE_ID. Everything else is a setting under
  * `ecf.agents.claude`: the model, another address that speaks the same interface, the models a
- * declined request is passed on to, and prices.
+ * declined request is passed on to, prices, and how often a request the interface did not take
+ * is sent again (`retries`).
  */
 import { ClaudeAgent, type ClaudeSettings } from '@ecf/adapter-claude';
 import cds from '@sap/cds';
 
-type Settings = Omit<ClaudeSettings, 'apiKey' | 'fetch'>;
+type Settings = Omit<ClaudeSettings, 'apiKey' | 'fetch' | 'wait'>;
 
 interface Configuration {
   requires?: { claude?: { credentials?: { apiKey?: string } } };

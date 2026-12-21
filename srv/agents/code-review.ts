@@ -66,6 +66,11 @@ const INVOCATIONS = 'ecf.AgentInvocations';
 const ARTIFACTS = 'ecf.Artifacts';
 const PROJECTS = 'ecf.Projects';
 const LINKS = 'ecf.RunPullRequests';
+/**
+ * How long a review may get, in tokens. While the agent looks things up, this much stays in
+ * reserve for its answer: findings with their places and reasons, not a short verdict.
+ */
+const REVIEW_ANSWER_TOKENS = 8000;
 
 export const CODE_REVIEW = 'code-review';
 /** Said in the record of a review whose step names no design: for people, not for the agent. */
@@ -706,6 +711,7 @@ export class CodeReviewExecutor implements StepExecutor {
             costLimit,
             signal: request.signal,
             tools,
+            answerTokens: REVIEW_ANSWER_TOKENS,
           });
         } catch (error) {
           if (!(error instanceof AgentFailure)) throw error;
@@ -769,7 +775,13 @@ export class CodeReviewExecutor implements StepExecutor {
         const content = canonicalJson(record as unknown as JsonValue);
         // The call and its result are kept together: there is no review without its record.
         await cds.tx(async () => {
-          await INSERT.into(INVOCATIONS).entries(invocation('answered', spent));
+          // What happened on the way, such as a request that was sent again, stays with the call.
+          await INSERT.into(INVOCATIONS).entries(
+            invocation('answered', {
+              ...spent,
+              reason: (answer.notes ?? []).join(' ').slice(0, 1000) || null,
+            }),
+          );
           await INSERT.into(ARTIFACTS).entries({
             ID: cds.utils.uuid(),
             ...at,
