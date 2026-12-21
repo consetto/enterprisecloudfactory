@@ -32,6 +32,7 @@ import {
 import { readinessHandler } from './readiness.ts';
 import { fillListColumns } from './reading/reader.ts';
 import { GenerationExecutor } from './runner/generation.ts';
+import { runnerSettings } from './runner/settings.ts';
 import {
   isDevelopmentSignIn,
   refusedUnderDevelopmentSignIn,
@@ -226,6 +227,12 @@ cds.once('served', async () => {
   LOG.info('ECF works with repositories as an App', { provider: provider.label, readEvery: every });
   // Agents that generate work in jobs of the provider's pipeline (architecture, section 7.4).
   if (!stepExecutor('agent:runner')) setStepExecutor('agent:runner', new GenerationExecutor());
+  const runner = runnerSettings();
+  if (!runner.commit || !runner.checkCommit) {
+    LOG.warn(
+      'the commit of the pipeline of a job is not named (ecf.runner.commit, ecf.runner.checkCommit): ECF takes a result from any commit the caller on the default branch pins',
+    );
+  }
   if (every !== false) {
     await scheduleTask({
       service: 'RunTasks',

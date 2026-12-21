@@ -1,12 +1,15 @@
 /**
  * What the agent changed in the working copy, against the commit it was given.
  *
- * The change is read with an index of the job and without the configuration of the user or the
- * machine, so that neither a commit of the agent nor what it staged changes what is returned.
- * The configuration of the working copy itself is kept read-only by the sandbox.
+ * git is a program that does what its directory tells it: a filter named there is a command git
+ * runs for every file it adds. The change is therefore never read with the git directory of the
+ * working copy, which the agent had in its hands. It is read with a copy of that directory taken
+ * before the agent started, kept outside the working copy, and with the attributes of the commit
+ * instead of those in the files. So neither a commit of the agent, nor what it staged, nor what
+ * it wrote into `.git` or `.gitattributes` changes what is returned or what runs here.
  */
 import { spawnSync } from 'node:child_process';
-import { lstatSync, readFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   type ChangedFile,
@@ -37,33 +40,56 @@ function textOf(bytes: Uint8Array): string | undefined {
   }
 }
 
+/** The files of a git directory that say what git runs or how it converts files. */
+export const GIT_STEERING = ['config', 'config.worktree', 'hooks', 'info/attributes'] as const;
+
+/**
+ * Takes the copy of the git directory the change is read with later. Called before the agent
+ * starts, while the working copy is as the job checked it out.
+ *
+ * @param gitDirectory A path outside the working copy. What is there is replaced.
+ * @throws When the working copy has no git directory of its own.
+ */
+export function keepGitDirectory(work: string, gitDirectory: string): void {
+  const own = join(work, '.git');
+  if (!existsSync(own) || !lstatSync(own).isDirectory()) {
+    throw new Error('The working copy has no git directory of its own.');
+  }
+  rmSync(gitDirectory, { recursive: true, force: true });
+  cpSync(own, gitDirectory, { recursive: true });
+}
+
 /**
  * @param work The working copy.
  * @param head The commit the agent was given.
- * @param indexFile A path outside the working copy for the index of this reading.
+ * @param gitDirectory The copy `keepGitDirectory` took before the agent started.
  * @throws When git cannot be run or does not know the commit.
  */
-export function readChangeSet(work: string, head: string, indexFile: string): ChangeSet {
+export function readChangeSet(work: string, head: string, gitDirectory: string): ChangeSet {
   const env = {
     PATH: process.env.PATH ?? '',
     HOME: '/nonexistent',
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_CONFIG_SYSTEM: '/dev/null',
-    GIT_INDEX_FILE: indexFile,
+    GIT_ATTR_NOSYSTEM: '1',
     GIT_TERMINAL_PROMPT: '0',
+    GIT_OPTIONAL_LOCKS: '0',
   };
   const git = (...args: string[]): string => {
     const done = spawnSync(
       'git',
       [
+        `--git-dir=${gitDirectory}`,
+        `--work-tree=${work}`,
+        // The attributes of the commit, as the checkout applied them. A `.gitattributes` the
+        // agent wrote is a changed file and nothing more.
+        `--attr-source=${head}`,
         '-c',
         'core.hooksPath=/dev/null',
         '-c',
         'core.fsmonitor=false',
         '-c',
         'core.quotePath=false',
-        '-C',
-        work,
         ...args,
       ],
       { env, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 },

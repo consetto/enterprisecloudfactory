@@ -7,6 +7,11 @@
 #
 # The job writes nothing to the repository: its token only reads. The agent gets the model key
 # and nothing else.
+#
+# The model key is a secret of the environment "ecf-agent" of the repository, which only the
+# default branch may use. A workflow somebody pushes to another branch cannot read it. The key
+# is written to a file in a step of its own: the step program never has it in its environment,
+# and removes the file when the agent has ended.
 name: ecf-agent
 on:
   workflow_call:
@@ -28,22 +33,20 @@ on:
         required: true
         type: string
     secrets:
+      # The caller names them. The values are those of the environment of the job: a secret of
+      # the environment comes before one of the same name of the repository or organisation.
       ANTHROPIC_API_KEY:
         required: true
       ANTHROPIC_WORKSPACE_ID:
         required: false
 permissions: {}
-env:
-  # The agent product and the offline check, pinned. A change here is a new commit of this file,
-  # which the caller has to pin anew.
-  AGENT_VERSION: "2.1.337"
-  ABAPLINT_VERSION: "2.120.135"
 jobs:
   agent:
     # A machine that is created for this job and destroyed after it. The agent's sandbox does not
     # start in an ordinary container, so the job runs on the machine itself.
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    environment: ecf-agent
     permissions:
       contents: read
     steps:
@@ -83,10 +86,28 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap socat >/dev/null
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           if [ -e /etc/apparmor.d/bwrap-userns-restrict ]; then sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict; fi
-      - name: Agent product and offline check, pinned
+      - name: Agent product and offline check, as the lockfile beside the step program names them
+        # Every package is installed in the version and with the checksum of the lockfile, and
+        # no script of a package runs. The agent product puts its program in place with a script
+        # of its own, which is run here by name. A new version is a new lockfile, and so a new
+        # commit, which the caller has to pin anew.
         run: |
-          npm install -g --no-fund --no-audit --allow-scripts=@anthropic-ai/claude-code "@anthropic-ai/claude-code@$AGENT_VERSION" "@abaplint/cli@$ABAPLINT_VERSION" 2>&1 | tail -2
-          claude --version
+          tools="$RUNNER_TEMP/ecf-tools"
+          mkdir -p "$tools"
+          cp runner/.github/ecf/agent-tools/package.json runner/.github/ecf/agent-tools/package-lock.json "$tools/"
+          npm ci --prefix "$tools" --ignore-scripts --no-fund --no-audit 2>&1 | tail -2
+          (cd "$tools/node_modules/@anthropic-ai/claude-code" && node install.cjs)
+          echo "$tools/node_modules/.bin" >> "$GITHUB_PATH"
+          "$tools/node_modules/.bin/claude" --version
+      - name: Model key, in a file only the agent product reads
+        # After everything is installed, and in a step of its own: no other step has the key in
+        # its environment.
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          umask 077
+          mkdir -p "$RUNNER_TEMP/ecf/secret"
+          printf '%s' "$ANTHROPIC_API_KEY" > "$RUNNER_TEMP/ecf/secret/key"
       - name: Agent
         env:
           ECF_TASK: ${{ inputs.task }}
@@ -94,11 +115,13 @@ jobs:
           ECF_WORK: ${{ github.workspace }}/work
           ECF_GOVERNING: ${{ github.workspace }}/governing
           ECF_JOB: ${{ runner.temp }}/ecf
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           ANTHROPIC_WORKSPACE_ID: ${{ secrets.ANTHROPIC_WORKSPACE_ID }}
-        run: |
-          mkdir -p "$ECF_JOB"
-          node runner/.github/ecf/main.ts
+        run: node runner/.github/ecf/main.ts
+      - name: Remove the model key
+        # The step program removes it when the agent has ended. This is for a step program that
+        # did not get that far.
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/ecf/secret"
       - name: Store the result
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

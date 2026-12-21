@@ -1,0 +1,11 @@
+{
+  "name": "ecf-check-tools",
+  "version": "0.0.0",
+  "private": true,
+  "description": "What the unit test job of Enterprise Cloud Factory installs: the abaplint transpiler and its runtime, each in one exact version. The lockfile beside this file names every package they bring, with its checksum.",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@abaplint/runtime": "2.14.15",
+    "@abaplint/transpiler-cli": "2.14.15"
+  }
+}

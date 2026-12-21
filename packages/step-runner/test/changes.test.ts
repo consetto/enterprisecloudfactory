@@ -1,9 +1,18 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { readChangeSet } from '../src/changes.ts';
+import { keepGitDirectory, readChangeSet } from '../src/changes.ts';
 
 let root: string;
 let work: string;
@@ -18,7 +27,7 @@ const write = (path: string, content: string | Uint8Array) => {
   mkdirSync(join(work, path, '..'), { recursive: true });
   writeFileSync(join(work, path), content);
 };
-const read = () => readChangeSet(work, head, join(root, 'index'));
+const read = () => readChangeSet(work, head, join(root, 'git'));
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'ecf-changes-'));
@@ -32,6 +41,8 @@ beforeEach(() => {
   git('add', '-A');
   git('commit', '-q', '-m', 'base');
   head = git('rev-parse', 'HEAD');
+  // What the step program does before the agent starts.
+  keepGitDirectory(work, join(root, 'git'));
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
@@ -93,5 +104,60 @@ describe('what the agent changed in the working copy', () => {
     const change = read();
     expect(change.refused).toBe('The agent changed 301 files; a change may hold 300.');
     expect(change.changes).toEqual([]);
+  });
+
+  it('runs no command the agent named as a filter in the git directory of the working copy', () => {
+    const ran = join(root, 'ran');
+    appendFileSync(join(work, '.git/config'), `[filter "x"]\n\tclean = "touch '${ran}'; cat"\n`);
+    mkdirSync(join(work, '.git/info'), { recursive: true });
+    writeFileSync(join(work, '.git/info/attributes'), '* filter=x\n');
+    write('.gitattributes', '* filter=x\n');
+    write('src/zcl_a.clas.abap', 'CLASS zcl_a DEFINITION.\n  " changed\nENDCLASS.\n');
+    const change = read();
+    expect(existsSync(ran)).toBe(false);
+    expect(change.changes.map((entry) => entry.path)).toEqual([
+      '.gitattributes',
+      'src/zcl_a.clas.abap',
+    ]);
+  });
+
+  it('runs no hook and no file watcher the agent set up there', () => {
+    const ran = join(root, 'ran');
+    const program = join(work, '.git/hooks/watch');
+    mkdirSync(join(work, '.git/hooks'), { recursive: true });
+    writeFileSync(program, `#!/bin/sh\ntouch '${ran}'\n`, { mode: 0o755 });
+    appendFileSync(join(work, '.git/config'), `[core]\n\tfsmonitor = ${program}\n`);
+    write('src/zcl_a.clas.abap', 'CLASS zcl_a DEFINITION.\n  " changed\nENDCLASS.\n');
+    expect(read().changes.map((entry) => entry.path)).toEqual(['src/zcl_a.clas.abap']);
+    expect(existsSync(ran)).toBe(false);
+  });
+
+  it('reads files with the attributes of the commit, not with those the agent wrote', () => {
+    // The commit says that these files are text: a line end of Windows is no change then.
+    write('.gitattributes', '*.txt text\n');
+    write('src/windows.txt', 'one\ntwo\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'with attributes');
+    head = git('rev-parse', 'HEAD');
+    keepGitDirectory(work, join(root, 'git'));
+    write('src/windows.txt', 'one\r\ntwo\r\n');
+    expect(read().changes).toEqual([]);
+    // Taking the attribute away would make the file a change, and so hide nothing and add noise.
+    write('.gitattributes', '*.txt -text\n');
+    expect(read().changes.map((entry) => entry.path)).toEqual(['.gitattributes']);
+  });
+
+  it('is read the same when the agent took the git directory of the working copy away', () => {
+    write('src/zcl_a.clas.abap', 'CLASS zcl_a DEFINITION.\n  " changed\nENDCLASS.\n');
+    renameSync(join(work, '.git'), join(root, 'gone'));
+    expect(read().changes.map((entry) => entry.path)).toEqual(['src/zcl_a.clas.abap']);
+  });
+
+  it('is not read from a working copy whose git directory lies elsewhere', () => {
+    renameSync(join(work, '.git'), join(root, 'elsewhere'));
+    writeFileSync(join(work, '.git'), `gitdir: ${join(root, 'elsewhere')}\n`);
+    expect(() => keepGitDirectory(work, join(root, 'git2'))).toThrow(
+      'The working copy has no git directory of its own.',
+    );
   });
 });

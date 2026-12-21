@@ -91,6 +91,46 @@ export const THREATS: readonly Threat[] = [
         ),
       },
       {
+        attack:
+          'An agent that was talked into it names a program in the git directory of the working copy or in .gitattributes, which git would run when the step program reads the change: outside the sandbox, with the network',
+        refusedBy: [
+          ...proof(
+            `${STEP}/changes.test.ts`,
+            'runs no command the agent named as a filter in the git directory of the working copy',
+            'runs no hook and no file watcher the agent set up there',
+            'reads files with the attributes of the commit, not with those the agent wrote',
+          ),
+          ...proof(
+            `${STEP}/main.test.ts`,
+            'runs no command an agent named as a filter of git, and uses nothing of that run',
+            'uses nothing of a run in which the agent wrote a hook or attributes into the git directory',
+          ),
+          ...proof(
+            `${STEP}/agent.test.ts`,
+            'refuses the file tools a git directory, at the top of the working copy and below',
+          ),
+        ],
+      },
+      {
+        attack:
+          'The model key is read from the environment of the step program, or from its file after the agent has ended',
+        refusedBy: proof(
+          `${STEP}/main.test.ts`,
+          'lets the agent product fetch the model key from the file, and removes the file when the agent has ended',
+          'removes the key file also when the agent product broke off',
+          'does not start the agent when its own environment holds a key, under any of its names',
+          'hands the agent product no key and nothing else of the job in its environment',
+        ),
+      },
+      {
+        attack:
+          'A pipeline somebody pushes to a branch reads the model key, or another step of the agent job does',
+        refusedBy: proof(
+          `${UNIT}/pinned-actions.test.ts`,
+          'hand the model key to one step, which only writes it to its file, in a job of the environment of the key',
+        ),
+      },
+      {
         attack: 'A file the agent read pretends that the sandbox is broken',
         refusedBy: proof(
           `${STEP}/outcome.test.ts`,
@@ -136,6 +176,9 @@ export const THREATS: readonly Threat[] = [
           ...proof(`${INTEGRATION}/design.test.ts`, 'fails the step when the answer is no design'),
         ],
       },
+    ],
+    open: [
+      'That the file tools of the agent product cannot write into a git directory is asked of the product by a rule and was not tried on a runner; what ECF relies on is that the step program reads the change without that directory (code review of 2026-12-16, H-6).',
     ],
   },
   {
@@ -209,7 +252,8 @@ export const THREATS: readonly Threat[] = [
         ],
       },
       {
-        attack: 'A pipeline other than the pinned one produces the result',
+        attack:
+          'A pipeline other than the pinned one produces the result, or one of the same name in another repository',
         refusedBy: [
           ...proof(
             `${INTEGRATION}/generation.test.ts`,
@@ -489,6 +533,7 @@ export const THREATS: readonly Threat[] = [
     ],
     open: [
       'The secret store of the platform (SAP Credential Store, or a user-provided service) is not connected: until the deployment the keys come from the environment of the process.',
+      'That the model key of the agent job belongs to an environment only the default branch may use is a setting at the git provider: the guide for the repository says it, no test of ECF proves it. Whoever may start pipelines of the repository by hand can still hand the agent a task of their own and so spend the key; a workspace of its own with a spending limit bounds that (code review of 2026-12-16, H-9).',
     ],
   },
   {
@@ -592,6 +637,14 @@ export const THREATS: readonly Threat[] = [
         ],
       },
       {
+        attack:
+          'A package the agent job installs brings another version of a package it builds on, or runs a script while it is installed',
+        refusedBy: proof(
+          `${UNIT}/pinned-actions.test.ts`,
+          'install packages only from a lockfile that names each with its checksum, and run no script of a package',
+        ),
+      },
+      {
         attack: 'The version tag of an action a pipeline uses is moved to other code',
         refusedBy: [
           ...proof(
@@ -602,7 +655,7 @@ export const THREATS: readonly Threat[] = [
       },
     ],
     open: [
-      'The image of the step runner, pinned by digest, is not built: jobs install the agent product at a version the pipeline names.',
+      'The image of the step runner, pinned by digest, is not built: jobs install the agent product and the tools of the checks from a lockfile beside the step program, and the tools of the sandbox from the package archive of the runner.',
       'A bill of materials and provenance for a release are not produced.',
     ],
   },

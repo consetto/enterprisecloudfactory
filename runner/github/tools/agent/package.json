@@ -1,0 +1,11 @@
+{
+  "name": "ecf-agent-tools",
+  "version": "0.0.0",
+  "private": true,
+  "description": "What the agent job of Enterprise Cloud Factory installs: the agent product and the offline check, each in one exact version. The lockfile beside this file names every package they bring, with its checksum.",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@abaplint/cli": "2.120.135",
+    "@anthropic-ai/claude-code": "2.1.337"
+  }
+}

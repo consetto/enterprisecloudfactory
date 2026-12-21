@@ -718,6 +718,19 @@ describe('what ECF does not take from a job', () => {
     expect(moving.reason).toContain('by a name that can move, not by its commit');
     const none = await ended(good, { called: [] });
     expect(none.reason).toContain('it did not call ecf-agent.yml');
+    // A file of the same name, pinned by its commit, in a repository somebody else writes to.
+    const elsewhere = await ended(good, {
+      called: [
+        {
+          pipeline: 'someone/else/.github/workflows/ecf-agent.yml',
+          commit: 'f'.repeat(40),
+          pinned: true,
+        },
+      ],
+    });
+    expect(elsewhere.reason).toContain(
+      `it called someone/else/.github/workflows/ecf-agent.yml, and ECF takes ecf-agent.yml from ${REPOSITORY} only`,
+    );
     const branch = await ended(good, { branch: 'feature/own-pipeline' });
     expect(branch.reason).toContain('the pipeline of the branch feature/own-pipeline, not of main');
     const event = await ended(good, { event: 'push' });

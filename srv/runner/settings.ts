@@ -9,6 +9,11 @@ export interface RunnerSettings {
   readonly pipeline: string;
   /** The file of the agent pipeline that pipeline calls, pinned by commit. */
   readonly agentPipeline: string;
+  /**
+   * The repository that holds the pipelines the callers call, for an organisation that keeps
+   * them in one place. When not set, each repository holds its own.
+   */
+  readonly repository?: string;
   /** The commit of the agent pipeline this installation expects. Any pinned commit when not set. */
   readonly commit?: string;
   /** The model the agent is started with. */
@@ -28,6 +33,7 @@ export function runnerSettings(): RunnerSettings {
     model: configured.model ?? 'claude-sonnet-5-5',
     checkPipeline: configured.checkPipeline ?? 'ecf-check-dispatch.yml',
     checkJobPipeline: configured.checkJobPipeline ?? 'ecf-check.yml',
+    ...(configured.repository ? { repository: configured.repository } : {}),
     ...(configured.commit ? { commit: configured.commit } : {}),
     ...(configured.checkCommit ? { checkCommit: configured.checkCommit } : {}),
   };

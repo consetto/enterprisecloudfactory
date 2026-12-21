@@ -13,7 +13,12 @@
  *   ECF_HEAD       the commit the agent works on
  *   ECF_GOVERNING  the folder with the governing files; may hold abaplint.json
  *   ECF_JOB        a folder of this job outside the working copy
- *   ANTHROPIC_API_KEY, and ANTHROPIC_WORKSPACE_ID for a key that names no workspace
+ *   ANTHROPIC_WORKSPACE_ID  for a key that names no workspace
+ *
+ * The model key is not in the environment. An earlier step of the job wrote it to the file
+ * `secret/key` in ECF_JOB, which only the agent product reads, through its helper. This program
+ * never reads the key, refuses to run with a key in its environment, and removes the file as
+ * soon as the agent has ended: before it reads the change with git, and before any later step.
  *
  * The program ends with 0 whenever it wrote a result, also for a run that failed: how the run
  * ended is in the result. It ends with 1 when it could not write one.
@@ -26,12 +31,13 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { agentArguments, agentEnvironment, agentSettings, type JobPaths } from './agent.ts';
-import { type ChangeSet, readChangeSet } from './changes.ts';
+import { type ChangeSet, GIT_STEERING, keepGitDirectory, readChangeSet } from './changes.ts';
 import {
   type AgentTask,
   decodeTask,
@@ -44,6 +50,8 @@ import {
 import { judgeEnding, readTranscript, usageOf } from './outcome.ts';
 
 const PRODUCT = 'Claude Code';
+/** The names a model key has in an environment. None of them may be set for this program. */
+const KEY_NAMES = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'] as const;
 
 function need(name: string): string {
   const value = process.env[name];
@@ -189,9 +197,12 @@ async function main(): Promise<number> {
     home: join(job, 'home'),
     bin: join(job, 'bin'),
   };
-  for (const folder of [out, paths.secret, paths.home, paths.bin]) {
+  for (const folder of [out, paths.home, paths.bin]) {
     mkdirSync(folder, { recursive: true });
   }
+  /** The model key is on the machine only while the agent needs it. */
+  const removeKey = () => rmSync(paths.secret, { recursive: true, force: true });
+  const gitDirectory = join(job, 'git');
 
   const version =
     spawnSync('claude', ['--version'], { encoding: 'utf8' }).stdout?.trim().split(' ')[0] ?? '';
@@ -246,12 +257,24 @@ async function main(): Promise<number> {
       return write('failed', `The working copy is not at the commit ${head.slice(0, 10)}.`);
     }
     if (version === '') return write('failed', 'The agent product is not installed on the runner.');
-    const key = process.env.ANTHROPIC_API_KEY ?? '';
-    if (key === '') return write('failed', 'The job has no model key.');
+    if (KEY_NAMES.some((name) => (process.env[name] ?? '') !== '')) {
+      return write(
+        'failed',
+        'The job hands the model key to the step program in its environment. The key belongs in the file only the agent product reads; the workflow of the job has to be the one ECF delivers.',
+      );
+    }
+    if (!existsSync(paths.keyFile) || statSync(paths.keyFile).size === 0) {
+      return write('failed', 'The job has no model key.');
+    }
+    chmodSync(paths.secret, 0o700);
+    chmodSync(paths.keyFile, 0o600);
     const fault = sandboxFault();
     if (fault !== null) return write('no-sandbox', fault);
 
-    writeFileSync(paths.keyFile, key, { mode: 0o600 });
+    // The change is read later with this copy, not with what the agent leaves in `.git`.
+    keepGitDirectory(work, gitDirectory);
+    const steering = GIT_STEERING.map((name) => join(work, '.git', name));
+    const steeredBy = fingerprint(steering);
     writeFileSync(paths.roleFile, task.role);
     writeFileSync(paths.settingsFile, JSON.stringify(agentSettings(task, paths), null, 1));
     const watched = [
@@ -262,7 +285,12 @@ async function main(): Promise<number> {
     ];
     const before = fingerprint(watched);
 
-    const ended = await runAgent(task, paths);
+    let ended: Ended;
+    try {
+      ended = await runAgent(task, paths);
+    } finally {
+      removeKey();
+    }
     writeFileSync(join(out, TRANSCRIPT_FILE), ended.output);
     const transcript = readTranscript(ended.output);
     const seconds = Math.round((Date.now() - started) / 1000);
@@ -276,11 +304,18 @@ async function main(): Promise<number> {
       state = 'sandbox-broken';
       reason =
         'Files outside the working copy changed while the agent ran. The sandbox did not hold; nothing of the run is used.';
+    } else if (fingerprint(steering) !== steeredBy) {
+      // Neither the agent's commands nor its file tools may write what tells git which programs
+      // to run. This program does not read the change with it, so nothing ran; the run is not
+      // used all the same.
+      state = 'sandbox-broken';
+      reason =
+        'The settings of git in the working copy changed while the agent ran (its configuration, hooks or attributes under .git). Nothing of the run is used.';
     }
 
     let change: ChangeSet | undefined;
     try {
-      change = readChangeSet(work, head, join(job, 'change-index'));
+      change = readChangeSet(work, head, gitDirectory);
     } catch (error) {
       notes.push(`The change could not be read: ${(error as Error).message}`);
       if (state === 'completed') {
@@ -306,6 +341,8 @@ async function main(): Promise<number> {
     });
   } catch (error) {
     return write('failed', `The step program failed: ${(error as Error).message.slice(0, 300)}`);
+  } finally {
+    removeKey();
   }
 }
 

@@ -38,7 +38,14 @@ describe('how the agent product is started in a job', () => {
       filesystem: { denyRead: ['/job/secret'] },
     });
     expect(settings.apiKeyHelper).toBe("cat '/job/secret/it'\\''s key'");
-    expect(settings.permissions.deny).toEqual(['WebFetch', 'WebSearch']);
+    expect(settings.permissions.deny).toContain('WebFetch');
+    expect(settings.permissions.deny).toContain('WebSearch');
+    expect(settings.permissions.deny).toContain('Read(//job/secret/**)');
+  });
+
+  it('refuses the file tools a git directory, at the top of the working copy and below', () => {
+    const { permissions } = agentSettings(task(), paths) as { permissions: { deny: string[] } };
+    expect(permissions.deny).toContain('Edit(**/.git/**)');
   });
 
   it('lets any command run in the sandbox, and edits only inside the working copy', () => {

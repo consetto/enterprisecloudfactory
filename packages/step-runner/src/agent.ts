@@ -8,7 +8,8 @@
  *     skills, commands or project instructions of it are loaded;
  *   - commands run in the sandbox of the product, which lets them write into the working copy
  *     only and gives them no network; the product refuses to start without it;
- *   - the tools that read and edit files work inside the working copy only;
+ *   - the tools that read and edit files work inside the working copy only, and there not in a
+ *     git directory: what stands in `.git` tells git which programs to run;
  *   - the model key is not in the environment: the product fetches it through a helper from a
  *     file, and the sandbox hides the folder of that file from commands;
  *   - nobody answers questions: what would need a permission is refused.
@@ -66,7 +67,10 @@ export function agentSettings(task: AgentTask, paths: JobPaths): Record<string, 
     permissions: {
       // Editing inside the working copy. A permission for all paths would reach outside it.
       allow: [...commands, 'Edit(./**)'],
-      deny: ['WebFetch', 'WebSearch'],
+      // A refusal comes before a permission. The rule for editing holds for every tool that
+      // writes files; a path with two slashes in front is one of the machine, not of the
+      // working copy.
+      deny: ['WebFetch', 'WebSearch', 'Edit(**/.git/**)', `Read(/${paths.secret}/**)`],
     },
   };
 }

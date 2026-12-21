@@ -240,8 +240,9 @@ per project, on that page.
    request only from an account it knows as a person with the role Reviewer. The number of an
    account is shown at `https://api.github.com/users/<login>` as `id`.
 6. **Prepare the repository.** On its default branch:
-   - the pipelines and the step programs, as `runner/github/README.md` of ECF says, with the
-     model key as the Actions secret `ANTHROPIC_API_KEY`;
+   - the pipelines, the step programs and the lockfiles of their tools, as
+     `runner/github/README.md` of ECF says, with the model key as the secret `ANTHROPIC_API_KEY`
+     of the environment `ecf-agent`, which only the default branch may use;
    - the manifest `.ecf/manifest.yaml`, which names the package of the repository in the systems
      (README of ECF, "the manifest");
    - optionally the project's own copies of the process templates under `.ecf/templates/`. Without

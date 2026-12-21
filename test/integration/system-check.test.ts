@@ -640,6 +640,9 @@ describe('a system check in the development system', () => {
     );
     expect((await kept(at.run.ID))[1].transport).toBe(record.transport);
     expect(development.requests.size).toBe(1);
+    // The step reports its check after the deployment. Wait for the run to rest, so that the
+    // report does not arrive in the test that follows.
+    await runOf(at.item, 'awaiting-decision');
   });
 
   it('sets the feature of the run to in implementation once its code is on a transport request', async () => {
@@ -718,6 +721,9 @@ describe('a system check in the development system', () => {
       'the note of the second deployment',
     );
     expect(port.features.get(feature)?.status).toBe('CREATED');
+    // The step reports its check after the deployment. Wait for the run to rest, so that the
+    // report does not arrive in the test that follows.
+    await runOf(at.item, 'awaiting-decision');
   });
 
   it('deploys the commit people approved and merged, after the approval, on a transport request', async () => {

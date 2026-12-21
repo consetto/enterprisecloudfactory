@@ -4,7 +4,7 @@
 # the check workflow pinned by commit: ECF takes a result only from a run that did so.
 #
 # Replace the commit after "@" below with the commit of ecf-check.yml you install, and again
-# whenever ecf-check.yml or the step program under .github/ecf changes.
+# whenever ecf-check.yml or what lies under .github/ecf changes.
 name: ecf-check-dispatch
 run-name: ECF unit tests ${{ inputs.key }}
 on:

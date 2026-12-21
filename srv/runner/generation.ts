@@ -502,10 +502,35 @@ export interface RunnerJobsRead {
   abandoned: number;
 }
 
+/** The pipelines of one kind of job: the caller ECF starts, and what it has to have called. */
+interface ExpectedPipelines {
+  readonly pipeline: string;
+  readonly agentPipeline: string;
+  /** The repository that holds the called pipeline. */
+  readonly repository: string;
+  readonly commit?: string;
+}
+
+/**
+ * What the run called of the pipeline ECF expects: the file of that name in that repository. A
+ * file of the same name in another repository is another pipeline.
+ */
+function calledPipeline(
+  run: PipelineRun,
+  expected: ExpectedPipelines,
+): PipelineRun['called'][number] | undefined {
+  const from = `${expected.repository.toLowerCase()}/`;
+  return run.called.find(
+    (entry) =>
+      entry.pipeline.toLowerCase().startsWith(from) &&
+      entry.pipeline.endsWith(`/${expected.agentPipeline}`),
+  );
+}
+
 /** Why ECF takes no result from this run of a pipeline, or nothing. */
 function distrust(
   run: PipelineRun,
-  settings: { readonly pipeline: string; readonly agentPipeline: string; readonly commit?: string },
+  settings: ExpectedPipelines,
   defaultBranch: string,
 ): string | undefined {
   if (run.event !== 'workflow_dispatch') {
@@ -517,8 +542,15 @@ function distrust(
   if (run.branch !== defaultBranch) {
     return `it ran the pipeline of the branch ${run.branch}, not of ${defaultBranch}`;
   }
-  const called = run.called.find((entry) => entry.pipeline.endsWith(`/${settings.agentPipeline}`));
-  if (!called) return `it did not call ${settings.agentPipeline}`;
+  const called = calledPipeline(run, settings);
+  if (!called) {
+    const elsewhere = run.called.find((entry) =>
+      entry.pipeline.endsWith(`/${settings.agentPipeline}`),
+    );
+    return elsewhere
+      ? `it called ${elsewhere.pipeline}, and ECF takes ${settings.agentPipeline} from ${settings.repository} only`
+      : `it did not call ${settings.agentPipeline}`;
+  }
   if (!called.pinned) {
     return `it called ${settings.agentPipeline} by a name that can move, not by its commit`;
   }
@@ -635,19 +667,26 @@ async function takeJob(
 
   const where = run.url === '' ? '' : ` See ${run.url}`;
   // Each kind of job has its pipeline, and the pipeline it calls pinned by commit.
-  const pipelines =
+  const from = { repository: settings.repository ?? job.repository };
+  const pipelines: ExpectedPipelines =
     job.kind === 'unit-tests'
       ? {
           pipeline: settings.checkPipeline,
           agentPipeline: settings.checkJobPipeline,
+          ...from,
           ...(settings.checkCommit ? { commit: settings.checkCommit } : {}),
         }
-      : settings;
+      : {
+          pipeline: settings.pipeline,
+          agentPipeline: settings.agentPipeline,
+          ...from,
+          ...(settings.commit ? { commit: settings.commit } : {}),
+        };
   const doubt = distrust(run, pipelines, (await repository.info()).defaultBranch);
   if (doubt !== undefined) {
     return fail(`ECF takes no result from the run ${run.id} of the pipeline: ${doubt}.${where}`);
   }
-  const called = run.called.find((entry) => entry.pipeline.endsWith(`/${pipelines.agentPipeline}`));
+  const called = calledPipeline(run, pipelines);
 
   let files: ReadonlyMap<string, Uint8Array> | null;
   try {
