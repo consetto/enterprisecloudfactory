@@ -74,6 +74,36 @@ entity Projects {
       repository  : String(200);
       /** The branch governing files are read from and pull requests go to: the default branch of the repository when it was connected. */
       branch      : String(200);
+      /** When the team of the project was last read from Cloud ALM in full (NFR-01, D30). */
+      teamReadAt  : Timestamp;
+      /** Why the last reading of the team failed, or nothing. The team read before it stays. */
+      teamProblem : String(500);
+}
+
+/**
+ * The people of the team of a project in Cloud ALM, as ECF read them last (NFR-01, D30). Who
+ * is here reaches the project in ECF, whatever role they hold in the team. Personal data.
+ */
+entity ProjectTeamMembers {
+  key project : Association to Projects;
+      /** The email address of the person as Cloud ALM gives it, in lower case. */
+  key person  : String(255);
+      readAt  : Timestamp not null;
+}
+
+/**
+ * What a system admin decided about the reach of one person into one project, against or
+ * beside the team of Cloud ALM (D30): `granted` to a person who is not in the team, `refused`
+ * to one who is. Personal data.
+ */
+entity ProjectAccessOverrides {
+  key project : Association to Projects;
+      /** The email address or the name of the sign-in, in lower case. */
+  key person  : String(255);
+      /** `granted` or `refused`. */
+      access  : String(10)  not null;
+      setAt   : Timestamp   not null;
+      setBy   : String(255) not null;
 }
 
 /**

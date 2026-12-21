@@ -9,6 +9,7 @@ import {
   type WorkItemKind,
 } from '@ecf/core';
 import cds from '@sap/cds';
+import { guardProjects, projectsOf, reaches, reachOf } from '../access/project-access.ts';
 import { recordAuditEvent } from '../audit/audit-store.ts';
 import {
   attachNamedPullRequests,
@@ -77,6 +78,9 @@ function projectAskedFor(query: unknown): string | undefined {
 
 export class RunService extends cds.ApplicationService {
   override init() {
+    // Before anything else: nobody reads or does anything in a project they do not reach.
+    guardProjects(this);
+
     // Read through the service, so that the answer holds what the views need of a run.
     const answer = (ID: string) =>
       this.run(cds.ql.SELECT.one.from('RunService.Runs').where({ ID }));
@@ -90,17 +94,27 @@ export class RunService extends cds.ApplicationService {
       notifyFailed: settings.notify.failed,
       notifyDue: settings.notify.due,
     });
-    this.on('me', async (req) => ({
-      id: req.user.id,
-      roles: ROLE_NAMES.filter((role) => req.user.is(role)),
-      ...flat(await settingsOf(req.user.id)),
-    }));
+    this.on('me', async (req) => {
+      const settings = flat(await settingsOf(req.user.id));
+      // A project the person chose and no longer reaches counts as none.
+      const reach = await reachOf(req.user);
+      return {
+        id: req.user.id,
+        roles: ROLE_NAMES.filter((role) => req.user.is(role)),
+        ...settings,
+        project: reaches(reach, settings.project) ? settings.project : null,
+      };
+    });
 
     this.on('saveSettings', async (req) => {
-      const kept = await saveSettings(
-        req.user.id,
-        req.data as { theme: unknown; project: unknown },
-      );
+      const wanted = req.data as { theme: unknown; project: unknown };
+      if (typeof wanted.project === 'string' && wanted.project !== '') {
+        // Said as for a project that is not there: which projects exist is not for everybody.
+        if (!reaches(await reachOf(req.user), wanted.project)) {
+          return req.reject(400, 'There is no such project connected to this installation.');
+        }
+      }
+      const kept = await saveSettings(req.user.id, wanted);
       if ('problem' in kept) return req.reject(400, kept.problem);
       return flat(kept);
     });
@@ -109,11 +123,11 @@ export class RunService extends cds.ApplicationService {
     this.on('notificationsSeen', (req) => markNotificationsSeen(this, req.user));
 
     this.on('overview', async (req) => {
-      const project = projectScope(req);
+      const projects = projectsOf(await reachOf(req.user), projectScope(req));
       const [runs, requirements, features] = await Promise.all([
-        overviewFor(req.user, project),
-        requirementNumbers(project),
-        featureNumbers(project),
+        overviewFor(req.user, projects),
+        requirementNumbers(projects),
+        featureNumbers(projects),
       ]);
       return { ...runs, ...requirements, ...features };
     });
@@ -228,6 +242,9 @@ export class RunService extends cds.ApplicationService {
       if (project === undefined) {
         return req.reject(400, 'The open pull requests are read for one project: filter by it.');
       }
+      // Nothing is asked of the git provider for a project the person does not reach; the
+      // read then finds no row.
+      if (!reaches(await reachOf(req.user), project)) return;
       const provider = gitProvider();
       if (!provider) return req.reject(503, 'No connection to a git provider is configured.');
       try {

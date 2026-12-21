@@ -141,6 +141,14 @@ export interface WorkItemPort {
   findProject(projectId: string): Promise<WorkItemProject | undefined>;
 
   /**
+   * The people of the team of a project, whatever their role in it: their email addresses in
+   * lower case, each once. ECF lets these people see the project (NFR-01, D30).
+   *
+   * @throws When the system does not answer or does not show the team: nobody is not the answer.
+   */
+  teamOf(projectId: string): Promise<readonly string[]>;
+
+  /**
    * The work items of one kind in a project that changed after a point in time.
    *
    * @param since A change time as the system writes it. Without it, all work items of the kind.

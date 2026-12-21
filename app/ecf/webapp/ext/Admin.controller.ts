@@ -1,13 +1,18 @@
 import type ResourceBundle from 'sap/base/i18n/ResourceBundle';
 import PageController from 'sap/fe/core/PageController';
 import Button from 'sap/m/Button';
+import Column from 'sap/m/Column';
+import ColumnListItem from 'sap/m/ColumnListItem';
 import Dialog from 'sap/m/Dialog';
+import HBox from 'sap/m/HBox';
 import Input from 'sap/m/Input';
 import Label from 'sap/m/Label';
 import MessageBox from 'sap/m/MessageBox';
 import MessageToast from 'sap/m/MessageToast';
 import MultiComboBox from 'sap/m/MultiComboBox';
+import ObjectStatus from 'sap/m/ObjectStatus';
 import Select from 'sap/m/Select';
+import Table from 'sap/m/Table';
 import Text from 'sap/m/Text';
 import VBox from 'sap/m/VBox';
 import type Event from 'sap/ui/base/Event';
@@ -40,6 +45,17 @@ interface Project {
   branch?: string | null;
   sapSystem?: string | null;
   sandboxSystem?: string | null;
+  teamReadAt?: string | null;
+  teamProblem?: string | null;
+}
+/** One person and one project, as the backend says who reaches it. */
+interface AccessRow {
+  person: string;
+  team: boolean;
+  decided: 'granted' | 'refused' | null;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  reaches: boolean;
 }
 interface Cursor {
   project_ID: string;
@@ -192,7 +208,9 @@ export default class AdminController extends PageController {
           ? this.list<Project & { active: boolean }>(ADMIN, 'Projects?$orderby=name').then((all) =>
               all.filter((project) => project.active),
             )
-          : this.list<Project>(RUN, 'Projects?$orderby=name'),
+          : // A process admin manages the templates of every project, also of those whose
+            // content they do not see.
+            this.list<Project>(TEMPLATE, 'Projects?$orderby=name'),
         isAdmin ? this.list<Cursor>(ADMIN, 'ReadingStatus') : [],
         isAdmin ? this.list<Account>(ADMIN, 'GitAccounts?$orderby=login') : [],
         isAdmin
@@ -268,6 +286,12 @@ export default class AdminController extends PageController {
           ? this.text('adminReadAt', this.when(last))
           : this.text('adminNotReadYet'),
       readingState: failed ? 'Error' : last ? 'Success' : 'None',
+      accessText: project.teamProblem
+        ? this.text('adminTeamFailed', project.teamProblem)
+        : project.teamReadAt
+          ? this.text('adminTeamReadAt', this.when(project.teamReadAt))
+          : this.text('adminTeamNotRead'),
+      accessState: project.teamProblem ? 'Error' : project.teamReadAt ? 'None' : 'Warning',
     };
   }
 
@@ -602,6 +626,148 @@ export default class AdminController extends PageController {
       async () => {
         MessageToast.show(this.text('adminActivated', template.getSelectedKey()));
       },
+    );
+  }
+
+  /**
+   * Who reaches a project (NFR-01, D30): the people of its team in Cloud ALM and those the
+   * system admin decided about, with what to grant, refuse and take back.
+   */
+  onAccess(event: Event): void {
+    const project = this.rowOf(event);
+    const at = `Projects('${project.ID}')/`;
+    const model = new JSONModel({ rows: [] });
+    const show = (rows: AccessRow[]) =>
+      model.setProperty(
+        '/rows',
+        rows.map((row) => ({
+          ...row,
+          fromText: [
+            row.team ? this.text('adminAccessTeam') : '',
+            row.decided === 'granted'
+              ? this.text('adminAccessGranted', row.decidedBy ?? '', this.when(row.decidedAt))
+              : row.decided === 'refused'
+                ? this.text('adminAccessRefused', row.decidedBy ?? '', this.when(row.decidedAt))
+                : '',
+          ]
+            .filter((part) => part !== '')
+            .join('; '),
+          reachesText: this.text(row.reaches ? 'adminAccessYes' : 'adminAccessNo'),
+          reachesState: row.reaches ? 'Success' : 'Error',
+          // Somebody of the team can be refused; a decision can be taken back.
+          canRefuse: row.decided === null,
+          canLeave: row.decided !== null,
+        })),
+      );
+    const personOf = (pressed: Event) => {
+      const row = (pressed.getSource() as Control).getBindingContext('access')?.getObject();
+      return (row as AccessRow | undefined)?.person ?? '';
+    };
+    /** Does something at the backend and shows who reaches the project after it. */
+    const act = async (path: string, body: object = {}): Promise<boolean> => {
+      dialog.setBusy(true);
+      try {
+        const answer = await call.post(ADMIN, `${at}${path}`, body);
+        if (!answer.ok) {
+          MessageBox.error((await call.problemOf(answer)) ?? this.text('adminRefused'));
+          return false;
+        }
+        show(await this.list<AccessRow>(ADMIN, `${at}access()`));
+        return true;
+      } catch {
+        MessageBox.error(this.text('adminRefused'));
+        return false;
+      } finally {
+        dialog.setBusy(false);
+      }
+    };
+    const person = new Input({ placeholder: plain(this.text('adminAccessNew')), width: '100%' });
+    const table = new Table({
+      fixedLayout: false,
+      noDataText: plain(this.text('adminAccessNobody')),
+      columns: [
+        new Column({ header: new Text({ text: plain(this.text('adminAccessPerson')) }) }),
+        new Column({ header: new Text({ text: plain(this.text('adminAccessFrom')) }) }),
+        new Column({ header: new Text({ text: plain(this.text('adminAccessReaches')) }) }),
+        new Column({ hAlign: 'End' }),
+      ],
+      items: {
+        path: 'access>/rows',
+        template: new ColumnListItem({
+          vAlign: 'Middle',
+          cells: [
+            new Text({ text: '{access>person}' }),
+            new Text({ text: '{access>fromText}' }),
+            new ObjectStatus({ text: '{access>reachesText}', state: '{access>reachesState}' }),
+            new HBox({
+              justifyContent: 'End',
+              items: [
+                new Button({
+                  text: plain(this.text('adminAccessRefuse')),
+                  type: 'Transparent',
+                  visible: '{access>canRefuse}',
+                  press: (pressed: Event) =>
+                    void act('refuseAccess', { person: personOf(pressed) }),
+                }),
+                new Button({
+                  text: plain(this.text('adminAccessLeave')),
+                  tooltip: plain(this.text('adminAccessLeaveTip')),
+                  type: 'Transparent',
+                  visible: '{access>canLeave}',
+                  press: (pressed: Event) =>
+                    void act('leaveAccessToTeam', { person: personOf(pressed) }),
+                }),
+              ],
+            }),
+          ],
+        }),
+      },
+    });
+    const dialog = new Dialog({
+      title: this.text('adminAccess'),
+      contentWidth: '44rem',
+      content: [
+        new VBox({
+          items: [
+            this.about(project.name),
+            new Text({ text: plain(this.text('adminAccessHelp')) }).addStyleClass(
+              'sapUiTinyMarginBottom',
+            ),
+            table,
+            new HBox({
+              alignItems: 'Center',
+              items: [
+                person,
+                new Button({
+                  text: plain(this.text('adminAccessGrant')),
+                  press: async () => {
+                    if (await act('grantAccess', { person: person.getValue().trim() })) {
+                      person.setValue('');
+                    }
+                  },
+                }).addStyleClass('sapUiTinyMarginBegin'),
+              ],
+            }).addStyleClass('sapUiSmallMarginTop'),
+          ],
+        }).addStyleClass('sapUiSmallMargin'),
+      ],
+      buttons: [
+        new Button({
+          text: plain(this.text('adminAccessReadTeam')),
+          press: () => void act('readTeam'),
+        }),
+        new Button({ text: this.text('close'), press: () => dialog.close() }),
+      ],
+      afterClose: () => {
+        dialog.destroy();
+        void this.load();
+      },
+    });
+    dialog.setModel(model, 'access');
+    this.getView()?.addDependent(dialog);
+    dialog.open();
+    void this.list<AccessRow>(ADMIN, `${at}access()`).then(show, () =>
+      MessageBox.error(this.text('adminRefused')),
     );
   }
 

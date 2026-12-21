@@ -588,6 +588,7 @@ describe('the UI of ECF in a browser', () => {
     const projectId = '00000000-0000-0000-0014-000000000099';
     // A name with braces: text from Cloud ALM that a page must show as text, wherever it is.
     port.projects.set(projectId, { id: projectId, name: 'Orders {2027}' });
+    port.teams.set(projectId, ['lead@example.com', 'tester{1}@example.com']);
     await page.getByRole('button', { name: 'Connect project' }).click();
     const dialog = page.locator('.sapMDialog');
     await dialog.locator('input').fill('not-a-project');
@@ -610,6 +611,44 @@ describe('the UI of ECF in a browser', () => {
       .waitFor();
     await page.locator('.sapMMessageBoxInfo').getByRole('button').first().click();
     await row.getByText(`${REPOSITORY}, pull requests go to main`).waitFor();
+
+    // Who sees the project: its team of Cloud ALM, read when it was connected, and whom the
+    // system admin decides about.
+    await row.getByText(/Team of Cloud ALM read/).waitFor();
+    await row.getByRole('button').click();
+    await page.locator('.sapMMenu, .sapUiMnu').getByText('People', { exact: true }).click();
+    const people = page.locator('.sapMDialog');
+    const person = (name: string) => people.locator('tr').filter({ hasText: name });
+    await person('lead@example.com').getByText('Team of Cloud ALM').waitFor();
+    await person('lead@example.com').getByText('Yes', { exact: true }).waitFor();
+    // An address with braces is shown as it is.
+    await person('tester{1}@example.com').waitFor();
+    // Granted to somebody no team names, refused to somebody of the team, and taken back.
+    await people.locator('input').fill('Guest@Example.com');
+    await people.getByRole('button', { name: 'Grant' }).click();
+    await person('guest@example.com')
+      .getByText(/Granted by system-admin/)
+      .waitFor();
+    await person('lead@example.com').getByRole('button', { name: 'Refuse' }).click();
+    await person('lead@example.com')
+      .getByText(/Refused by system-admin/)
+      .waitFor();
+    await person('lead@example.com').getByText('No', { exact: true }).waitFor();
+    await person('lead@example.com').getByRole('button', { name: 'Take back' }).click();
+    await person('lead@example.com').getByText('Yes', { exact: true }).waitFor();
+    await person('guest@example.com').getByRole('button', { name: 'Take back' }).click();
+    await person('guest@example.com').waitFor({ state: 'detached' });
+    // What ECF refuses, it says.
+    await people.locator('input').fill('two words');
+    await people.getByRole('button', { name: 'Grant' }).click();
+    await page.locator('.sapMMessageBoxError').waitFor();
+    await page.locator('.sapMMessageBoxError').getByRole('button').first().click();
+    // The team is read again when asked.
+    port.teams.set(projectId, ['lead@example.com']);
+    await people.getByRole('button', { name: 'Read team now' }).click();
+    await person('tester{1}@example.com').waitFor({ state: 'detached' });
+    await people.getByRole('button', { name: 'Close' }).click();
+    await people.waitFor({ state: 'detached' });
 
     // Whose approval counts in a pull request.
     await page.getByRole('button', { name: 'Add account' }).click();

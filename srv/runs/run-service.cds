@@ -3,7 +3,9 @@ using {ecf} from '../../db/schema';
 /**
  * Runs for the people who follow and steer them (requirements 7.3).
  *
- * Everyone with a role of ECF reads. Those whose turn it is steer a run: requirement engineers
+ * Everyone with a role of ECF reads, in the projects they reach: those whose team in Cloud ALM
+ * names them, or that a system admin granted them (NFR-01, D30; `srv/access`). A system admin
+ * reaches every project. Those whose turn it is steer a run: requirement engineers
  * while it works on the requirement alone, developers from the first stage that leaves it
  * (RUN-04, D61). Nobody decides a gate here: a decision comes through the channel the template
  * names.
@@ -229,7 +231,9 @@ service RunService {
       key ID,
           displayId,
           type,
-          project.name as project
+          project.name as project,
+          /** The id of the project, by which ECF decides who sees the work item. */
+          project.ID   as projectId
     };
 
   /**

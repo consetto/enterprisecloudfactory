@@ -239,6 +239,34 @@ export class CloudAlmWorkItems implements WorkItemPort {
     }
   }
 
+  async teamOf(projectId: string): Promise<readonly string[]> {
+    if (!isGuid(projectId)) throw new TypeError('A project is named by its id.');
+    const list = (value: unknown): Record<string, unknown>[] => {
+      const rows = Array.isArray(value) ? value : (value as { value?: unknown } | null)?.value;
+      return Array.isArray(rows)
+        ? rows.filter((row) => row !== null && typeof row === 'object')
+        : [];
+    };
+    const people = new Set<string>();
+    // A project has teams, a team has roles, and a role names its members.
+    for (const team of list(
+      await this.clients.getRest('projects', `/projects/${projectId}/teams`),
+    )) {
+      if (typeof team.id !== 'string' || !isGuid(team.id)) continue;
+      for (const role of list(await this.clients.getRest('projects', `/teams/${team.id}/roles`))) {
+        for (const member of list(role.members)) {
+          // The address; where a tenant gives none, the name of the user when it is one.
+          const address = [member.userEmail, member.userId].find(
+            (value): value is string =>
+              typeof value === 'string' && /^[^@\s]+@[^@\s]+$/.test(value.trim()),
+          );
+          if (address !== undefined) people.add(address.trim().toLowerCase());
+        }
+      }
+    }
+    return [...people].sort();
+  }
+
   async readChanged(
     kind: WorkItemKind,
     projectId: string,

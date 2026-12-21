@@ -168,6 +168,16 @@ export class FakeWorkItems implements WorkItemPort {
     return this.projects.get(projectId);
   }
 
+  /** The team of each project, as the system would give it. */
+  teams = new Map<string, string[]>();
+  /** Makes the reading of teams fail. */
+  teamFailure: Error | undefined;
+
+  async teamOf(projectId: string) {
+    if (this.teamFailure) throw this.teamFailure;
+    return [...new Set((this.teams.get(projectId) ?? []).map((person) => person.toLowerCase()))];
+  }
+
   async readChanged(kind: WorkItemKind, projectId: string, since?: string) {
     this.asked.push({ kind, projectId, since });
     if (this.failure) throw this.failure;

@@ -26,6 +26,20 @@ service AdminService {
        * the default branch of the repository unless another one is named.
        */
       action connectRepository(repository : String(200), branch : String(200)) returns RepositoryConnection;
+      /**
+       * Everybody ECF knows of for this project: the people of its team in Cloud ALM, and
+       * those a system admin decided about (NFR-01, D30). A person reaches the project when
+       * the team names them or it was granted, and not when it was refused.
+       */
+      function access()                                 returns many ProjectAccess;
+      /** Lets a person reach this project who is not in its team: by email address or sign-in name. */
+      action   grantAccess(person : String(255) not null)  returns many ProjectAccess;
+      /** Keeps a person from this project, also when its team names them. */
+      action   refuseAccess(person : String(255) not null) returns many ProjectAccess;
+      /** Takes back what was granted or refused: the team of Cloud ALM decides again. */
+      action   leaveAccessToTeam(person : String(255) not null) returns many ProjectAccess;
+      /** Reads the team of this project from Cloud ALM now, instead of at the next hour. */
+      action   readTeam()                               returns Projects;
     };
 
   /** The accounts of the git provider that are mapped to a person of ECF (GOV-11). */
@@ -74,6 +88,20 @@ service AdminService {
   action connectProject(projectId : String(36) not null) returns Projects;
 }
 
+/** One person and one project: where the reach comes from, and whether it holds. */
+type ProjectAccess {
+  /** The email address, or the name of the sign-in, in lower case. Personal data. */
+  person    : String(255);
+  /** Whether Cloud ALM names the person in a team of the project. */
+  team      : Boolean;
+  /** `granted` or `refused` by a system admin, or nothing. */
+  decided   : String(10);
+  decidedBy : String(255);
+  decidedAt : Timestamp;
+  /** Whether the person reaches the project. */
+  reaches   : Boolean;
+}
+
 /** What connecting a repository found. */
 type RepositoryConnection {
   repository              : String(200);
@@ -96,4 +124,7 @@ type RepositoryConnection {
 service ReadingTasks {
   /** The scheduled reading of all connected projects. */
   event readCloudAlm {}
+
+  /** The scheduled reading of the teams of all connected projects (NFR-01). */
+  event readTeams {}
 }

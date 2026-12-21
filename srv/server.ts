@@ -52,7 +52,7 @@ if (refusal !== undefined) throw new Error(refusal);
 
 interface Settings {
   audit?: { verifyEvery?: string | false };
-  cloudAlm?: { readEvery?: string | false };
+  cloudAlm?: { readEvery?: string | false; readTeamsEvery?: string | false };
   git?: { readEvery?: string | false; readJobsEvery?: string | false };
   runs?: { sweepEvery?: string | false };
   templates?: { folder?: string };
@@ -173,14 +173,27 @@ cds.once('served', async () => {
     LOG.warn('no connection to Cloud ALM is configured: work items are not read');
     return;
   }
-  if (every === false) return;
+  if (every !== false) {
+    await scheduleTask({
+      service: 'ReadingTasks',
+      event: 'readCloudAlm',
+      every,
+      name: 'ecf-cloud-alm-reading',
+    });
+    LOG.info('scheduled reading of Cloud ALM', { every });
+  }
+  // How often the teams of the connected projects are read: who is in a team reaches the
+  // project in ECF (NFR-01 asks for once an hour at least). `false` switches it off; access
+  // then stays as it was read last and as system admins decide.
+  const teamsEvery = settings().cloudAlm?.readTeamsEvery ?? '1h';
+  if (teamsEvery === false) return;
   await scheduleTask({
     service: 'ReadingTasks',
-    event: 'readCloudAlm',
-    every,
-    name: 'ecf-cloud-alm-reading',
+    event: 'readTeams',
+    every: teamsEvery,
+    name: 'ecf-cloud-alm-teams',
   });
-  LOG.info('scheduled reading of Cloud ALM', { every });
+  LOG.info('scheduled reading of the teams of Cloud ALM', { every: teamsEvery });
 });
 
 cds.once('served', async () => {

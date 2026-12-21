@@ -111,6 +111,22 @@ export const inProject = (where: Token[] | undefined, project: string): Token[] 
 };
 
 /**
+ * The condition "belongs to one of these projects", joined to what was asked. No project: no
+ * row. `null` stands for every project there is and adds nothing.
+ */
+export const inProjects = (
+  where: Token[] | undefined,
+  projects: readonly string[] | null,
+): Token[] => {
+  if (projects === null) return where ?? [];
+  const scope: Token[] =
+    projects.length === 0
+      ? [{ val: 1 }, '=', { val: 2 }]
+      : [{ ref: ['project_ID'] }, 'in', { list: projects.map((val) => ({ val })) }];
+  return where && where.length > 0 ? [{ xpr: where }, 'and', ...scope] : scope;
+};
+
+/**
  * Scopes the lists of entities to the project the UI names. One entry read by its key is shown
  * whatever the selector says, so that a link never leads nowhere.
  */
@@ -131,14 +147,19 @@ export function scopeListsToProject(service: cds.ApplicationService, entities: s
   }
 }
 
-/** How many rows of a view of the run service match, in a project or in all. */
+/**
+ * How many rows of a view of the run service match, in the projects named. The caller names
+ * the projects the person reaches: this count is read past the checks of the service.
+ *
+ * @param projects The projects, or `null` for every project there is.
+ */
 export async function countOf(
   view: string,
   where: Token[],
-  project: string | null,
+  projects: readonly string[] | null,
 ): Promise<number> {
   const query = cds.ql.SELECT.one.from(view).columns('count(*) as n');
-  const scoped = project ? inProject(where, project) : where;
+  const scoped = inProjects(where, projects);
   if (scoped.length > 0) (query as unknown as { SELECT: { where: Token[] } }).SELECT.where = scoped;
   const row = (await cds.tx(() => query)) as { n?: number | string } | undefined;
   return Number(row?.n ?? 0);

@@ -308,11 +308,11 @@ export async function requirementPage(
 
 /** How many requirements ECF has read, and for how many a run is not ended. */
 export async function requirementNumbers(
-  project: string | null,
+  projects: readonly string[] | null,
 ): Promise<{ requirements: number; requirementsInWork: number }> {
   const [requirements, requirementsInWork] = await Promise.all([
-    countOf('RunService.Requirements', [], project),
-    countOf('RunService.Requirements', [{ ref: ['ecfOpen'] }, '=', { val: true }], project),
+    countOf('RunService.Requirements', [], projects),
+    countOf('RunService.Requirements', [{ ref: ['ecfOpen'] }, '=', { val: true }], projects),
   ]);
   return { requirements, requirementsInWork };
 }

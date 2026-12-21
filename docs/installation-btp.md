@@ -214,8 +214,12 @@ Role Collections) to the people, or map them to groups of your identity provider
 A person with several tasks gets several collections: in a small team the same person can be
 requirement engineer, developer and reviewer. Every collection but the auditor's includes the
 viewer. A role says what a person may do; whom Cloud ALM names on a requirement or a feature
-says who is asked first. Every signed-in person with a role sees every connected project: access
-per project is not built yet.
+says who is asked first.
+
+A role does not say where. A person sees a project in ECF when its team in Cloud ALM names them,
+in whatever role there, matched by email address. ECF reads the teams once an hour. A system
+admin sees every project, and can grant a project to a person no team names or refuse it to one
+a team names (step 7). A person with a role and no project sees empty lists.
 
 ## 9. Step 7: the first project
 
@@ -230,6 +234,10 @@ per project, on that page.
 2. **Connect the Cloud ALM project** with "Connect project". Its id is in the address of the
    project in Cloud ALM. From now on ECF reads the requirements and features of the project once
    a minute; the column "Reading of Cloud ALM" shows when it last did, or why it could not.
+   ECF reads the team of the project at the same moment; the column "Who reaches it" says when.
+   The menu at the right, "People", lists who sees the project and why, and is where you grant
+   it to somebody who is not in the team, refuse it to somebody who is, or have the team read
+   again at once. Until the team is read, only system admins see the project.
 3. **Connect the repository**: in the row of the project, the menu at the right, "Repository".
    Give the repository as `owner/name` and the branch that pull requests go to. The branch must
    be protected: a pull request and at least one approval before a merge. The page says what it
@@ -289,7 +297,8 @@ minutes.
 - **The Credential Store.** The keys are in user-provided services, encrypted by the platform and
   visible to every Space Developer. The SAP Credential Store, with rotation and a record of who
   read a key, is the next step.
-- **Access per project.** Every signed-in person with a role sees every connected project.
+- **Access per project at once.** A change of a team in Cloud ALM reaches ECF within an hour. A
+  system admin can refuse a person at once.
 - **Email.** ECF notifies in its UI only.
 - **A report of the job with its identity.** ECF fetches the result of a job at GitHub and checks
   its digest, its commit and its pinned pipeline; the job does not yet sign in to ECF itself.

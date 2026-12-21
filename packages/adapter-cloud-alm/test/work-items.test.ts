@@ -252,6 +252,53 @@ describe('reading changed work items', () => {
     expect(await port.findProject(PROJECT)).toEqual({ id: PROJECT, name: 'Rollout' });
     expect(await port.findProject(OTHER_PROJECT)).toBeUndefined();
   });
+
+  it('reads the people of the teams of a project, each once, whatever their role', async () => {
+    const TEAM = '33333333-3333-3333-3333-333333333333';
+    const SECOND = '44444444-4444-4444-4444-444444444444';
+    const projects = agent.get(API);
+    projects.intercept({ path: `/api/calm-projects/v1/projects/${PROJECT}/teams` }).reply(200, [
+      { id: TEAM, name: 'Default', isDefault: true },
+      { id: SECOND, name: 'Extern', isDefault: false },
+      { id: '../tasks', name: 'no id' },
+    ]);
+    projects.intercept({ path: `/api/calm-projects/v1/teams/${TEAM}/roles` }).reply(200, [
+      {
+        roleId: 'r1',
+        roleName: 'Project Lead',
+        members: [{ userId: 'Ada@Example.com', userEmail: 'Ada@Example.com' }],
+      },
+      {
+        roleId: 'r2',
+        roleName: 'Developer',
+        members: [
+          { userId: 'ada@example.com', userEmail: 'ada@example.com' },
+          { userId: 'P000123', userEmail: ' Ben@example.com ' },
+          { userId: 'cleo@example.com' },
+          { userId: 'P000999' },
+        ],
+      },
+      { roleId: 'r3', roleName: 'Tester', members: [] },
+    ]);
+    projects
+      .intercept({ path: `/api/calm-projects/v1/teams/${SECOND}/roles` })
+      .reply(200, [{ roleId: 'r1', members: [{ userEmail: 'dora@example.org' }] }]);
+    expect(await port.teamOf(PROJECT)).toEqual([
+      'ada@example.com',
+      'ben@example.com',
+      'cleo@example.com',
+      'dora@example.org',
+    ]);
+  });
+
+  it('does not take a team it could not read for an empty one', async () => {
+    const projects = agent.get(API);
+    projects
+      .intercept({ path: `/api/calm-projects/v1/projects/${OTHER_PROJECT}/teams` })
+      .reply(403, '');
+    await expect(port.teamOf(OTHER_PROJECT)).rejects.toThrow();
+    await expect(port.teamOf('../tasks')).rejects.toThrow(TypeError);
+  });
 });
 
 describe('what a work item is for process templates', () => {

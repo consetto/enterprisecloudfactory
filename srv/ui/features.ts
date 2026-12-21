@@ -581,17 +581,17 @@ export async function featureVersion(
 }
 
 /** The numbers of the home page for features and pull requests. */
-export async function featureNumbers(project: string | null): Promise<{
+export async function featureNumbers(projects: readonly string[] | null): Promise<{
   features: number;
   featuresInWork: number;
   pullRequests: number;
   pullRequestsOpen: number;
 }> {
   const [features, featuresInWork, pullRequests, pullRequestsOpen] = await Promise.all([
-    countOf('RunService.Features', [], project),
-    countOf('RunService.Features', [{ ref: ['ecfOpen'] }, '=', { val: true }], project),
-    countOf('RunService.PullRequestList', [], project),
-    countOf('RunService.PullRequestList', [{ ref: ['state'] }, '=', { val: 'open' }], project),
+    countOf('RunService.Features', [], projects),
+    countOf('RunService.Features', [{ ref: ['ecfOpen'] }, '=', { val: true }], projects),
+    countOf('RunService.PullRequestList', [], projects),
+    countOf('RunService.PullRequestList', [{ ref: ['state'] }, '=', { val: 'open' }], projects),
   ]);
   return { features, featuresInWork, pullRequests, pullRequestsOpen };
 }

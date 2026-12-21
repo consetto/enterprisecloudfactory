@@ -45,6 +45,7 @@
             <Column id="colSystems" visible="{admin>/isAdmin}"><Text id="hSystems" text="{i18n>adminSystems}" /></Column>
             <Column id="colTemplate" visible="{admin>/isOwner}"><Text id="hTemplate" text="{i18n>adminTemplate}" /></Column>
             <Column id="colReading" visible="{admin>/isAdmin}"><Text id="hReading" text="{i18n>adminReading}" /></Column>
+            <Column id="colAccess" visible="{admin>/isAdmin}"><Text id="hAccess" text="{i18n>adminAccess}" /></Column>
             <Column id="colActions" hAlign="End" width="3rem"><Text id="hActions" text="" /></Column>
           </columns>
           <items>
@@ -67,12 +68,14 @@
                   <Text id="cTemplateNote" text="{admin>templateNote}" visible="{= !!${admin>templateNote} }" class="ecfAdminNote" />
                 </VBox>
                 <ObjectStatus id="cReading" text="{admin>readingText}" state="{admin>readingState}" />
+                <ObjectStatus id="cAccess" text="{admin>accessText}" state="{admin>accessState}" />
                 <MenuButton id="projectMenu" icon="sap-icon://overflow" type="Transparent" tooltip="{i18n>adminActions}">
                   <menu>
                     <Menu id="projectMenuItems">
                       <MenuItem id="miRepository" text="{i18n>adminSetRepository}" press=".onRepository" visible="{admin>/isAdmin}" />
                       <MenuItem id="miSystems" text="{i18n>adminSetSystems}" press=".onSystems" visible="{admin>/isAdmin}" />
                       <MenuItem id="miTemplate" text="{i18n>adminSetTemplate}" press=".onTemplate" visible="{admin>/isOwner}" />
+                      <MenuItem id="miAccess" text="{i18n>adminSetAccess}" press=".onAccess" visible="{admin>/isAdmin}" />
                       <MenuItem id="miDisconnect" text="{i18n>adminDisconnect}" press=".onDisconnect" visible="{admin>/isAdmin}" startsSection="true" />
                     </Menu>
                   </menu>

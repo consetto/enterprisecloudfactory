@@ -1,4 +1,12 @@
 import cds from '@sap/cds';
+import {
+  type Access,
+  AccessError,
+  accessOf,
+  readTeam,
+  readTeams,
+  setAccess,
+} from '../access/project-access.ts';
 import { configuredClaude, publicUrl } from '../agents/claude.ts';
 import { agentsStopped, setAgentsStopped } from '../agents/settings.ts';
 import { recordAuditEvent } from '../audit/audit-store.ts';
@@ -39,6 +47,14 @@ export class AdminService extends cds.ApplicationService {
       try {
         const { projectId } = req.data as { projectId: string };
         const project = await connectProject(port, projectId, req.user.id);
+        // Its team at once: until it is read, only system admins see the project.
+        const team = await readTeam(port, project.ID);
+        if ('problem' in team) {
+          LOG.warn('the team of a project could not be read', {
+            project: project.ID,
+            reason: team.problem,
+          });
+        }
         return cds.ql.SELECT.one.from('AdminService.Projects').where({ ID: project.ID });
       } catch (error) {
         return refuse(req, error);
@@ -189,6 +205,36 @@ export class AdminService extends cds.ApplicationService {
     this.on('stopAgents', (req) => setAgentsStopped(true, req.user.id));
     this.on('allowAgents', (req) => setAgentsStopped(false, req.user.id));
 
+    this.on('access', 'Projects', (req) => accessOf((req.params as [{ ID: string }])[0].ID));
+
+    /** Keeps a decision of the system admin and answers with who reaches the project now. */
+    const decide = (access: Access | null) => async (req: cds.Request) => {
+      const [{ ID }] = req.params as [{ ID: string }];
+      try {
+        await setAccess(ID, String((req.data as { person: string }).person), access, req.user.id);
+        return accessOf(ID);
+      } catch (error) {
+        if (error instanceof AccessError) return req.reject(error.status, error.message);
+        throw error;
+      }
+    };
+    this.on('grantAccess', 'Projects', decide('granted'));
+    this.on('refuseAccess', 'Projects', decide('refused'));
+    this.on('leaveAccessToTeam', 'Projects', decide(null));
+
+    this.on('readTeam', 'Projects', async (req) => {
+      const port = workItemPort();
+      if (!port) return req.reject(503, 'No connection to Cloud ALM is configured.');
+      const [{ ID }] = req.params as [{ ID: string }];
+      const known = await cds.ql.SELECT.one.from('ecf.Projects').columns('ID').where({ ID });
+      if (!known) return req.reject(404, 'This project is not connected.');
+      const team = await readTeam(port, ID);
+      if ('problem' in team) {
+        return req.reject(502, `Cloud ALM did not give the team of the project: ${team.problem}`);
+      }
+      return cds.ql.SELECT.one.from('AdminService.Projects').where({ ID });
+    });
+
     this.on('disconnect', 'Projects', async (req) => {
       try {
         const [{ ID }] = req.params as [{ ID: string }];
@@ -234,6 +280,16 @@ export class ReadingTasks extends cds.ApplicationService {
         } catch (error) {
           LOG.error('handling transitions failed', error);
         }
+      }),
+    );
+
+    this.on(
+      'readTeams',
+      queuedTask('readTeams', async () => {
+        const port = workItemPort();
+        if (!port) return;
+        const result = await readTeams(port);
+        if (result.failed > 0) LOG.warn('read the teams of the connected projects', result);
       }),
     );
     return super.init();

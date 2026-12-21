@@ -27,6 +27,13 @@ interface DatabaseCredentials {
 export interface BackendOptions {
   /** Start-up schedules the verification of the audit record only when a test asks for it. */
   auditVerifyEvery?: string | false;
+  /**
+   * Has the test users checked for the projects they reach, as people with a real sign-in are.
+   * Without it they reach every project, as on a developer's machine.
+   */
+  checkedAccess?: boolean;
+  /** Further test users, beside those of the configuration file. */
+  users?: Record<string, { roles: string[]; attr?: Record<string, string> }>;
 }
 
 /** Runs statements on a connection of its own, outside the backend and its transactions. */
@@ -34,10 +41,14 @@ export type RunSql = (sql: string) => Promise<pg.QueryResult>;
 
 export function backend(options: BackendOptions = {}) {
   const env = cds.env as unknown as {
-    requires: { db: { credentials: DatabaseCredentials } };
+    requires: {
+      db: { credentials: DatabaseCredentials };
+      auth?: { users?: Record<string, unknown> };
+    };
     ecf?: {
       audit?: { verifyEvery?: string | false };
-      cloudAlm?: { readEvery?: string | false };
+      cloudAlm?: { readEvery?: string | false; readTeamsEvery?: string | false };
+      access?: { testUsers?: string };
       git?: { readEvery?: string | false };
       runs?: { sweepEvery?: string | false };
     };
@@ -48,10 +59,14 @@ export function backend(options: BackendOptions = {}) {
   // Scheduled work runs only when a test starts it: a test decides when something is read.
   env.ecf = {
     audit: { verifyEvery: options.auditVerifyEvery ?? false },
-    cloudAlm: { readEvery: false },
+    cloudAlm: { readEvery: false, readTeamsEvery: false },
+    ...(options.checkedAccess ? { access: { testUsers: 'checked' } } : {}),
     git: { readEvery: false },
     runs: { sweepEvery: false },
   };
+
+  if (options.users && env.requires.auth?.users)
+    Object.assign(env.requires.auth.users, options.users);
 
   const admin = new pg.Client({
     host: credentials.host,

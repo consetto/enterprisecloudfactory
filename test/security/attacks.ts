@@ -685,6 +685,31 @@ export const THREATS: readonly Threat[] = [
     attacks: [
       {
         attack:
+          'A person with a role reads or does something in a project whose team does not name them: by a list, by a key, over another row, by an operation on a row, by starting a run, or by the numbers of the home page',
+        refusedBy: [
+          ...proof(
+            `${INTEGRATION}/access.test.ts`,
+            'is, for a person of a team, what belongs to the projects of that team, in every entity',
+            'is nothing for a person no team names, whatever roles they hold',
+            'does not show a row of another project by its key, or over a row of it',
+            'asks the git provider for the open pull requests of a project only for a person who reaches it',
+            'is refused on a row of another project as on a row that is not there',
+            'starts no run for a work item of a project the person does not reach',
+            'counts for the home page only what the person reaches',
+            'keeps no project as the choice of a person who does not reach it',
+            'is not decided by anyone but a system admin, and not for something that is no person or no project',
+            'stays as it was read last when Cloud ALM does not give the team, and says so',
+          ),
+          ...proof(
+            'test/unit/project-access.test.ts',
+            'is known for every entity, by a column the entity has',
+            'is known for every operation that belongs to no row',
+            'are the only ones: with an identity service nobody reaches a project unchecked',
+          ),
+        ],
+      },
+      {
+        attack:
           'Someone who may not write to the repository opens a pull request from a fork that names a work item, so that its run takes it for its change',
         refusedBy: [
           ...proof(
@@ -799,7 +824,7 @@ export const THREATS: readonly Threat[] = [
       },
     ],
     open: [
-      'Which projects a person may see is not limited: every signed-in person with a role reads every connected project. Access per project from the Cloud ALM team (D30) belongs to release 1. The project selector of the UI is a filter, not a protection.',
+      'Who reaches a project follows the team of Cloud ALM at the next reading, not at once: a person taken out of a team sees the project for up to an hour, and for as long as Cloud ALM does not give the team. A system admin can refuse the person at once. That a real identity service names a person by the email address Cloud ALM has for them was not tried on BTP: where it does not, nobody but system admins sees a project until access is granted by hand (code review of 2026-12-16, H-5).',
       'Sign-in through the application router with XSUAA, its CSRF protection and its session handling are not deployed and not tested.',
     ],
   },

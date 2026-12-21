@@ -17,6 +17,20 @@ service TemplateService {
       parsed
     };
 
+  /**
+   * The connected projects by name, to choose the one a template is put in use for. A process
+   * admin manages the templates of the installation, so all of them are named here; what is in
+   * a project is shown by the run service, to those who reach the project.
+   */
+  @readonly
+  entity Projects    as
+    select from ecf.Projects {
+      key ID,
+          name
+    }
+    where
+      active = true;
+
   @readonly
   entity Activations as projection on ecf.TemplateActivations
     actions {

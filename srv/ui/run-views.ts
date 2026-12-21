@@ -6,7 +6,7 @@
  */
 import { ROLE_NAMES } from '@ecf/core';
 import cds from '@sap/cds';
-import { inProject, projectScope, type Token } from './settings.ts';
+import { inProject, inProjects, projectScope, type Token } from './settings.ts';
 
 const STATES = 'ecf.WorkItemStates';
 const STEPS = 'ecf.StepExecutions';
@@ -120,16 +120,17 @@ const first = <T>(rows: readonly T[], key: (row: T) => string): Map<string, T> =
 /**
  * The numbers of the home page for a person (requirements D58): counted over the runs as the
  * views show them, so that a tile and the list behind it agree.
+ *
+ * @param projects The projects the person reaches and the request is about, or `null` for
+ *   every project there is. The count is read past the checks of the service.
  */
 export async function overviewFor(
   user: cds.User,
-  project: string | null,
+  projects: readonly string[] | null,
 ): Promise<{ forMe: number; waiting: number; active: number; failed: number }> {
   const count = async (where: Token[]): Promise<number> => {
     const query = cds.ql.SELECT.one.from('RunService.Runs').columns('count(*) as n');
-    (query as unknown as { SELECT: { where: Token[] } }).SELECT.where = project
-      ? inProject(where, project)
-      : where;
+    (query as unknown as { SELECT: { where: Token[] } }).SELECT.where = inProjects(where, projects);
     const row = (await cds.tx(() => query)) as { n?: number | string } | undefined;
     return Number(row?.n ?? 0);
   };
