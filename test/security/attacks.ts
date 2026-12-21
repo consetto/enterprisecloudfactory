@@ -178,7 +178,7 @@ export const THREATS: readonly Threat[] = [
       },
     ],
     open: [
-      'That the file tools of the agent product cannot write into a git directory is asked of the product by a rule and was not tried on a runner; what ECF relies on is that the step program reads the change without that directory (code review of 2026-12-16, H-6).',
+      'That the agent can neither write into a git directory nor read the model key was tried on a runner with the pinned version of the agent product (section 11, point 131), not by a test of ECF: a new version of the product has to be tried again before it is pinned. What ECF itself holds, whatever the product does, is that the step program reads the change without the git directory of the working copy (code review of 2026-12-16, H-6).',
     ],
   },
   {

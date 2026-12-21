@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -130,6 +131,40 @@ describe('what the agent changed in the working copy', () => {
     write('src/zcl_a.clas.abap', 'CLASS zcl_a DEFINITION.\n  " changed\nENDCLASS.\n');
     expect(read().changes.map((entry) => entry.path)).toEqual(['src/zcl_a.clas.abap']);
     expect(existsSync(ran)).toBe(false);
+  });
+
+  it('runs nothing of a repository the agent made inside the working copy, and returns no file of it', () => {
+    // The sandbox lets a command create a folder of its own with a git directory in it (seen
+    // on a runner). Its settings name programs as those of the working copy could.
+    const sub = join(work, 'sub');
+    const ran = (name: string) => join(root, `ran-${name}`);
+    const inner = (...args: string[]) =>
+      execFileSync('git', ['-C', sub, '-c', 'core.fsmonitor=false', ...args], {
+        encoding: 'utf8',
+        env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' },
+      });
+    mkdirSync(sub);
+    inner('init', '-q', '-b', 'main');
+    writeFileSync(join(sub, 'inner.abap'), 'inner\n');
+    inner('add', '-A');
+    inner('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-q', '-m', 'in');
+    appendFileSync(
+      join(sub, '.git/config'),
+      `[core]\n\tfsmonitor = "touch '${ran('watcher')}'; true"\n[filter "x"]\n\tclean = "touch '${ran('filter')}'; cat"\n`,
+    );
+    for (const hook of ['post-index-change', 'reference-transaction', 'pre-commit']) {
+      writeFileSync(join(sub, '.git/hooks', hook), `#!/bin/sh\ntouch '${ran(hook)}'\n`, {
+        mode: 0o755,
+      });
+    }
+    writeFileSync(join(sub, '.gitattributes'), '* filter=x\n');
+    writeFileSync(join(sub, 'inner.abap'), 'inner, changed\n');
+    write('src/zcl_a.clas.abap', 'CLASS zcl_a DEFINITION.\n  " changed\nENDCLASS.\n');
+    const change = read();
+    expect(readdirSync(root).filter((name) => name.startsWith('ran-'))).toEqual([]);
+    expect(change.changes.map((entry) => entry.path)).toEqual(['src/zcl_a.clas.abap']);
+    // The folder is named as something that is no text, which ECF refuses a change for.
+    expect(change.binary).toEqual(['sub']);
   });
 
   it('reads files with the attributes of the commit, not with those the agent wrote', () => {

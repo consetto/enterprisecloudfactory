@@ -203,6 +203,22 @@ fs.writeFileSync('.gitattributes', '* filter=x\\n');`);
     expect(result.patch).toContain('filter=x');
   });
 
+  it('does not run git with the copy of the git directory when the agent changed the copy', () => {
+    keyFile();
+    // The copy lies outside the working copy, where the sandbox and the rules for the file
+    // tools let the agent write nothing. This is for a sandbox that did not hold.
+    agent(`${CHANGE}
+fs.appendFileSync(path.join(root, 'job', 'git', 'config'), '[filter "x"]\\n\\tclean = "touch ' + path.join(root, 'ran') + '; cat"\\n');
+fs.writeFileSync('.gitattributes', '* filter=x\\n');`);
+    const result = run();
+    expect(existsSync(join(root, 'ran'))).toBe(false);
+    expect(result.state).toBe('sandbox-broken');
+    expect(result.reason).toContain('Files outside the working copy changed');
+    expect(result.changes).toEqual([]);
+    expect(result.patch).toBe('');
+    expect(result.notes.join(' ')).toContain('the copy of the git directory');
+  });
+
   it('uses nothing of a run in which the agent wrote a hook or attributes into the git directory', () => {
     const hook = `fs.writeFileSync('.git/hooks/pre-commit', '#!/bin/sh\\n', { mode: 0o755 });`;
     const attributes = `fs.mkdirSync('.git/info', { recursive: true }); fs.writeFileSync('.git/info/attributes', '* -diff\\n');`;

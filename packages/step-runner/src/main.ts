@@ -275,6 +275,9 @@ async function main(): Promise<number> {
     keepGitDirectory(work, gitDirectory);
     const steering = GIT_STEERING.map((name) => join(work, '.git', name));
     const steeredBy = fingerprint(steering);
+    // The copy lies outside the working copy, where the agent can write nothing. It is what
+    // git is run with afterwards, so it is not used when it changed all the same.
+    const keptAs = fingerprint([gitDirectory]);
     writeFileSync(paths.roleFile, task.role);
     writeFileSync(paths.settingsFile, JSON.stringify(agentSettings(task, paths), null, 1));
     const watched = [
@@ -300,7 +303,8 @@ async function main(): Promise<number> {
 
     // The agent's commands write into the working copy only. If something beside it changed,
     // the sandbox did not hold, and nothing of the run is used.
-    if (fingerprint(watched) !== before) {
+    const keptHeld = fingerprint([gitDirectory]) === keptAs;
+    if (fingerprint(watched) !== before || !keptHeld) {
       state = 'sandbox-broken';
       reason =
         'Files outside the working copy changed while the agent ran. The sandbox did not hold; nothing of the run is used.';
@@ -315,6 +319,11 @@ async function main(): Promise<number> {
 
     let change: ChangeSet | undefined;
     try {
+      if (!keptHeld) {
+        throw new Error(
+          'the copy of the git directory it is read with changed while the agent ran',
+        );
+      }
       change = readChangeSet(work, head, gitDirectory);
     } catch (error) {
       notes.push(`The change could not be read: ${(error as Error).message}`);

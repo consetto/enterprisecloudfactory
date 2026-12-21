@@ -31,7 +31,10 @@ export interface JobPaths {
   readonly bin: string;
 }
 
-/** The tools of the product the agent gets. No tool reaches the web. */
+/**
+ * The tools of the product the agent may get. No tool reaches the web. Started as below, the
+ * pinned version gives the agent three of them: Bash, Read and Edit (seen on a runner).
+ */
 export const TOOLS = 'Read,Edit,Write,Glob,Grep,Bash';
 
 /** Keeps the working copy from steering the agent. */
