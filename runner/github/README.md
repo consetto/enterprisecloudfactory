@@ -110,6 +110,14 @@ transpiler in a pinned version, translates the classes, and runs each test metho
 has are reported as not run, with the reason. The job runs on Linux; where `bwrap` is missing or
 cannot start, no test is run and the result says so.
 
+The tests are code of the change, and they run in one process with the program that reports
+them. So that a change cannot write the result of its own tests, the job lets no JavaScript of
+the change into that process. A commit in which a source names `@KERNEL`, with which the
+library hands JavaScript to the transpiler, is not translated, and none of its tests run. The
+process runs no text as program code; a test that reaches a condition given as text, such as
+`LOOP … WHERE (text)`, is reported as not run. The mark that starts every line of the report
+is made for each run and is in no file.
+
 ## The offline check of the agent
 
 The agent may call `ecf-check`. It runs abaplint with the `abaplint.json` of the governing

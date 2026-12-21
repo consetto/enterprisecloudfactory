@@ -7,7 +7,8 @@
  * the revision, runs their tests one by one, and writes the result for ECF to fetch.
  *
  * The tests are code of the change. They run without network, with nothing to write to but a
- * temporary folder, and for a limited time; the job holds no secret.
+ * temporary folder, and for a limited time; the job holds no secret. What keeps their report
+ * from being written by the change itself is said in `unit-tests.ts`.
  *
  * Environment:
  *   ECF_TASK   the task, as ECF packed it
@@ -21,7 +22,15 @@
  */
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, relative } from 'node:path';
 import {
   CHECK_RESULT_SCHEMA,
@@ -30,7 +39,13 @@ import {
   RESULT_FILE,
   type UnitTest,
 } from './contract.ts';
-import { harness, listedTests, reportedTests } from './unit-tests.ts';
+import {
+  embedsJavaScript,
+  harness,
+  listedTests,
+  NO_CODE_FROM_TEXT,
+  reportedTests,
+} from './unit-tests.ts';
 
 function need(name: string): string {
   const value = process.env[name];
@@ -40,6 +55,44 @@ function need(name: string): string {
 
 const oneLine = (text: string, length = 400): string =>
   text.replace(/\s+/g, ' ').trim().slice(0, length);
+
+/** The most files of a folder that are read before the tests are given up. */
+const MAX_FILES = 20000;
+
+/**
+ * The files below a folder that hand the transpiler JavaScript, relative to `base`. Links are
+ * followed, as the transpiler follows them; a folder is read once.
+ *
+ * @throws When the folder holds more files than a repository of development objects does.
+ */
+function filesWithJavaScript(folder: string, base: string): string[] {
+  const found: string[] = [];
+  const seen = new Set<string>();
+  let files = 0;
+  const walk = (at: string): void => {
+    const real = realpathSync(at);
+    if (seen.has(real)) return;
+    seen.add(real);
+    for (const name of readdirSync(at).sort()) {
+      const path = join(at, name);
+      let entry: ReturnType<typeof statSync>;
+      try {
+        entry = statSync(path);
+      } catch {
+        // A link that leads nowhere: the transpiler cannot read it either.
+        continue;
+      }
+      if (entry.isDirectory()) walk(path);
+      else if (entry.isFile()) {
+        files += 1;
+        if (files > MAX_FILES) throw new Error(`The folder holds more than ${MAX_FILES} files.`);
+        if (embedsJavaScript(readFileSync(path, 'latin1'))) found.push(relative(base, path));
+      }
+    }
+  };
+  walk(folder);
+  return found;
+}
 
 function main(): number {
   const task = decodeCheckTask(need('ECF_TASK'));
@@ -98,6 +151,25 @@ function main(): number {
     return write([], [`The commit has no folder ${task.folder}.`]);
   }
 
+  // No source of the commit may hand the transpiler JavaScript: it would run in the process
+  // that reports the tests, and could report what it likes.
+  let embedding: string[];
+  try {
+    embedding = filesWithJavaScript(join(work, task.folder), work);
+  } catch (error) {
+    return write([], [`The tests were not run: ${(error as Error).message}`]);
+  }
+  if (embedding.length > 0) {
+    const named = embedding.slice(0, 5).join(', ');
+    const more = embedding.length > 5 ? ` and ${embedding.length - 5} more` : '';
+    return write(
+      [],
+      [
+        `The tests were not run: ${named}${more} of the commit name "@KERNEL", with which a source hands JavaScript to the runtime of the tests. Only the library of that runtime may.`,
+      ],
+    );
+  }
+
   // Translate. The configuration is this program's own: nothing of the working copy steers it.
   const config = join(job, 'abap_transpile.json');
   writeFileSync(
@@ -139,8 +211,9 @@ function main(): number {
   if (listed.length === 0) return write([], []);
 
   // Run, test by test, where the tests can reach nothing: no network, no folder to write to.
-  const mark = `ecf-${randomBytes(8).toString('hex')}:`;
-  writeFileSync(join(output, 'ecf-run.mjs'), harness(listed, mark));
+  // The mark of the report goes to the program on its standard input and is in no file.
+  const mark = `ecf-${randomBytes(16).toString('hex')}:`;
+  writeFileSync(join(output, 'ecf-run.mjs'), harness(listed));
   const remaining = Math.max(10, task.seconds - Math.round((Date.now() - started) / 1000));
   const node = process.execPath;
   const inSandbox =
@@ -166,9 +239,11 @@ function main(): number {
             '/tmp',
             '--die-with-parent',
             node,
+            NO_CODE_FROM_TEXT,
             'ecf-run.mjs',
           ],
           {
+            input: mark,
             encoding: 'utf8',
             timeout: remaining * 1000,
             maxBuffer: 64 * 1024 * 1024,
@@ -177,8 +252,9 @@ function main(): number {
         )
       : // Not Linux: a developer's machine. The tests run only when the developer says so.
         process.env.ECF_UNIT_TESTS_UNPROTECTED === 'yes'
-        ? spawnSync(node, ['ecf-run.mjs'], {
+        ? spawnSync(node, [NO_CODE_FROM_TEXT, 'ecf-run.mjs'], {
             cwd: output,
+            input: mark,
             encoding: 'utf8',
             timeout: remaining * 1000,
             maxBuffer: 64 * 1024 * 1024,

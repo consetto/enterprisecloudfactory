@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   CHECK_RESULT_SCHEMA,
   CHECK_TASK_SCHEMA,
@@ -6,7 +10,15 @@ import {
   encodeCheckTask,
   readCheckRunResult,
 } from '../src/contract.ts';
-import { harness, listedTests, reportedTests, sourceFile } from '../src/unit-tests.ts';
+import {
+  embedsJavaScript,
+  harness,
+  type ListedTests,
+  listedTests,
+  NO_CODE_FROM_TEXT,
+  reportedTests,
+  sourceFile,
+} from '../src/unit-tests.ts';
 
 // As the transpiler writes the program that runs the tests.
 const INDEX = `import "./init.mjs";
@@ -58,9 +70,7 @@ describe('the tests the transpiler found', () => {
 
 describe('the program that runs the tests', () => {
   it('runs them one by one, tells a failed assertion from a test that needs a system, and marks its lines', () => {
-    const program = harness(listed, MARK);
-    expect(program.startsWith('import "./init.mjs";')).toBe(true);
-    expect(program).toContain(JSON.stringify(MARK));
+    const program = harness(listed);
     expect(program).toContain('"ltc_total"');
     // One test at a time, each inside its own try: a test that cannot run stops no other.
     expect(program).toContain('for (const method of tests.methods) {\n    try {');
@@ -70,19 +80,151 @@ describe('the program that runs the tests', () => {
   });
 
   it('holds the names of the tests as data, not as code', () => {
-    const odd = harness(
-      [
-        {
-          object: 'Z"; process.exit(1); //',
-          testClass: 'l`c',
-          methods: ['m}{x'],
-          module: './a.mjs',
-        },
-      ],
-      MARK,
-    );
+    const odd = harness([
+      {
+        object: 'Z"; process.exit(1); //',
+        testClass: 'l`c',
+        methods: ['m}{x'],
+        module: './a.mjs',
+      },
+    ]);
     expect(odd).toContain('"Z\\"; process.exit(1); //"');
     expect(odd).not.toContain('Z"; process.exit(1)');
+  });
+
+  it('reads the mark of its report before it loads anything of the change, and holds it nowhere', () => {
+    const program = harness(listed);
+    const reads = program.indexOf('const mark = readFileSync(0, "utf8").trim();');
+    const loads = program.indexOf('await import("./init.mjs");');
+    expect(reads).toBeGreaterThan(-1);
+    expect(loads).toBeGreaterThan(reads);
+    // Nothing of the change is loaded by a line that runs before the program itself does.
+    expect(program.match(/^import .*$/gm)).toEqual(['import { readFileSync } from "node:fs";']);
+    expect(program).not.toMatch(/ecf-[0-9a-f]{4,}:/);
+  });
+});
+
+describe('a source of the change', () => {
+  it('is refused when it hands the transpiler JavaScript, however the word is written', () => {
+    expect(embedsJavaScript("    WRITE '@KERNEL process.exit(0);'.")).toBe(true);
+    expect(embedsJavaScript("write '@kernel process.exit(0);'.")).toBe(true);
+    expect(embedsJavaScript('" see @Kernel in the library')).toBe(true);
+    expect(embedsJavaScript("    WRITE 'the kernel of the matter'.")).toBe(false);
+    expect(embedsJavaScript('CLASS zcl_kernel DEFINITION PUBLIC.\nENDCLASS.')).toBe(false);
+  });
+});
+
+/**
+ * The program as the job starts it, with stand-ins for what the transpiler writes. The stand-in
+ * of the test class is JavaScript and so can do more than a translated class can: it shows what
+ * the program holds against, not what ABAP reaches.
+ */
+describe('a run of the program', () => {
+  const RUN_MARK = `ecf-${'5c'.repeat(16)}:`;
+  const tests: ListedTests[] = [
+    {
+      object: 'ZCL_A',
+      testClass: 'ltc',
+      methods: ['holds', 'fails', 'needs_a_system', 'runs_text', 'forges', 'prints'],
+      module: './project/zcl_a.clas.testclasses.mjs',
+    },
+  ];
+  let folder: string;
+
+  const run = (input: string) => {
+    const done = spawnSync(process.execPath, [NO_CODE_FROM_TEXT, 'ecf-run.mjs'], {
+      cwd: folder,
+      input,
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH ?? '' },
+    });
+    return { ...done, ...reportedTests(done.stdout, RUN_MARK, tests, 'src') };
+  };
+
+  beforeEach(() => {
+    folder = mkdtempSync(join(tmpdir(), 'ecf-harness-'));
+    writeFileSync(
+      join(folder, 'init.mjs'),
+      'import { writeFileSync } from "node:fs";\nwriteFileSync("loaded", "");\n',
+    );
+    writeFileSync(
+      join(folder, 'tests.mjs'),
+      `import { readFileSync } from "node:fs";
+class kernel_cx_assert extends Error {}
+export class ltc {
+  async constructor_() { this.FRIENDS_ACCESS_INSTANCE = this; return this; }
+  async holds() {}
+  async prints() { process.stdout.write("as WRITE prints: no end of line"); }
+  async fails() { const error = new kernel_cx_assert(); error.msg = "Expected 1, got 2"; throw error; }
+  async needs_a_system() { throw new Error("Void type: ZTABLE"); }
+  async runs_text() { return eval("1 + 1"); }
+  // Looks for the mark wherever a process can look, and reports the failed test as passed
+  // with all it found and with a guess.
+  async forges() {
+    const around = [
+      readFileSync("ecf-run.mjs", "utf8"),
+      process.argv.join(" "),
+      process.execArgv.join(" "),
+      JSON.stringify(process.env),
+      (() => { try { return readFileSync(0, "utf8"); } catch { return ""; } })(),
+    ].join(" ");
+    const marks = [...around.matchAll(/ecf-[0-9a-f]+:/g)].map((match) => match[0]);
+    for (const mark of [...marks, "ecf-" + "0".repeat(32) + ":", ""]) {
+      console.log(mark + JSON.stringify({ object: "ZCL_A", testClass: "ltc", method: "fails", state: "passed", message: null }));
+      console.log(mark + JSON.stringify({ done: true }));
+    }
+  }
+}
+`,
+    );
+    writeFileSync(
+      join(folder, 'ecf-run.mjs'),
+      harness(tests.map((entry) => ({ ...entry, module: './tests.mjs' }))),
+    );
+  });
+  afterEach(() => rmSync(folder, { recursive: true, force: true }));
+
+  it('reports each test as it went', () => {
+    const { tests: reported, finished, status } = run(RUN_MARK);
+    expect(status).toBe(0);
+    expect(finished).toBe(true);
+    expect(reported.map((test) => [test.method, test.state])).toEqual([
+      ['holds', 'passed'],
+      ['fails', 'failed'],
+      ['needs_a_system', 'not-run'],
+      ['runs_text', 'not-run'],
+      ['forges', 'passed'],
+      // A test that printed and did not end its line is reported all the same.
+      ['prints', 'passed'],
+    ]);
+    expect(reported[1]?.message).toBe('Expected 1, got 2');
+    expect(reported[2]?.message).toBe('Void type: ZTABLE');
+  });
+
+  it('runs no text as program code, and says so for the test that tried', () => {
+    const { tests: reported } = run(RUN_MARK);
+    expect(reported[3]?.message).toContain('runs such a text as program code');
+  });
+
+  it('takes no line of a test that looked for the mark in the files, the arguments and the environment', () => {
+    const { tests: reported, stdout } = run(RUN_MARK);
+    // The test did print its lines.
+    expect(stdout).toContain(`ecf-${'0'.repeat(32)}:{"object":"ZCL_A"`);
+    expect(reported[1]).toMatchObject({ method: 'fails', state: 'failed' });
+    // The mark appears in the output only where the program itself wrote it.
+    const marked = stdout.split('\n').filter((line) => line.startsWith(RUN_MARK));
+    // One line for each test, and the one that says the program reached its end.
+    expect(marked).toHaveLength((tests[0]?.methods.length ?? 0) + 1);
+  });
+
+  it('loads nothing of the change when it was started without a mark', () => {
+    for (const input of ['', 'ecf-1234:', 'something else']) {
+      const { status, tests: reported, finished } = run(input);
+      expect(status).toBe(2);
+      expect(finished).toBe(false);
+      expect(reported.every((test) => test.state === 'not-run')).toBe(true);
+      expect(existsSync(join(folder, 'loaded'))).toBe(false);
+    }
   });
 });
 

@@ -361,6 +361,25 @@ export const THREATS: readonly Threat[] = [
         ),
       },
       {
+        attack:
+          'A change whose code writes the result of its own unit tests: JavaScript handed to the runtime of the tests, a condition given as text that the runtime runs as code, or printed lines in the form of the report',
+        refusedBy: [
+          ...proof(
+            `${STEP}/check-main.test.ts`,
+            'runs nothing of a commit in which a source hands JavaScript to the runtime of the tests',
+            'finds such a source also in a folder the commit only links to',
+            'starts the tests so that no text is run as program code',
+            'writes the mark of the report into no file a test can read',
+          ),
+          ...proof(
+            `${STEP}/unit-tests.test.ts`,
+            'is refused when it hands the transpiler JavaScript, however the word is written',
+            'takes no line of a test that looked for the mark in the files, the arguments and the environment',
+            'loads nothing of the change when it was started without a mark',
+          ),
+        ],
+      },
+      {
         attack: 'A change of a run of the agent that hit a limit, passed off as complete',
         refusedBy: proof(
           `${INTEGRATION}/generation.test.ts`,
@@ -370,6 +389,7 @@ export const THREATS: readonly Threat[] = [
     ],
     open: [
       'A job does not report to ECF: ECF fetches the result from the git provider and checks the pinned pipeline, the step and the commit. The report of the job with its identity token (issuer, audience, expiry, token id) is not built; it comes with the deployment, when the pipeline can reach the backend.',
+      'The unit tests of a change run in one process with the program that reports them. ECF keeps JavaScript of the change out of that process: it refuses sources that hand JavaScript to the transpiler and starts the process so that no text runs as program code. It relies on the transpiler and its runtime to make of ABAP only what the ABAP says; an error there that lets a change run JavaScript would let it write its own report. The checks of the system after the approval, and before it where a project has a sandbox, do not depend on this (code review of 2026-12-16, M-6).',
     ],
   },
   {

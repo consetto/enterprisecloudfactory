@@ -7,6 +7,13 @@
  *
  * The parts in this file are pure: reading what the transpiler listed, writing the program that
  * runs the tests, and reading what that program reports. `check-main.ts` puts them to work.
+ *
+ * The tests are code of the change and run in one process with the program that reports them.
+ * A report is worth what that code cannot do to it. ABAP that is translated can do what ABAP
+ * can; JavaScript of the change could do anything to the report. So the change gets no
+ * JavaScript into the process: a source that hands the transpiler JavaScript is refused
+ * (`embedsJavaScript`), and the process is started so that no text is run as code
+ * (`NO_CODE_FROM_TEXT`). And the mark of the report lines is in no file: ABAP can print a line.
  */
 import type { UnitTest } from './contract.ts';
 
@@ -46,6 +53,25 @@ export function listedTests(index: string): ListedTests[] {
   return listed;
 }
 
+/**
+ * Whether a source hands the transpiler JavaScript to take as it stands. The transpiler does so
+ * for `WRITE '@KERNEL …'`, which the library of the runtime is written with. Any file that
+ * holds the word is refused, in whatever case: no source of a customer needs it.
+ */
+export function embedsJavaScript(source: string): boolean {
+  return /@KERNEL/i.test(source);
+}
+
+/**
+ * The option of Node.js with which the tests run: `eval` and `new Function` throw. The runtime
+ * of the transpiler runs a condition given as text (`LOOP … WHERE (text)`) through `eval`, so
+ * that ABAP alone could run JavaScript.
+ */
+export const NO_CODE_FROM_TEXT = '--disallow-code-generation-from-strings';
+
+/** How the mark of the report lines looks. It is made anew for every run. */
+export const MARK = /^ecf-[0-9a-f]{32}:$/;
+
 /** The file of the repository a transpiled module comes from. */
 export function sourceFile(folder: string, module: string): string {
   const name = module.replace(/^.*\//, '').replace(/\.mjs$/, '.abap');
@@ -56,19 +82,32 @@ export function sourceFile(folder: string, module: string): string {
  * The program that runs the tests, one by one, and writes one line for each. It runs code of
  * the change, so the caller runs it without network and without anything to write to.
  *
- * @param mark Starts every line of the report, so that what a test prints is not taken for one.
+ * Every line of the report starts with a mark, so that what a test prints is not taken for one.
+ * The program reads the mark from its standard input before it loads anything of the change.
+ * The mark is in no file, no argument and no variable of the environment: a test that prints
+ * lines of its own does not know how they have to start.
  */
-export function harness(listed: readonly ListedTests[], mark: string): string {
-  return `import "./init.mjs";
+export function harness(listed: readonly ListedTests[]): string {
+  return `import { readFileSync } from "node:fs";
+const mark = readFileSync(0, "utf8").trim();
+if (!${MARK}.test(mark)) {
+  console.error("The program that runs the tests was started without the mark of its report.");
+  process.exit(2);
+}
 const listed = ${JSON.stringify(listed)};
-const mark = ${JSON.stringify(mark)};
-const report = (entry) => console.log(mark + JSON.stringify(entry));
+// On a line of its own, also after a test that printed something without ending the line.
+const report = (entry) => console.log("\\n" + mark + JSON.stringify(entry));
 const text = (value) => String(value?.get?.() ?? value ?? "").slice(0, 1500);
+// Only now the classes of the change are loaded.
+await import("./init.mjs");
 // How a test went, from what it threw. An assertion of ABAP Unit that did not hold carries what
 // was expected; another exception of ABAP is a test that failed; an error of the runtime itself
 // is something this runtime does not have, which only a system can tell.
 async function outcome(error) {
   const kind = error?.constructor?.name ?? "";
+  if (error instanceof EvalError) {
+    return { state: "not-run", message: "The test reached a condition given as text, such as LOOP ... WHERE (text). This runtime runs such a text as program code, which the job does not allow. Only a system can run this test." };
+  }
   if (kind === "kernel_cx_assert") {
     return { state: "failed", message: text(error.msg) || "An assertion did not hold." };
   }
