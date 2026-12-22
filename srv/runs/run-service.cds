@@ -82,7 +82,12 @@ service RunService {
       virtual null                      as canStartStage : Boolean,
       virtual null                      as canAttach   : Boolean,
       virtual null                      as canName     : Boolean,
-      virtual null                      as hasChange   : Boolean
+      virtual null                      as hasChange   : Boolean,
+      /** What the calls of agents of the run have cost so far, in US dollars. Read with one run. */
+      virtual null                      as costSpent   : Decimal(12, 2),
+      /** What the run may cost: set for it, or from its template, or from the installation. */
+      virtual null                      as costLimitNow : Decimal(12, 2),
+      virtual null                      as canRaiseCost : Boolean
     }
     excluding {
       state,
@@ -131,6 +136,12 @@ service RunService {
        * commit, each before and after, and what the checks and the review found, as JSON.
        */
       function change() returns LargeString;
+      /**
+       * Raises what this run may cost, in US dollars (AI-11). An agent step that was refused
+       * for the limit can be retried then. The limit of a run is raised, never lowered.
+       */
+      @requires: 'ProcessAdmin'
+      action raiseCostLimit(limit : Decimal(12, 2) not null) returns Runs;
     };
 
   /**

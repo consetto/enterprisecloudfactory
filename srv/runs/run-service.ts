@@ -40,6 +40,7 @@ import {
 import { overviewFor, registerRunViews } from '../ui/run-views.ts';
 import { projectScope, saveSettings, settingsOf, type UserSettings } from '../ui/settings.ts';
 import { nameFeatureOfRun, SEVERAL_FEATURES } from '../workitems/feature.ts';
+import { CostError, raiseCostLimit } from './cost.ts';
 import { takeStep } from './steps.ts';
 import { applyRunEvent, type RunRow } from './store.ts';
 import { sweepRuns } from './sweep.ts';
@@ -294,6 +295,17 @@ export class RunService extends cds.ApplicationService {
       });
       if (done !== undefined) return req.reject(done === 'There is no such run.' ? 404 : 409, done);
       return answer(ID);
+    });
+
+    this.on('raiseCostLimit', 'Runs', async (req) => {
+      const [{ ID }] = req.params as [{ ID: string }];
+      try {
+        await raiseCostLimit(ID, Number((req.data as { limit: unknown }).limit), req.user.id);
+        return answer(ID);
+      } catch (error) {
+        if (error instanceof CostError) return req.reject(error.status, error.message);
+        throw error;
+      }
     });
 
     this.on('nameFeature', 'Runs', async (req) => {

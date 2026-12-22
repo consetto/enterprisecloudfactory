@@ -24,6 +24,20 @@
       "type": "string",
       "maxLength": 2000
     },
+    "limits": {
+      "description": "Limits for a whole run. An agent step starts only while what the run has cost so far, with the limit of that step, stays within the cost named here. Without it, the limit of the installation holds, if it has one.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cost"],
+      "properties": {
+        "cost": {
+          "description": "In US dollars, for all agent steps of a run together.",
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 100000
+        }
+      }
+    },
     "start": {
       "$ref": "#/$defs/start"
     },

@@ -448,6 +448,11 @@ entity Runs {
       step        : String(60);
       /** Whether the time limit of the gate it waits at has passed. */
       overdue     : Boolean     not null default false;
+      /**
+       * What a process admin set as the most this run may cost, in US dollars, in place of the
+       * limit of its template or of the installation (AI-11). Nothing: that limit holds.
+       */
+      costLimit   : Decimal(12, 2);
       /** The state of the run as the engine keeps it, as JSON. */
       state       : LargeString not null;
       /** `transition` or `person`. */

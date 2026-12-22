@@ -34,6 +34,8 @@ export class MemoryGit implements GitProviderPort {
 
   skipped = new Map<string, { path: string; reason: string }[]>();
   pulls = new Map<number, PullRequest>();
+  /** The runs of pipelines ECF asked to end, in order. */
+  cancelled: string[] = [];
   /** Who wrote the commits of a pull request, where a test says so; its author otherwise. */
   writersOf = new Map<number, GitAccount[]>();
   reviews = new Map<number, Review[]>();
@@ -221,6 +223,13 @@ export class MemoryGit implements GitProviderPort {
         return { ok: true, id, url };
       },
       pipelineRun: async (id) => this.pipelines.get(id)?.run ?? null,
+      cancelPipelineRun: async (id) => {
+        const known = this.pipelines.get(id);
+        if (!known || known.run.state === 'ended') return false;
+        this.cancelled.push(id);
+        known.run = { ...known.run, state: 'ended', conclusion: 'cancelled' };
+        return true;
+      },
       pipelineFiles: async (id) => this.pipelines.get(id)?.files ?? null,
       file: async (commit, path) => this.revisions.get(commit)?.[path] ?? null,
       history: async (_branch, path, limit) => (this.histories.get(path) ?? []).slice(0, limit),

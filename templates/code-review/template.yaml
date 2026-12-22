@@ -14,6 +14,11 @@ schema: ecf/template/v1
 id: code-review
 name: Code review
 
+# What a whole run may cost, in US dollars: all its agent steps together, with their rounds and
+# with steps that are retried. An agent step starts only while what the run has cost so far and
+# the limit of that step fit. A process admin can raise the limit of a single run.
+limits: { cost: 15.00 }
+
 start:
   workItem: requirement
   when: { field: tags, becomes: ecf-code-review }

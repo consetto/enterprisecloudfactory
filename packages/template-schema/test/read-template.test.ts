@@ -71,6 +71,24 @@ describe('reading a template file', () => {
     });
   });
 
+  it('reads what a whole run may cost, and refuses a limit that is none', () => {
+    const withLimit = (limits: string) => MINIMAL.replace(/^start:/m, `${limits}\nstart:`);
+    expect(readTemplate(withLimit('limits: { cost: 25.00 }')).template?.limits).toEqual({
+      cost: 25,
+    });
+    for (const limits of [
+      'limits: { cost: 0 }',
+      'limits: { cost: -3 }',
+      'limits: { cost: plenty }',
+      'limits: {}',
+      'limits: { cost: 5, time: 1h }',
+    ]) {
+      const read = readTemplate(withLimit(limits));
+      expect(read.problems.length, limits).toBeGreaterThan(0);
+      expect(read.template, limits).toBeUndefined();
+    }
+  });
+
   it('tells the line of a place in the file', () => {
     const read = readTemplate(standard);
     const line = read.locate(['stages', 1, 'steps', 0, 'role']);

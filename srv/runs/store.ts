@@ -70,6 +70,8 @@ export interface RunRow {
   events: number;
   startedAt: string;
   activeKey: string | null;
+  /** What a process admin set as the cost limit of this run, or nothing. */
+  costLimit?: number | string | null;
 }
 
 /** What belongs to a decision beside the event the engine sees (GOV-01). */

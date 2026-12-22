@@ -934,3 +934,37 @@ async function runWords(runId: string): Promise<{
     workItem: { kind: run.kind, id: run.workItem, displayId: run.displayId },
   };
 }
+
+/**
+ * Asks the git provider to end the jobs in which agents are at work now: for the switch that
+ * stops all agents (AI-11). A job that works on would spend up to its limit while the switch
+ * says that nothing runs. The reading of the jobs finds each one ended and fails its step,
+ * which whoever steers the run retries when agents are allowed again. Jobs of the unit tests
+ * hold no agent and run on.
+ *
+ * @returns How many jobs the provider was asked to end, and for how many that failed.
+ */
+export async function cancelAgentJobs(
+  provider: GitProviderPort,
+): Promise<{ asked: number; failed: number }> {
+  const open = (await cds.tx(() =>
+    cds.ql.SELECT.from(JOBS)
+      .columns('stepKey', 'repository', 'pipelineRun')
+      .where({ kind: 'agent', state: { in: ['started', 'taking'] } }),
+  )) as { stepKey: string; repository: string; pipelineRun: string | null }[];
+  let asked = 0;
+  let failed = 0;
+  for (const job of open) {
+    if (job.pipelineRun === null) continue;
+    try {
+      if (await provider.repository(job.repository).cancelPipelineRun(job.pipelineRun)) asked += 1;
+    } catch (error) {
+      failed += 1;
+      LOG.warn('a job of an agent could not be ended at the git provider', {
+        job: job.stepKey,
+        reason: (error as Error).message,
+      });
+    }
+  }
+  return { asked, failed };
+}

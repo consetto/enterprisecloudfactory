@@ -330,6 +330,12 @@ export interface GitRepository {
   /** A run of a pipeline, or nothing when the repository has no such run. */
   pipelineRun(id: string): Promise<PipelineRun | null>;
   /**
+   * Asks the provider to end a run of a pipeline that has not ended.
+   *
+   * @returns Whether the provider took the request. Not for a run that has ended or is gone.
+   */
+  cancelPipelineRun(id: string): Promise<boolean>;
+  /**
    * The files a run stored under a name, by path. Nothing when the run stored nothing under
    * that name. The adapter checks what it fetched against the digest the provider keeps.
    *

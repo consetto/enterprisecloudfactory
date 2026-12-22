@@ -353,7 +353,22 @@ describe('what a person does in the run service', () => {
     const bound = Object.entries(definitions())
       .filter(([name]) => name.startsWith('RunService.'))
       .flatMap(([, definition]) => Object.keys(definition.actions ?? {}));
-    const tried = [...operations.map(([name]) => name), 'change', 'page', 'file', 'version'];
+    // Raising the cost limit is for process admins: one who is in no team does not reach the run.
+    expect(
+      await refused(POST(`${RUNS}/Runs(${B.run})/raiseCostLimit`, { limit: 50 }, as('cleo'))),
+    ).toEqual({ status: 404, message: NOT_THERE });
+    expect(
+      (await refused(POST(`${RUNS}/Runs(${B.run})/raiseCostLimit`, { limit: 50 }, as('ada'))))
+        .status,
+    ).toBe(403);
+    const tried = [
+      ...operations.map(([name]) => name),
+      'raiseCostLimit',
+      'change',
+      'page',
+      'file',
+      'version',
+    ];
     expect(bound.filter((name) => !tried.includes(name))).toEqual([]);
     // Nothing happened to the run of the other project.
     const state = await sql(`SELECT status, events FROM ecf_Runs WHERE ID = '${B.run}'`);

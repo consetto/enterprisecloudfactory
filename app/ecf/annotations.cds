@@ -43,6 +43,10 @@ annotate RunService.Runs with {
   canAttach   @UI.Hidden;
   canName     @UI.Hidden;
   hasChange   @UI.Hidden;
+  costSpent    @title: 'Cost of its agents so far, in US dollars';
+  costLimitNow @title: 'Most the run may cost, in US dollars';
+  costLimit    @UI.Hidden;
+  canRaiseCost @UI.Hidden;
 };
 
 annotate RunService.Runs with @(
@@ -171,7 +175,9 @@ annotate RunService.Runs with @(
     {Value: startedAt},
     {Value: startedBy},
     {Value: endedAt},
-    {Value: endReason}
+    {Value: endReason},
+    {Value: costSpent},
+    {Value: costLimitNow}
   ]},
   UI.FieldGroup #Links             : {Data: [
     {
@@ -221,6 +227,12 @@ annotate RunService.Runs with @(
       Action: 'RunService.nameTransport',
       ![@UI.Hidden]: {$edmJson: {$Not: {$Path: 'canName'}}},
       Label : 'Name the transport request'
+    },
+    {
+      $Type : 'UI.DataFieldForAction',
+      Action: 'RunService.raiseCostLimit',
+      ![@UI.Hidden]: {$edmJson: {$Not: {$Path: 'canRaiseCost'}}},
+      Label : 'Raise the cost limit'
     },
     {
       $Type : 'UI.DataFieldForAction',
@@ -378,6 +390,12 @@ annotate RunService.Runs actions {
   )(
     request @title: 'Transport request',
     role    @title: 'System role: development or sandbox'
+  );
+  raiseCostLimit    @(
+    Core.OperationAvailable: {$edmJson: {$Path: 'in/canRaiseCost'}},
+    Common.SideEffects     : {TargetEntities: [in]}
+  )(
+    limit @title: 'Most the run may cost, in US dollars'
   );
 };
 

@@ -45,6 +45,35 @@ describe('starting a pipeline at GitHub', () => {
     expect(sent?.token).toContain('actions');
   });
 
+  it('asks GitHub to end a run, and says when there was nothing to end', async () => {
+    const { repository, calls } = fakeGitHub({
+      [`POST ${ROOT}/actions/runs/4711/cancel`]: () => ({ status: 202, json: {} }),
+      // A run that has ended, and one the repository does not have.
+      [`POST ${ROOT}/actions/runs/4712/cancel`]: () => ({
+        status: 409,
+        json: { message: 'Cannot cancel a workflow run that is completed.' },
+      }),
+      [`POST ${ROOT}/actions/runs/4713/cancel`]: () => ({
+        status: 404,
+        json: { message: 'Not Found' },
+      }),
+      [`POST ${ROOT}/actions/runs/4714/cancel`]: () => ({
+        status: 403,
+        json: { message: 'Resource not accessible by integration' },
+      }),
+    });
+    expect(await repository.cancelPipelineRun('4711')).toBe(true);
+    expect(calls.at(-1)?.token).toContain('actions');
+    expect(await repository.cancelPipelineRun('4712')).toBe(false);
+    expect(await repository.cancelPipelineRun('4713')).toBe(false);
+    // What is no number of a run is not sent anywhere.
+    const before = calls.length;
+    expect(await repository.cancelPipelineRun('../4711')).toBe(false);
+    expect(calls).toHaveLength(before);
+    // A refusal for another reason is an error: the App may lack the permission.
+    await expect(repository.cancelPipelineRun('4714')).rejects.toThrow(/403/);
+  });
+
   it('passes on a refusal, and does not guess a run GitHub did not name', async () => {
     const refusing = fakeGitHub({
       [`POST ${ROOT}/actions/workflows/none.yml/dispatches`]: () => ({

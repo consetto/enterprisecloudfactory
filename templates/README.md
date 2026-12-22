@@ -12,6 +12,14 @@ change is: who opened the pull request, wrote one of its commits, started a stag
 answers for one, or started the run. `separation: author` on the approval leaves out only who
 opened the pull request, for a team too small for more.
 
+What a run may cost: every agent step names a limit for its cost (`limits.cost`, in US dollars),
+and the template names one for a whole run, at its top (`limits: { cost: 25.00 }`). An agent
+step starts only while what the run has cost so far and the limit of that step fit; rounds and
+steps retried by hand count. A step that is refused says so with the numbers. A process admin
+can raise the limit of that one run on its page, and whoever steers the run retries the step. A
+template without a limit for the run is held to the limit of the installation
+(`ecf.runs.costLimit`), if it has one.
+
 A process admin checks a template with the action `check` and puts it in use for a project with
 `activate`, both of the template service. A changed template is a new version: activate it again,
 and it applies to runs that start from then on.

@@ -321,6 +321,11 @@ export interface Template {
   readonly id: string;
   readonly name: string;
   readonly description?: string;
+  /**
+   * Limits for a whole run (AI-11). An agent step starts only while what the run has cost so
+   * far, with the limit of that step, stays within this cost. In US dollars.
+   */
+  readonly limits?: { readonly cost: number };
   readonly start: StartTrigger;
   readonly stages: readonly Stage[];
 }

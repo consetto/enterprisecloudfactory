@@ -48,6 +48,7 @@ const DESIGN_TEXT = [
 const TEMPLATE = `schema: ecf/template/v1
 id: views
 name: Views
+limits: { cost: 9.00 }
 start:
   workItem: requirement
   when: { field: tags, becomes: ecf-views }
@@ -512,7 +513,25 @@ describe('the UI of ECF in a browser', () => {
     await viewer.page.getByText('Tax of an order').filter({ visible: true }).first().waitFor();
     await viewer.page.getByText('Paused').filter({ visible: true }).first().waitFor();
     expect(await viewer.page.getByRole('button', { name: 'Resume' }).count()).toBe(0);
+    // What the run may cost is shown to everybody; raising it is not offered.
+    await viewer.page.getByText('Most the run may cost, in US dollars').first().waitFor();
+    expect(await viewer.page.getByRole('button', { name: 'Raise the cost limit' }).count()).toBe(0);
     await viewer.context.close();
+
+    // A process admin raises what this one run may cost.
+    const owner = await signedIn('process-admin');
+    await owner.page.goto(`${base}/runs/${repair.ID}`);
+    await owner.page.getByRole('button', { name: 'Raise the cost limit' }).click();
+    const raise = owner.page.getByRole('dialog');
+    await raise.locator('input').fill('12');
+    await raise.getByRole('button', { name: 'Raise the cost limit' }).click();
+    await raise.waitFor({ state: 'hidden' });
+    await until(
+      async () =>
+        Number((await GET(`${RUNS}/Runs(${repair.ID})`, as('viewer'))).data.costLimitNow) === 12,
+      'the raised limit of the run',
+    );
+    await owner.context.close();
   });
 
   it('shows the change of a run with a finding at its line', async () => {

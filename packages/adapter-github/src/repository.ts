@@ -693,6 +693,23 @@ export class GitHubRepository implements GitRepository {
     }
   }
 
+  async cancelPipelineRun(id: string): Promise<boolean> {
+    if (!/^\d{1,20}$/.test(id)) return false;
+    try {
+      await this.api.json<Json | undefined>(`${this.root}/actions/runs/${id}/cancel`, {
+        ...(await this.call('pipelines')),
+        method: 'POST',
+      });
+      return true;
+    } catch (error) {
+      // 409: the run has ended. 404: the repository has no such run.
+      if (error instanceof GitHubError && (error.status === 409 || error.status === 404)) {
+        return false;
+      }
+      throw error;
+    }
+  }
+
   async pipelineRun(id: string): Promise<PipelineRun | null> {
     if (!/^\d{1,20}$/.test(id)) return null;
     const answer = await this.api.json<Json>(

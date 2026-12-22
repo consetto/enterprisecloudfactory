@@ -282,7 +282,8 @@ and does not work against this installation.
 | Update ECF | Check out the new version, `mbt build`, `cf deploy` as in step 5. The deployment stops the backend briefly, brings the database up to date, and starts it again. Runs in flight go on: they are rows in the database |
 | Read the log | `cf logs ecf-srv --recent`. One JSON object per line |
 | Replace a key | `cf update-user-provided-service <service> -p ...`, then `cf restage ecf-srv`. For a key of ARC-1 change it at ARC-1 first, with the old and the new key side by side |
-| Stop all agents at once | The page "Administration", "Stop all agents"; "Allow agents again" lifts it. Every use is in the audit record |
+| Stop all agents at once | The page "Administration", "Stop all agents"; "Allow agents again" lifts it. No agent step starts, and the jobs of agents that run in the pipeline are ended at GitHub. Every use is in the audit record |
+| Let a run cost more | A step says that the run has reached its cost limit. A process admin opens the run and chooses "Raise the cost limit"; whoever steers the run then runs the step again. The limit comes from the template, or from the setting `ecf.runs.costLimit` (US dollars) for a template that names none |
 | See what the backend still has to do | The page "Administration", "Work of the backend": the scheduled tasks and the steps that wait. A message that is parked after ten attempts needs a look; its last failure is shown |
 | Look into the audit record | The page "Audit record", for auditors: search, one event in full, export as a file |
 | Back up and restore | The backups of the PostgreSQL service. After a restore, have the audit record verified on the page "Audit record": it says where the record ends |

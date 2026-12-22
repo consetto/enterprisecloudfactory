@@ -6,6 +6,8 @@
  */
 import { ROLE_NAMES } from '@ecf/core';
 import cds from '@sap/cds';
+import { costLimitOf, costOfRuns } from '../runs/cost.ts';
+import { templateOfRevision } from '../templates/templates.ts';
 import { inProject, inProjects, projectScope, type Token } from './settings.ts';
 
 const STATES = 'ecf.WorkItemStates';
@@ -25,6 +27,8 @@ const NEEDED = [
   'askedOf',
   'steeredBy',
   'accountable',
+  'revision_ID',
+  'costLimit',
 ];
 const ENDED = ['completed', 'stopped'];
 
@@ -260,6 +264,28 @@ export function registerRunViews(service: cds.ApplicationService): void {
       row.canAttach = developer && !ended;
       row.canName = developer && !ended;
       row.hasChange = link !== undefined || earlier.has(row.ID as string);
+    }
+
+    // What a run has cost and may cost is shown with the run itself, not in a list of runs.
+    const [one] = rows;
+    if (rows.length === 1 && one) {
+      let limit: number | undefined;
+      try {
+        limit =
+          typeof one.revision_ID === 'string'
+            ? costLimitOf(
+                one.costLimit as number | string | null | undefined,
+                await templateOfRevision(one.revision_ID),
+              )
+            : undefined;
+      } catch {
+        // A run whose template version cannot be read is shown without a limit.
+        limit = undefined;
+      }
+      one.costSpent = (await costOfRuns([one.ID as string])).get(one.ID as string) ?? 0;
+      one.costLimitNow = limit ?? null;
+      one.canRaiseCost =
+        req.user.is('ProcessAdmin') && limit !== undefined && !ENDED.includes(one.status ?? '');
     }
   });
 }

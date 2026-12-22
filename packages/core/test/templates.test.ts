@@ -132,6 +132,24 @@ describe('validating a template', () => {
     ]);
   });
 
+  it('refuses a cost limit for the run that an agent step of the template alone is over (AI-11)', () => {
+    // The first step of the template may cost 2.00.
+    expect(messages({ ...abapFeature, limits: { cost: 30 } })).toEqual([]);
+    expect(
+      messages({ ...abapFeature, limits: { cost: 2 } }).filter((m) => /"review"/.test(m)),
+    ).toEqual([]);
+    const problems = validateTemplate(
+      { ...abapFeature, limits: { cost: 1.5 } },
+      fullSupport,
+    ).problems;
+    expect(problems.length).toBeGreaterThan(0);
+    expect(problems[0]).toEqual({
+      path: ['stages', 0, 'steps', 0, 'limits', 'cost'],
+      message:
+        'Step "review" may cost 2.00 US dollars, and a whole run 1.50: the step could never start.',
+    });
+  });
+
   it('wants a limit for turns only where an agent may look things up (D44)', () => {
     const withTurns = changed((t) => {
       (t.stages[0]?.steps?.[0] as { limits: object }).limits = { time: '10m', cost: 2, turns: 5 };

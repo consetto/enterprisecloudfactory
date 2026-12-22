@@ -20,6 +20,7 @@ import {
   systemNames,
   workItemPort,
 } from '../ports.ts';
+import { cancelAgentJobs } from '../runner/generation.ts';
 import { handleTransitions } from '../runs/transitions.ts';
 import { queuedTask } from '../tasks.ts';
 import { connectProject, disconnectProject, ProjectError } from './projects.ts';
@@ -202,7 +203,21 @@ export class AdminService extends cds.ApplicationService {
     });
 
     // Both answer whether the setting changed.
-    this.on('stopAgents', (req) => setAgentsStopped(true, req.user.id));
+    this.on('stopAgents', async (req) => {
+      const changed = await setAgentsStopped(true, req.user.id);
+      // The jobs in which agents work now are ended as well, also when the switch was set
+      // before: a job may have slipped through. The switch holds whatever the provider says.
+      const provider = gitProvider();
+      if (provider) {
+        try {
+          const ended = await cancelAgentJobs(provider);
+          if (ended.asked > 0 || ended.failed > 0) LOG.info('ended the jobs of agents', ended);
+        } catch (error) {
+          LOG.warn('the jobs of agents could not be ended', { reason: (error as Error).message });
+        }
+      }
+      return changed;
+    });
     this.on('allowAgents', (req) => setAgentsStopped(false, req.user.id));
 
     this.on('access', 'Projects', (req) => accessOf((req.params as [{ ID: string }])[0].ID));

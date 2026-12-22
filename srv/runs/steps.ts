@@ -27,6 +27,7 @@ import cds from '@sap/cds';
 import { agentsStopped } from '../agents/settings.ts';
 import { stepExecutor, stepExecutors } from '../ports.ts';
 import { fileOfRevision, templateOfRevision } from '../templates/templates.ts';
+import { refusedForCost } from './cost.ts';
 import {
   type Actor,
   type Applied,
@@ -297,6 +298,8 @@ export async function runStep(executionId: string): Promise<void> {
 
     const step = findStep(template, row.step)?.step;
     const executor = stepExecutor(row.executor);
+    // The limit of the whole run (AI-11): why an agent step may not start, or nothing.
+    const overCost = step && executor ? await refusedForCost(run, template, step) : undefined;
     let result: StepResult | 'accepted' | typeof OVERDUE | typeof WITHDRAWN;
     if (!step) {
       result = { outcome: 'failed', reason: `The template has no step "${row.step}".` };
@@ -308,6 +311,9 @@ export async function runStep(executionId: string): Promise<void> {
     } else if (step.type === 'agent' && (await agentsStopped())) {
       // The kill switch (AI-11): no agent step starts. The step is retried when it is lifted.
       result = { outcome: 'failed', reason: 'A system admin has stopped all agent steps.' };
+    } else if (overCost !== undefined) {
+      // The step does not start. It is retried when a process admin has raised the limit.
+      result = { outcome: 'failed', reason: overCost };
     } else {
       const state = JSON.parse(run.state) as RunState;
       const timeLimit = AbortSignal.timeout(row.timeLimitMs);

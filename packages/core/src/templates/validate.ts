@@ -82,6 +82,22 @@ export function validateTemplate(
     );
   }
 
+  // The cost of a whole run: a step whose own limit is above it could never start.
+  const runCost = template.limits?.cost;
+  if (runCost !== undefined) {
+    template.stages.forEach((stage, index) => {
+      (stage.steps ?? []).forEach((step, stepIndex) => {
+        const cost = step.type === 'agent' ? step.limits?.cost : undefined;
+        if (cost !== undefined && cost > runCost) {
+          problem(
+            ['stages', index, 'steps', stepIndex, 'limits', 'cost'],
+            `Step "${step.id}" may cost ${cost.toFixed(2)} US dollars, and a whole run ${runCost.toFixed(2)}: the step could never start.`,
+          );
+        }
+      });
+    });
+  }
+
   // Names.
   for (const id of duplicates(template.stages.map((stage) => stage.id))) {
     problem(['stages'], `Two stages are called "${id}".`);
