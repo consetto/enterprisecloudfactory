@@ -51,19 +51,19 @@ that process.
 The code can come from an agent or from your developers. Both ways end in the same checks and
 the same approvals.
 
-### When an agent writes the code
-
 ```mermaid
 flowchart LR
   R["Requirement<br/>in Cloud ALM"] --> A1["AI reviews<br/>the requirement"]
   A1 --> P1{{"Person<br/>approves"}}
-  P1 --> A2["AI drafts<br/>the design"]
-  A2 --> P2{{"Person<br/>approves"}}
-  P2 --> A3["AI writes<br/>the code"]
-  A3 --> C["Checks and<br/>AI code review"]
-  C --> P3{{"Person<br/>approves"}}
-  P3 --> S["SAP system,<br/>on a transport"]
+  P1 --> A2["AI drafts the design<br/>and writes the code"]
+  P1 --> H["Developer writes the code,<br/>in git or in the SAP system"]
+  A2 --> C["Checks and<br/>AI code review"]
+  H --> C
+  C --> P2{{"Person<br/>approves"}}
+  P2 --> S["Code in git and<br/>in the SAP system"]
 ```
+
+### When an agent writes the code
 
 One requirement, from start to finish, with the delivered template `abap-feature`:
 
@@ -95,15 +95,6 @@ it, `abap-change` brings the commit into the development system.
 request. Their code is in transport requests. With the template `feature-check`, ECF steps in
 when the feature is set to "Successfully Tested" in Cloud ALM, before it moves on:
 
-```mermaid
-flowchart LR
-  D["Developer writes code<br/>in the SAP system"] --> F["Feature is set to<br/>Successfully Tested"]
-  F --> T["ECF reads the<br/>transport requests"]
-  T --> C["Checks in the system:<br/>syntax, unit tests, ATC"]
-  C --> A["AI reviews the code<br/>against the requirement"]
-  A --> G["Compared with git:<br/>pull request for what is missing"]
-```
-
 1. ECF reads which transport requests belong to the feature, and what they hold.
 2. It runs the syntax check, the unit tests and the ATC on those objects in the development
    system, as they are there.
@@ -113,8 +104,7 @@ flowchart LR
    request, so that git knows what moves on. Or the check fails; your template decides.
 
 The result is shown with the feature. Which status starts the check is a setting of the
-template. This check is new: it is built and tested, but has not run on real systems yet, and it
-cannot yet bring a new object to git, only a changed one.
+template.
 
 <table>
   <tr>
