@@ -22,6 +22,11 @@ import {
   type TransportCheckRecord,
   transportCheckTitle,
 } from '../systems/transport-check.ts';
+import {
+  TRANSPORT_GIT,
+  type TransportGitRecord,
+  transportGitTitle,
+} from '../systems/transport-git.ts';
 import { workItemUrl } from './run-views.ts';
 import { countOf, scopeListsToProject } from './settings.ts';
 import { runAddress } from './static.ts';
@@ -133,6 +138,13 @@ export interface FeaturePage {
       criteria: { criterion: string; state: string; evidence: string }[];
       notRead: string[];
     } | null;
+    /** The comparison with git, when the run made one. */
+    git: {
+      outcome: 'passed' | 'blocked' | 'incomplete';
+      title: string;
+      /** The pull request of ECF with the version of the system. */
+      pullRequest: { number: number; url: string } | null;
+    } | null;
   } | null;
 }
 
@@ -153,6 +165,7 @@ async function checkOf(feature: string): Promise<FeaturePage['check']> {
   if (!row) return null;
   let record: TransportCheckRecord;
   let reviewed: TransportReviewRecord | undefined;
+  let compared: TransportGitRecord | undefined;
   try {
     record = JSON.parse(row.content) as TransportCheckRecord;
     // The review of the same run, where the run got that far.
@@ -164,6 +177,14 @@ async function checkOf(feature: string): Promise<FeaturePage['check']> {
         .orderBy('createdAt desc'),
     )) as { content: string } | undefined;
     reviewed = kept ? (JSON.parse(kept.content) as TransportReviewRecord) : undefined;
+    const withGit = (await cds.tx(() =>
+      SELECT.one
+        .from('ecf.Artifacts')
+        .columns('content')
+        .where({ kind: TRANSPORT_GIT, run_ID: row.run_ID })
+        .orderBy('createdAt desc'),
+    )) as { content: string } | undefined;
+    compared = withGit ? (JSON.parse(withGit.content) as TransportGitRecord) : undefined;
   } catch {
     return null;
   }
@@ -202,9 +223,25 @@ async function checkOf(feature: string): Promise<FeaturePage['check']> {
           .filter(Boolean)
           .join('\n'),
       })),
+      // And how the objects stand to git.
+      ...(compared?.findings ?? []).map((finding) => ({
+        severity: finding.severity,
+        check: finding.check,
+        object: finding.object,
+        message: finding.message,
+      })),
     ],
     notChecked: [...record.notChecked],
-    notes: [...record.notes],
+    notes: [...record.notes, ...(compared?.notes ?? [])],
+    git: compared
+      ? {
+          outcome: compared.outcome,
+          title: transportGitTitle(compared),
+          pullRequest: compared.pullRequest
+            ? { number: compared.pullRequest.number, url: compared.pullRequest.url }
+            : null,
+        }
+      : null,
     review: reviewed
       ? {
           outcome: reviewed.outcome,

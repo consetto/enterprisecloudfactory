@@ -3,11 +3,15 @@
  * stand-ins for Cloud ALM and for the development system.
  */
 
+import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { AbapSystemPort, DeployObject } from '@ecf/abap-deploy';
+import { type AbapSystemPort, type DeployObject, definitionOf } from '@ecf/abap-deploy';
+import { type RepositoryObject, readRepository } from '@ecf/abapgit';
 import type { AgentAnswer, AgentPort, AgentTask, CodeReview, WorkItem } from '@ecf/core';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { FakeSystem } from '../../packages/abap-deploy/test/fake-system.ts';
+import { classXml, packageXml, settings } from '../../packages/abapgit/test/fixture.ts';
 import { BackendAgents } from '../../srv/agents/backend.ts';
 import { CodeReviewExecutor } from '../../srv/agents/code-review.ts';
 import { DesignExecutor } from '../../srv/agents/design.ts';
@@ -29,6 +33,7 @@ import { readAllProjects } from '../../srv/reading/reader.ts';
 import { handleTransitions } from '../../srv/runs/transitions.ts';
 import { SystemCheckExecutor } from '../../srv/systems/system-check.ts';
 import type { TransportCheckRecord } from '../../srv/systems/transport-check.ts';
+import type { TransportGitRecord } from '../../srv/systems/transport-git.ts';
 import { FolderTemplates } from '../../srv/templates/source.ts';
 import { FakeWorkItems } from './fake-work-items.ts';
 import { BASE, MemoryGit, REPOSITORY } from './memory-git.ts';
@@ -96,6 +101,35 @@ const classOf = (name: string, main = '', tests = ''): DeployObject => ({
 });
 const WITH_TEST = 'CLASS ltc DEFINITION FOR TESTING.\nENDCLASS.\n';
 
+const TEMPLATES = join(import.meta.dirname, '..', '..', 'templates');
+const MANIFEST = `schema: ecf/manifest/v1
+abap:
+  package: ZORDERS
+`;
+/** A class as git holds it: its metadata, its main source, and its tests where it has some. */
+const filesOf = (object: DeployObject): Record<string, string> => {
+  if (object.definition.kind !== 'source') return {};
+  const base = `src/${object.name.toLowerCase()}.clas`;
+  const part = (name: string) =>
+    object.definition.kind === 'source'
+      ? (object.definition.parts.find((each) => each.part === name)?.source ?? '')
+      : '';
+  return {
+    [`${base}.xml`]: classXml(object.name, object.description),
+    [`${base}.abap`]: part('main'),
+    ...(part('testclasses') === '' ? {} : { [`${base}.testclasses.abap`]: part('testclasses') }),
+  };
+};
+/** The repository of the project with these objects on its main branch. */
+const repositoryWith = (objects: readonly DeployObject[]): Record<string, string> => ({
+  '.abapgit.xml': settings(),
+  '.ecf/manifest.yaml': MANIFEST,
+  'src/package.devc.xml': packageXml('Orders'),
+  ...Object.assign({}, ...objects.map(filesOf)),
+});
+/** What the tests put into the system, to give git the same. */
+let seeded: DeployObject[] = [];
+
 interface Run {
   ID: string;
   status: string;
@@ -111,7 +145,16 @@ let counter = 0;
  */
 async function check(
   transports: { id: string; origin: 'assigned' | 'reference' }[],
-  options: { requirement?: boolean; repository?: boolean } = {},
+  options: {
+    requirement?: boolean;
+    /**
+     * `same`: the repository of the project holds what the system holds, and what the test put
+     * there. `as-is`: it holds what the test put there. `none`: the project has no repository.
+     */
+    repository?: 'same' | 'as-is' | 'none';
+    /** What the template says of code that is not in git; as delivered when not given. */
+    notInGit?: 'fail';
+  } = {},
 ) {
   counter += 1;
   const projectId = `00000000-0000-0000-0016-${String(counter).padStart(12, '0')}`;
@@ -158,7 +201,25 @@ async function check(
       links: [],
     });
   }
-  if (options.repository) {
+  if (options.notInGit === 'fail') {
+    // The delivered template, with the other answer to code that is not in git.
+    const folder = mkdtempSync(join(tmpdir(), 'ecf-templates-'));
+    cpSync(join(TEMPLATES, 'feature-check'), join(folder, 'feature-check'), { recursive: true });
+    const path = join(folder, 'feature-check', 'template.yaml');
+    writeFileSync(
+      path,
+      readFileSync(path, 'utf8').replace('notInGit: pull-request', 'notInGit: fail'),
+    );
+    setTemplateSource(new FolderTemplates(folder));
+  }
+  const repository = options.repository ?? 'same';
+  if (repository === 'same') {
+    git.revisions.set(BASE, {
+      ...repositoryWith(seeded.filter((each) => system.objects.has(`${each.type} ${each.name}`))),
+      ...git.revisions.get(BASE),
+    });
+  }
+  if (repository !== 'none') {
     await POST(
       `${ADMIN}/Projects('${projectId}')/connectRepository`,
       { repository: REPOSITORY },
@@ -197,10 +258,17 @@ async function check(
         reviewed.rows.length === 0
           ? undefined
           : (JSON.parse(reviewed.rows[0].content) as TransportReviewRecord);
+      const compared = await sql(
+        `SELECT content FROM ecf_Artifacts WHERE run_ID = '${run.ID}' AND kind = 'transport-git'`,
+      );
       return {
         run: (await GET(`${RUNS}/Runs(${run.ID})`, as('viewer'))).data as Run,
         record,
         review,
+        inGit:
+          compared.rows.length === 0
+            ? undefined
+            : (JSON.parse(compared.rows[0].content) as TransportGitRecord),
         feature,
         requirement,
       };
@@ -212,7 +280,12 @@ async function check(
 
 beforeEach(() => {
   // The templates ECF delivers, as an installation has them.
-  setTemplateSource(new FolderTemplates(join(import.meta.dirname, '..', '..', 'templates')));
+  setTemplateSource(new FolderTemplates(TEMPLATES));
+  seeded = [];
+  git.branches = new Map();
+  git.pulls = new Map();
+  git.commits = [];
+  git.opened = [];
   setStepExecutor('check', new CheckSteps(new OfflineCheckExecutor(), new SystemCheckExecutor()));
   agent.tasks = [];
   agent.answer = pass;
@@ -236,6 +309,7 @@ beforeEach(() => {
 /** Puts an object into the system and into a request, whole or as parts of it. */
 function held(object: DeployObject, request: string, parts = false) {
   system.seed(object);
+  seeded.push(object);
   if (!system.requests.has(request)) system.open(request, 'DEVELOPER');
   system.held.set(`${object.type} ${object.name}`, request);
   if (parts) system.inParts.add(`${object.type} ${object.name}`);
@@ -650,7 +724,7 @@ describe('the AI review of what the transport requests hold', () => {
     git.revisions = new Map([
       [BASE, { [`docs/design/${displayId}.md`]: '# Design\nThe total is computed in ZCL_ORDER.' }],
     ]);
-    const given = await check([{ id: 'DEVK900001', origin: 'assigned' }], { repository: true });
+    const given = await check([{ id: 'DEVK900001', origin: 'assigned' }], { repository: 'same' });
     expect(given.review?.designs).toEqual([`docs/design/${displayId}.md`]);
     expect(sectionsOf().map((section) => section.title)).toContain(
       `An approved design (docs/design/${displayId}.md)`,
@@ -659,7 +733,7 @@ describe('the AI review of what the transport requests hold', () => {
 
     agent.tasks = [];
     git.revisions = new Map([[BASE, {}]]);
-    const none = await check([{ id: 'DEVK900001', origin: 'assigned' }], { repository: true });
+    const none = await check([{ id: 'DEVK900001', origin: 'assigned' }], { repository: 'same' });
     expect(none.review?.designs).toEqual([]);
     expect(none.review?.notGiven).toEqual([
       `the approved design of ${none.requirement.displayId}: the branch main has no file docs/design/${none.requirement.displayId}.md`,
@@ -668,7 +742,9 @@ describe('the AI review of what the transport requests hold', () => {
     expect(none.review?.outcome).toBe('passed');
     // Without a repository the project has no designs to give.
     agent.tasks = [];
-    const without = await check([{ id: 'DEVK900001', origin: 'assigned' }]);
+    const without = await check([{ id: 'DEVK900001', origin: 'assigned' }], {
+      repository: 'none',
+    });
     expect(without.review?.notGiven).toEqual([
       'the approved designs: the project has no repository connected',
     ]);
@@ -707,5 +783,296 @@ describe('the AI review of what the transport requests hold', () => {
         .filter((section) => !section.untrusted)
         .map((section) => section.title),
     ).toEqual(['Review criteria', 'What you review']);
+  });
+});
+
+describe('the comparison of what the transport requests hold with git', () => {
+  const ONE = [{ id: 'DEVK900001', origin: 'assigned' as const }];
+  const inGit = classOf('ZCL_ORDER', '" as git has it', WITH_TEST);
+  const inSystem = classOf('ZCL_ORDER', '" changed in the system', WITH_TEST);
+
+  it('passes without a pull request when git has everything as the system holds it', async () => {
+    held(inSystem, 'DEVK900001');
+    const { run, inGit: compared } = await check(ONE);
+    expect(run.status).toBe('completed');
+    expect(compared).toMatchObject({
+      system: 'DEV',
+      repository: REPOSITORY,
+      branch: 'main',
+      commit: BASE,
+      notInGit: 'pull-request',
+      objects: [{ object: 'CLAS ZCL_ORDER', state: 'same' }],
+      pullRequest: null,
+      findings: [],
+      outcome: 'passed',
+    });
+    expect(git.commits).toEqual([]);
+    expect(git.opened).toEqual([]);
+  });
+
+  it('opens a pull request with the version of the system, and passes, when the template says so', async () => {
+    held(inSystem, 'DEVK900001');
+    git.revisions.set(BASE, repositoryWith([inGit]));
+    const { run, inGit: compared, feature } = await check(ONE, { repository: 'as-is' });
+    expect(run.status).toBe('completed');
+    const branch = `ecf/check-${feature.displayId}`;
+    // One commit on a branch of ECF, from the head of main, with the file as the system has it.
+    expect(git.commits).toHaveLength(1);
+    expect(git.commits[0]).toMatchObject({ branch, expectedHead: BASE });
+    expect(git.commits[0]?.changes).toEqual([
+      {
+        path: 'src/zcl_order.clas.abap',
+        content: 'CLASS ZCL_ORDER DEFINITION PUBLIC.\nENDCLASS.\n" changed in the system\n',
+      },
+    ]);
+    expect(git.commits[0]?.message).toContain(`what DEV holds for ${feature.displayId}`);
+    // A pull request into main that people approve; ECF merged nothing.
+    expect(git.opened).toHaveLength(1);
+    const pull = git.pulls.get(git.opened[0]?.number ?? 0);
+    expect(pull).toMatchObject({ state: 'open', base: { branch: 'main' }, head: { branch } });
+    expect(git.opened[0]?.body).toContain('CLAS ZCL\\_ORDER: main');
+    expect(git.opened[0]?.body).toContain('A person approves and merges it; ECF does not.');
+    expect(compared).toMatchObject({
+      objects: [{ object: 'CLAS ZCL_ORDER', state: 'differs', parts: ['main'], written: true }],
+      pullRequest: { number: pull?.number, branch, commit: git.commits[0]?.commit },
+      outcome: 'passed',
+    });
+    expect(compared?.findings).toEqual([
+      {
+        severity: 'info',
+        check: 'git',
+        object: 'CLAS ZCL_ORDER',
+        path: null,
+        line: null,
+        message: `CLAS ZCL_ORDER is in DEV in another version than on the branch main of ${REPOSITORY} (main). The pull request #${pull?.number} brings the version of the system to git; a person approves it.`,
+      },
+    ]);
+    // What ECF did is on record.
+    const events = await sql(
+      `SELECT details FROM ecf_AuditEvents WHERE action = 'run.system-version-proposed' AND subjectId = '${run.ID}'`,
+    );
+    expect(events.rows).toHaveLength(1);
+  });
+
+  it('writes a part git does not have yet, and removes one the system no longer has', async () => {
+    // The system got tests git does not have; and lost none.
+    held(classOf('ZCL_ORDER', '', WITH_TEST), 'DEVK900001');
+    // The system has no tests any more for a class git has tests for.
+    held(classOf('ZCL_TAX'), 'DEVK900001');
+    git.revisions.set(
+      BASE,
+      repositoryWith([classOf('ZCL_ORDER'), classOf('ZCL_TAX', '', WITH_TEST)]),
+    );
+    const { inGit: compared } = await check(ONE, { repository: 'as-is' });
+    expect(git.commits[0]?.changes).toEqual([
+      { path: 'src/zcl_order.clas.testclasses.abap', content: WITH_TEST },
+      { path: 'src/zcl_tax.clas.testclasses.abap', content: null },
+    ]);
+    expect(compared?.objects).toEqual([
+      { object: 'CLAS ZCL_ORDER', state: 'differs', parts: ['testclasses'], written: true },
+      { object: 'CLAS ZCL_TAX', state: 'differs', parts: ['testclasses'], written: true },
+    ]);
+  });
+
+  it('removes from git the files of an object the system no longer has', async () => {
+    held(classOf('ZCL_ORDER', '', WITH_TEST), 'DEVK900001');
+    held(classOf('ZCL_GONE'), 'DEVK900001');
+    git.revisions.set(
+      BASE,
+      repositoryWith([classOf('ZCL_ORDER', '', WITH_TEST), classOf('ZCL_GONE')]),
+    );
+    system.objects.delete('CLAS ZCL_GONE');
+    const { run, inGit: compared } = await check(ONE, { repository: 'as-is' });
+    expect(run.status).toBe('completed');
+    expect(git.commits[0]?.changes).toEqual([
+      { path: 'src/zcl_gone.clas.xml', content: null },
+      { path: 'src/zcl_gone.clas.abap', content: null },
+    ]);
+    expect(compared?.objects).toEqual([
+      { object: 'CLAS ZCL_ORDER', state: 'same' },
+      { object: 'CLAS ZCL_GONE', state: 'deleted', written: true },
+    ]);
+    expect(git.opened[0]?.body).toContain('no longer in the system, removed here');
+  });
+
+  it('blocks, and writes nothing to git, when the template says that code not in git fails', async () => {
+    held(inSystem, 'DEVK900001');
+    git.revisions.set(BASE, repositoryWith([inGit]));
+    const { run, inGit: compared } = await check(ONE, { repository: 'as-is', notInGit: 'fail' });
+    expect(run.status).toBe('stopped');
+    expect(compared).toMatchObject({ notInGit: 'fail', outcome: 'blocked', pullRequest: null });
+    expect(compared?.findings.map((finding) => [finding.severity, finding.message])).toEqual([
+      [
+        'error',
+        `CLAS ZCL_ORDER is in DEV in another version than on the branch main of ${REPOSITORY} (main).`,
+      ],
+    ]);
+    expect(git.commits).toEqual([]);
+    expect(git.opened).toEqual([]);
+  });
+
+  it('blocks for an object git does not have at all, and then opens no pull request for the others either', async () => {
+    held(inSystem, 'DEVK900001');
+    held(classOf('ZCL_NEW', '', WITH_TEST), 'DEVK900001');
+    git.revisions.set(BASE, repositoryWith([inGit]));
+    const { run, inGit: compared } = await check(ONE, { repository: 'as-is' });
+    expect(run.status).toBe('stopped');
+    expect(compared?.outcome).toBe('blocked');
+    expect(compared?.objects).toEqual([
+      { object: 'CLAS ZCL_ORDER', state: 'differs', parts: ['main'] },
+      {
+        object: 'CLAS ZCL_NEW',
+        state: 'not-in-git',
+        reason:
+          'a new object needs its metadata file, which ECF cannot write: bring it to git with abapGit once',
+      },
+    ]);
+    expect(compared?.findings.map((finding) => [finding.severity, finding.object])).toEqual([
+      ['error', 'CLAS ZCL_NEW'],
+      ['warning', 'CLAS ZCL_ORDER'],
+    ]);
+    expect(compared?.findings[0]?.message).toBe(
+      `CLAS ZCL_NEW is in DEV, and the branch main of ${REPOSITORY} does not have it. ECF cannot bring it to git: a new object needs its metadata file, which ECF cannot write: bring it to git with abapGit once.`,
+    );
+    expect(git.commits).toEqual([]);
+    expect(git.opened).toEqual([]);
+  });
+
+  it('continues the open pull request of an earlier check of the feature', async () => {
+    held(inSystem, 'DEVK900001');
+    git.revisions.set(BASE, repositoryWith([inGit]));
+    // An earlier check of this feature left a branch with an open pull request.
+    const branch = `ecf/check-6-${counter + 1}`;
+    const earlier = 'e'.repeat(40);
+    git.revisions.set(earlier, repositoryWith([inGit]));
+    git.branches.set(branch, earlier);
+    git.pulls.set(77, {
+      number: 77,
+      title: 'Earlier',
+      state: 'open',
+      draft: false,
+      head: { branch, commit: earlier },
+      base: { branch: 'main' },
+      author: { id: '900', login: 'ecf[bot]', kind: 'program' },
+      fromFork: false,
+      mergedAt: null,
+      url: `https://git.example.com/${REPOSITORY}/pull/77`,
+    });
+    const { inGit: compared } = await check(ONE, { repository: 'as-is' });
+    expect(git.commits).toHaveLength(1);
+    expect(git.commits[0]).toMatchObject({ branch, expectedHead: earlier });
+    expect(git.opened).toEqual([]);
+    expect(compared?.pullRequest).toMatchObject({ number: 77, branch });
+  });
+
+  it('blocks for a project without a repository: none of the code is in git', async () => {
+    held(inSystem, 'DEVK900001');
+    const { run, inGit: compared } = await check(ONE, { repository: 'none' });
+    expect(run.status).toBe('stopped');
+    expect(compared).toMatchObject({ repository: null, outcome: 'blocked', objects: [] });
+    expect(compared?.findings[0]?.message).toMatch(/^The project has no repository connected/);
+  });
+
+  it('does not compare after a check or a review that blocks: a pull request holds what passed', async () => {
+    held(classOf('ZCL_ORDER', '" ATC FINDING', WITH_TEST), 'DEVK900001');
+    git.revisions.set(BASE, repositoryWith([inGit]));
+    const { run, inGit: compared } = await check(ONE, { repository: 'as-is' });
+    expect(run.status).toBe('stopped');
+    expect(compared).toBeUndefined();
+    expect(git.commits).toEqual([]);
+  });
+
+  it('does not compare an object with a version that is not active, and does not pass then', async () => {
+    held(inSystem, 'DEVK900001');
+    git.revisions.set(BASE, repositoryWith([inGit]));
+    // A developer changed the class again and did not activate it.
+    const stored = system.objects.get('CLAS ZCL_ORDER');
+    if (stored) stored.draft = new Map([['main', '" not active yet']]);
+    const { run, inGit: compared } = await check(ONE, { repository: 'as-is' });
+    expect(compared?.objects).toEqual([
+      {
+        object: 'CLAS ZCL_ORDER',
+        state: 'not-compared',
+        reason:
+          'DEV holds a version of it that is not active, and the transport request carries the active one',
+      },
+    ]);
+    expect(compared?.outcome).toBe('incomplete');
+    expect(run.status).toBe('stopped');
+    expect(git.commits).toEqual([]);
+  });
+
+  it('fails with the reason when the repository does not say which package it holds', async () => {
+    held(inSystem, 'DEVK900001');
+    const files = repositoryWith([inGit]);
+    delete files['.ecf/manifest.yaml'];
+    git.revisions.set(BASE, files);
+    const { run } = await check(ONE, { repository: 'as-is' });
+    expect(run.status).toBe('failed');
+    expect(run.detail).toBe(
+      `The branch main of ${REPOSITORY} has no .ecf/manifest.yaml. It names the package of the repository.`,
+    );
+  });
+});
+
+describe('the comparison with git of an object that is written from values', () => {
+  const dtel = (text: string) => `<?xml version="1.0" encoding="utf-8"?>
+<abapGit version="v1.0.0" serializer="LCL_OBJECT_DTEL" serializer_version="v1.0.0">
+ <asx:abap xmlns:asx="http://www.sap.com/abapxml" version="1.0">
+  <asx:values>
+   <DD04V>
+    <ROLLNAME>ZORDER_NOTE</ROLLNAME>
+    <DDLANGUAGE>E</DDLANGUAGE>
+    <DATATYPE>CHAR</DATATYPE>
+    <LENG>000020</LENG>
+    <DDTEXT>${text}</DDTEXT>
+    <REPTEXT>Note</REPTEXT>
+    <SCRTEXT_S>Note</SCRTEXT_S>
+    <SCRTEXT_M>Note</SCRTEXT_M>
+    <SCRTEXT_L>Note</SCRTEXT_L>
+    <HEADLEN>10</HEADLEN>
+    <SCRLEN1>10</SCRLEN1>
+    <SCRLEN2>20</SCRLEN2>
+    <SCRLEN3>40</SCRLEN3>
+   </DD04V>
+  </asx:values>
+ </asx:abap>
+</abapGit>
+`;
+  /** The data element as the system holds it, read from the files as a deployment reads them. */
+  const inSystem = (text: string): DeployObject => {
+    const repository = readRepository(
+      new Map([
+        ['.abapgit.xml', settings()],
+        ['src/zorder_note.dtel.xml', dtel(text)],
+      ]),
+      { rootPackage: 'ZORDERS' },
+    );
+    const defined = definitionOf(repository.objects[0] as RepositoryObject, repository);
+    if ('problems' in defined) throw new Error(defined.problems.join(' '));
+    return defined.object;
+  };
+
+  it('is the same when the values are, and blocks when they differ: ECF writes no file for it', async () => {
+    held(classOf('ZCL_ORDER', '', WITH_TEST), 'DEVK900001');
+    held(inSystem('Note of an order'), 'DEVK900001');
+    git.revisions.set(BASE, {
+      ...repositoryWith([classOf('ZCL_ORDER', '', WITH_TEST)]),
+      'src/zorder_note.dtel.xml': dtel('Note of an order'),
+    });
+    const same = await check([{ id: 'DEVK900001', origin: 'assigned' }], { repository: 'as-is' });
+    expect(same.inGit?.objects).toContainEqual({ object: 'DTEL ZORDER_NOTE', state: 'same' });
+    expect(same.inGit?.outcome).toBe('passed');
+
+    system.seed(inSystem('Note, changed in the system'));
+    const other = await check([{ id: 'DEVK900001', origin: 'assigned' }], { repository: 'as-is' });
+    expect(other.inGit?.objects).toContainEqual({
+      object: 'DTEL ZORDER_NOTE',
+      state: 'differs',
+      reason: 'ECF writes no files for objects of the type DTEL',
+    });
+    expect(other.inGit?.outcome).toBe('blocked');
+    expect(other.run.status).toBe('stopped');
+    expect(git.commits).toEqual([]);
   });
 });

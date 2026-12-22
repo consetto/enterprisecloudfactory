@@ -470,6 +470,40 @@ describe('the UI of ECF in a browser', () => {
        SELECT gen_random_uuid(), ID, 'check', 1, 'review', 'transport-review', '${JSON.stringify(reviewed).replaceAll("'", "''")}', 'x', true, now()
        FROM ecf_Runs WHERE kind = 'feature' AND workItem = '${feature}'`,
     );
+    // And ECF compared the objects with git, and opened a pull request with what the system holds.
+    const inGit = {
+      system: 'DEV',
+      feature,
+      repository: 'example/orders',
+      branch: 'main',
+      commit: 'b'.repeat(40),
+      notInGit: 'pull-request',
+      objects: [{ object: 'CLAS ZCL_TAX', state: 'differs', parts: ['main'], written: true }],
+      pullRequest: {
+        number: 512,
+        url: 'https://git.example.com/example/orders/pull/512',
+        branch: 'ecf/check-13-1',
+        commit: 'c'.repeat(40),
+      },
+      findings: [
+        {
+          severity: 'info',
+          check: 'git',
+          object: 'CLAS ZCL_TAX',
+          path: null,
+          line: null,
+          message: 'CLAS ZCL_TAX is in DEV in another version than on the branch main.',
+        },
+      ],
+      outcome: 'passed',
+      blocking: ['error'],
+      notes: [],
+    };
+    await sql(
+      `INSERT INTO ecf_Artifacts (ID, run_ID, stage, round, step, kind, content, hash, aiGenerated, createdAt)
+       SELECT gen_random_uuid(), ID, 'check', 1, 'git', 'transport-git', '${JSON.stringify(inGit).replaceAll("'", "''")}', 'x', false, now()
+       FROM ecf_Runs WHERE kind = 'feature' AND workItem = '${feature}'`,
+    );
 
     const { context, page } = await signedIn('viewer');
     await page.goto(`${base}/ui/`);
@@ -508,6 +542,20 @@ describe('the UI of ECF in a browser', () => {
     await page.getByText('The rate comes from the table: Line 12 sets 19.').waitFor();
     await page.getByText('Not met', { exact: true }).waitFor();
     await page.getByText('zcl_tax.clas.abap, line 12').waitFor();
+    // The comparison with git, with the pull request ECF opened.
+    await page.getByText('Comparison with git').waitFor();
+    await page
+      .getByText(
+        'Passed: 1 object(s) compared with the branch main, 1 not as git has them, pull request #512',
+      )
+      .waitFor();
+    const pull = page.getByRole('link', {
+      name: 'Pull request #512 with the version of the system',
+    });
+    expect(await pull.getAttribute('href')).toBe('https://git.example.com/example/orders/pull/512');
+    await page
+      .getByText('CLAS ZCL_TAX is in DEV in another version than on the branch main.')
+      .waitFor();
     await page.getByText('In Implementation').filter({ visible: true }).first().waitFor();
     await page.getByText('Net amount of an invoice').filter({ visible: true }).first().waitFor();
     await page.getByText('zcl_tax.clas.abap').first().waitFor();

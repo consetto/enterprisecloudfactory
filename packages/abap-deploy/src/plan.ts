@@ -14,6 +14,7 @@ import {
   messageClass,
   type ObjectChange,
   type Repository,
+  type RepositoryObject,
   SOURCE_TYPES,
   serviceBinding,
   sourceObject,
@@ -179,6 +180,26 @@ function translate(
     };
   }
   return refused([`${object.type} ${object.name} is of a type that cannot be written.`]);
+}
+
+/**
+ * One object of a revision as a deployment would write it: what the system is compared with
+ * when the question is whether it holds the object as git has it.
+ *
+ * @param head The revision, which also tells what the object refers to.
+ */
+export function definitionOf(
+  object: RepositoryObject,
+  head: Repository,
+): { readonly object: DeployObject } | { readonly problems: readonly string[] } {
+  const problems: string[] = [];
+  const translated = translate(
+    { kind: 'change', type: object.type, name: object.name, object },
+    head,
+    problems,
+    [],
+  );
+  return translated && problems.length === 0 ? { object: translated } : { problems };
 }
 
 /**

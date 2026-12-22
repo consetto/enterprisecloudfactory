@@ -192,6 +192,47 @@ describe('validating a template', () => {
     ]);
   });
 
+  it('takes the comparison with git as a step of its own, after a check of the transport requests, with what happens to code not in git (COD-18)', () => {
+    const check = {
+      id: 'transports',
+      type: 'check',
+      target: 'transports',
+      checks: ['syntax', 'atc'],
+      limits: { time: '30m' },
+    } as CheckStep;
+    const git = {
+      id: 'git',
+      type: 'check',
+      target: 'transports',
+      checks: ['git'],
+      notInGit: 'pull-request',
+      limits: { time: '20m' },
+    } as CheckStep;
+    const withSteps = (...steps: CheckStep[]): Template => ({
+      schema: 'ecf/template/v1',
+      id: 'feature-check',
+      name: 'Feature check',
+      start: { workItem: 'feature', when: { field: 'status', becomes: 'SUCCESSFULLY_TESTED' } },
+      stages: [{ id: 'check', steps, gate: { onReject: 'stop' } }],
+    });
+    expect(messages(withSteps(check, git))).toEqual([]);
+    expect(messages(withSteps(check, { ...git, notInGit: 'fail' }))).toEqual([]);
+    // It reads what the check before it found.
+    expect(messages(withSteps(git))).toEqual([
+      'Step "git" compares what the transport requests hold with git: a check of the transport requests comes before it in the stage, which reads them.',
+    ]);
+    const { notInGit: _, ...silent } = git;
+    expect(messages(withSteps(check, silent as CheckStep))).toEqual([
+      'Step "git" compares with git and does not say what happens to code that is not in git: notInGit is "fail" or "pull-request".',
+    ]);
+    expect(messages(withSteps(check, { ...git, checks: ['git', 'atc'] }))).toEqual([
+      'Step "git" compares with git and runs other checks: the check "git" stands alone in a step, after the checks of the system.',
+    ]);
+    expect(messages(withSteps({ ...check, notInGit: 'fail' }))).toEqual([
+      'Step "transports" does not compare with git; notInGit is for the check "git" of what transport requests hold.',
+    ]);
+  });
+
   it('wants a limit for turns only where an agent may look things up (D44)', () => {
     const withTurns = changed((t) => {
       (t.stages[0]?.steps?.[0] as { limits: object }).limits = { time: '10m', cost: 2, turns: 5 };

@@ -206,6 +206,12 @@ export interface CheckStep extends StepBase {
    * objects as left out, never as passed (COD-08).
    */
   readonly atcExcept?: readonly string[];
+  /**
+   * For the check `git` of what transport requests hold: what happens when the system holds
+   * code the repository does not have. `fail` blocks. `pull-request` lets ECF open a pull
+   * request with the version of the system, for people to approve, and the check passes (COD-18).
+   */
+  readonly notInGit?: 'fail' | 'pull-request';
   /** Where the result is shown to people: in the pull request of the run, as a check. */
   readonly publish?: Publish;
 }
@@ -214,6 +220,9 @@ export interface CheckStep extends StepBase {
 export const OFFLINE_CHECKS = ['abaplint', 'unit-tests'] as const;
 export type OfflineCheck = (typeof OFFLINE_CHECKS)[number];
 /** The checks ECF runs in a system after a deployment, as a template names them. */
+/** The check of what transport requests hold against the repository. It stands alone in its step. */
+export const GIT_CHECK = 'git';
+
 export const SYSTEM_CHECKS = ['syntax', 'abap-unit', 'atc'] as const;
 export type SystemCheck = (typeof SYSTEM_CHECKS)[number];
 

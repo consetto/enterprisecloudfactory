@@ -42,6 +42,7 @@ import {
 import { configuredDeploymentTargets, configuredSystems } from './systems/connection.ts';
 import { SystemCheckExecutor } from './systems/system-check.ts';
 import { TransportCheckExecutor } from './systems/transport-check.ts';
+import { TransportGitExecutor } from './systems/transport-git.ts';
 import { scheduleTask } from './tasks.ts';
 import { FolderTemplates } from './templates/source.ts';
 import { runAddress, serveUi } from './ui/static.ts';
@@ -145,6 +146,7 @@ cds.once('served', async () => {
         new OfflineCheckExecutor(settings),
         new SystemCheckExecutor(settings),
         new TransportCheckExecutor(),
+        new TransportGitExecutor(settings),
       ),
     );
   }

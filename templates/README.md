@@ -21,6 +21,13 @@ after it: it reviews the source of those objects against the requirements the fe
 to in Cloud ALM, and against their designs where `design` says where they lie, with
 `{requirement.displayId}` for the display id of each requirement.
 
+A last check step with `target: transports` and `checks: [git]` compares those objects with
+the main branch of the repository of the project. `notInGit` says what happens to code the
+system holds and git does not have: `fail` blocks; `pull-request` lets ECF open a pull request
+with the version of the system, which a person approves and merges, and the check passes. ECF
+writes the source of objects git already has and removes deleted ones. A new object has to be
+brought to git with abapGit once. Leave the step out for a project without a repository.
+
 What a run may cost: every agent step names a limit for its cost (`limits.cost`, in US dollars),
 and the template names one for a whole run, at its top (`limits: { cost: 25.00 }`). An agent
 step starts only while what the run has cost so far and the limit of that step fit; rounds and

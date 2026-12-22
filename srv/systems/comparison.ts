@@ -50,7 +50,7 @@ export interface SystemComparison {
  * of a class that nobody wrote holds a few comment lines the system put there (`*"* use this
  * source file for ...`); abapGit writes no file for it, so it counts as empty.
  */
-function normal(source: string | null | undefined): string {
+export function normal(source: string | null | undefined): string {
   const text = (source ?? '')
     .replace(/\r\n?/g, '\n')
     .replace(/[ \t]+$/gm, '')

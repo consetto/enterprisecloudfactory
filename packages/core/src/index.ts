@@ -171,6 +171,7 @@ export {
   type FieldCondition,
   findStep,
   type Gate,
+  GIT_CHECK,
   type NotificationStep,
   OFFLINE_CHECKS,
   type OfflineCheck,

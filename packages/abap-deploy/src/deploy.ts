@@ -208,6 +208,16 @@ function canonical(definition: ValueDefinition): string {
   }
 }
 
+/** Whether two objects that are written as values hold the same, whatever the order. */
+export function sameValues(a: ValueDefinition, b: ValueDefinition): boolean {
+  return a.kind === b.kind && canonical(a) === canonical(b);
+}
+
+/** Whether two sources are the same but for the layout the system gives a source it rewrites. */
+export function sameRewritten(a: string, b: string): boolean {
+  return withoutLayout(a) === withoutLayout(b);
+}
+
 const sameSettings = (a: TableSettings, b: TableSettings) =>
   a.dataClass === b.dataClass &&
   a.sizeCategory === b.sizeCategory &&

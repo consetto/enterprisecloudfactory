@@ -9,8 +9,10 @@ export {
   type ObjectReport,
   type ObjectResult,
   objectsOfRequest,
+  sameRewritten,
+  sameValues,
 } from './deploy.ts';
-export { type Plan, type Planned, planDeployment } from './plan.ts';
+export { definitionOf, type Plan, type Planned, planDeployment } from './plan.ts';
 export type {
   AbapSession,
   AbapSystemPort,

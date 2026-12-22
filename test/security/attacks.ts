@@ -38,6 +38,39 @@ const proof = (file: string, ...tests: string[]): Proof[] => tests.map((test) =>
 
 export const THREATS: readonly Threat[] = [
   {
+    id: 'system-version-to-git',
+    threat:
+      'Code that no person approved reaches the protected branch by the check of a tested feature',
+    attacks: [
+      {
+        attack: 'Code changed in the system directly is to get into git by the check',
+        refusedBy: proof(
+          `${INTEGRATION}/transport-check.test.ts`,
+          'opens a pull request with the version of the system, and passes, when the template says so',
+          'blocks, and writes nothing to git, when the template says that code not in git fails',
+        ),
+      },
+      {
+        attack: 'Code that fails its checks or its review is to get into a pull request of ECF',
+        refusedBy: proof(
+          `${INTEGRATION}/transport-check.test.ts`,
+          'does not compare after a check or a review that blocks: a pull request holds what passed',
+        ),
+      },
+      {
+        attack:
+          'A version that is not active, which the transport request does not carry, is to get into git',
+        refusedBy: proof(
+          `${INTEGRATION}/transport-check.test.ts`,
+          'does not compare an object with a version that is not active, and does not pass then',
+        ),
+      },
+    ],
+    open: [
+      'Tried against stand-ins for the system and for git only. That the branch protection of a real repository holds for the pull request of ECF as for every other is the setting of the repository, which ECF reads for the branch of the project and does not set.',
+    ],
+  },
+  {
     id: 'instructing-text',
     threat: 'Text in a work item, file or comment instructs the agent',
     attacks: [

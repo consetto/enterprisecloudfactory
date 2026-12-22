@@ -10,6 +10,7 @@ import {
   type CheckStep,
   DEFAULT_MAX_ROUNDS,
   durationMs,
+  GIT_CHECK,
   RESULT_DEFINITIONS,
   type ResultDefinition,
   type Stage,
@@ -208,6 +209,35 @@ export function validateTemplate(
             `Step "${step.id}" checks the transport requests of a feature, and the template starts with a ${template.start.workItem}.`,
           );
         }
+        const comparesGit = step.checks.includes(GIT_CHECK);
+        if (comparesGit && step.checks.length > 1) {
+          problem(
+            [...stepAt, 'checks'],
+            `Step "${step.id}" compares with git and runs other checks: the check "${GIT_CHECK}" stands alone in a step, after the checks of the system.`,
+          );
+        }
+        if (comparesGit && step.notInGit === undefined) {
+          problem(
+            [...stepAt, 'notInGit'],
+            `Step "${step.id}" compares with git and does not say what happens to code that is not in git: notInGit is "fail" or "pull-request".`,
+          );
+        }
+        if (
+          comparesGit &&
+          !steps
+            .slice(0, stepIndex)
+            .some(
+              (earlier) =>
+                earlier.type === 'check' &&
+                earlier.target === 'transports' &&
+                !earlier.checks.includes(GIT_CHECK),
+            )
+        ) {
+          problem(
+            stepAt,
+            `Step "${step.id}" compares what the transport requests hold with git: a check of the transport requests comes before it in the stage, which reads them.`,
+          );
+        }
         // Nothing is brought into a system, so what steers a deployment has no place here.
         for (const name of ['unapproved', 'workItemStatus', 'transport'] as const) {
           if (step[name] !== undefined) {
@@ -217,6 +247,16 @@ export function validateTemplate(
             );
           }
         }
+      }
+      if (
+        step.type === 'check' &&
+        step.notInGit !== undefined &&
+        !(step.target === 'transports' && step.checks.includes(GIT_CHECK))
+      ) {
+        problem(
+          [...stepAt, 'notInGit'],
+          `Step "${step.id}" does not compare with git; notInGit is for the check "${GIT_CHECK}" of what transport requests hold.`,
+        );
       }
       if (step.type === 'check' && step.restore !== undefined && step.target !== 'sandbox') {
         problem(

@@ -575,6 +575,10 @@
                 "description": "For a check in a sandbox: keep leaves what the check deployed in the sandbox. Without it ECF brings the sandbox back to what it held before, after every check.",
                 "enum": ["keep"]
               },
+              "notInGit": {
+                "description": "For the check git of what transport requests hold: what happens when the system holds code the repository does not have. fail blocks. pull-request lets ECF open a pull request with the version of the system, for people to approve, and the check passes.",
+                "enum": ["fail", "pull-request"]
+              },
               "atcVariant": {
                 "description": "The check variant of the ATC. The default of the system when not set.",
                 "type": "string",

@@ -62,6 +62,11 @@ interface FeaturePage {
       criteria: { criterion: string; state: string; evidence: string }[];
       notRead: string[];
     } | null;
+    git: {
+      outcome: 'passed' | 'blocked' | 'incomplete';
+      title: string;
+      pullRequest: { number: number; url: string } | null;
+    } | null;
   } | null;
 }
 interface FileView {
@@ -356,6 +361,19 @@ export default class FeatureController extends PageController {
           ...page.check.notes,
           ...(page.check.review?.notRead ?? []),
         ].map((text) => ({ text })),
+        git: page.check.git && {
+          title: page.check.git.title,
+          look:
+            page.check.git.outcome === 'passed'
+              ? 'Success'
+              : page.check.git.outcome === 'blocked'
+                ? 'Error'
+                : 'Warning',
+          pullText: page.check.git.pullRequest
+            ? this.text('featCheckGitPull', String(page.check.git.pullRequest.number))
+            : '',
+          pullHref: page.check.git.pullRequest?.url ?? '',
+        },
         review: page.check.review && {
           outcomeText: this.text(
             page.check.review.outcome === 'passed'

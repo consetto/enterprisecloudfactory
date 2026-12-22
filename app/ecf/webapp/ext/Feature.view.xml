@@ -210,6 +210,11 @@
               </CustomListItem>
             </List>
           </VBox>
+          <HBox id="checkGit" visible="{= !!${page>/check/git} }" alignItems="Center" wrap="Wrap" class="ecfLine sapUiTinyMarginTop">
+            <Label id="checkGitLabel" text="{i18n>featCheckGit}" design="Bold" class="sapUiSmallMarginEnd" />
+            <ObjectStatus id="checkGitOutcome" text="{page>/check/git/title}" state="{page>/check/git/look}" class="sapUiSmallMarginEnd" />
+            <Link id="checkGitPull" text="{page>/check/git/pullText}" href="{page>/check/git/pullHref}" target="_blank" visible="{= !!${page>/check/git/pullHref} }" />
+          </HBox>
           <List id="checkTransports" items="{page>/check/transports}" showSeparators="None" headerText="{i18n>featCheckTransports}">
             <CustomListItem>
               <HBox alignItems="Center" wrap="Wrap" class="ecfLine">

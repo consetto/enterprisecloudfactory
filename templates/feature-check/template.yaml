@@ -11,14 +11,20 @@
 #   4. An AI agent reviews the source of those objects against the requirements the feature is
 #      linked to in Cloud ALM, and against their approved designs where the repository of the
 #      project has them.
+#   5. ECF compares those objects with the main branch of the repository of the project. Code
+#      the system holds and git does not have was changed in the system directly. ECF then
+#      opens a pull request with the version of the system, for people to approve, and the
+#      check passes; or the check fails. The step says which. Because it comes last, a pull
+#      request holds only what passed the checks and the review.
 #
 # What ECF could not check, it says: a request the system does not have, an entry it cannot
 # name the object of. A check that blocks or is incomplete ends the run with the reason. The
 # result is shown with the feature.
 #
 # What the installation needs: the connection to Cloud ALM; the development system of the
-# project, named by a system admin; a key for the Claude API for the review. Adapt the files
-# next to this one to your project.
+# project, named by a system admin; a key for the Claude API for the review; for the
+# comparison with git, the repository of the project. Adapt the files next to this one to your
+# project.
 schema: ecf/template/v1
 id: feature-check
 name: Check of a tested feature
@@ -58,5 +64,18 @@ stages:
         result: transport-review
         blocking: [error]
         limits: { time: 20m, cost: 3.00 }
+      - id: git
+        name: Compare with git
+        type: check
+        target: transports
+        # The comparison with git stands alone in its step. Leave the step out for a project
+        # without a repository.
+        checks: [git]
+        # What happens to code that is not in git as the system holds it.
+        #   pull-request: ECF opens a pull request with the version of the system, and the
+        #                 check passes. A person approves and merges the pull request.
+        #   fail:         the check is blocked.
+        notInGit: pull-request
+        limits: { time: 20m }
     gate:
       onReject: stop
