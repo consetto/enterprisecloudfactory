@@ -16,6 +16,11 @@ no SAP system: abaplint, and the unit tests as far as they run without one. The 
 the run works for. A web UI shows what waits for a person, each run with its steps and results,
 and the change of a run with the findings at their lines.
 
+On the roadmap: we want to integrate with SAP Joule Studio as soon as it is possible, so that agents
+a customer builds there can take over steps of a process that read and write text, such as the
+review of a requirement or of a design. This is not part of release 1, and it depends on what SAP
+makes available for calling these agents from outside ([requirements](docs/requirements.md), D23).
+
 - [Requirements](docs/requirements.md)
 - [Architecture and design of the first milestone](docs/architecture.md)
 - [Earlier research notes](docs/research-software-factory.md)
