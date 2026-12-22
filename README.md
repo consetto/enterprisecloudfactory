@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-# Enterprise Cloud Factory
+# Enterprise Cloud Factory (ECF)
 
 **AI agents that build SAP software inside your process, not around it.**
 
@@ -210,7 +210,7 @@ ECF stands on the work of others:
 - [abapGit](https://abapgit.org) defines the file format the code is kept in
 - [SAP Cloud Application Programming Model](https://cap.cloud.sap) is the framework of the backend
 - [Claude](https://www.anthropic.com/claude) is the model behind the agents
-- calmcp shares its Cloud ALM client with ECF
+- [calmp - CALM MCP](https://github.com/consetto/calmcp) shares its Cloud ALM client with ECF
 
 ## History
 
