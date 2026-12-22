@@ -37,6 +37,8 @@ hard part is everything around it:
 - Was it checked and tested before it reached the system?
 - Where is the code, and which version is in which system?
 - Can an auditor see afterwards what happened, and what the AI did?
+- Does the deployed code do what was requested?
+- Does the final code comply with project-specific development guidelines (e.g., Clean Core)?
 
 Today most teams answer these questions by hand, or not at all, once an agent writes the code.
 ECF answers them by design. Every change starts from a work item in Cloud ALM, lives in git,
@@ -195,11 +197,12 @@ Works today, on a test landscape:
 
 Next:
 
-- A first installation on SAP BTP, and a first customer project
+- Extensive Testing on SAP BTP (aka SAP Business AI Platform)
 - The check of a tested feature on real systems
 - Integration with SAP Joule Studio, as soon as SAP makes it possible to call its agents from
   outside, so that agents a customer builds there can take over steps of a process
 - Technologies beyond ABAP. The core is built for it; ABAP is the first
+- Agent dependency
 
 ## Built on
 
@@ -209,7 +212,6 @@ ECF stands on the work of others:
 - [abaplint](https://abaplint.org) checks ABAP without a system
 - [abapGit](https://abapgit.org) defines the file format the code is kept in
 - [SAP Cloud Application Programming Model](https://cap.cloud.sap) is the framework of the backend
-- [Claude](https://www.anthropic.com/claude) is the model behind the agents
 - [calmp - CALM MCP](https://github.com/consetto/calmcp) shares its Cloud ALM client with ECF
 
 ## History
