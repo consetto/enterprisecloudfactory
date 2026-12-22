@@ -150,6 +150,8 @@ export class AppAuth {
           method: 'POST',
           token: this.appToken(),
           body: { repositories: [name], permissions: SCOPES[scope] },
+          // Asking for a token writes nothing to a repository.
+          unpaced: true,
         },
       );
       return { token: body.token, until: Date.parse(body.expires_at) };

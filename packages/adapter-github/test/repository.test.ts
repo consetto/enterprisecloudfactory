@@ -832,4 +832,162 @@ describe('a call that GitHub does not answer well', () => {
     expect(limited).toBeInstanceOf(GitHubError);
     expect(limited).toMatchObject({ status: 429, retryAfter: 30 });
   });
+
+  it('is given up when GitHub does not answer in time, and says so', async () => {
+    let reads = 0;
+    let writes = 0;
+    const { repository } = fakeGitHub(
+      {
+        [`GET ${ROOT}/pulls/12`]: () => {
+          reads += 1;
+          return { hangs: true };
+        },
+        [`POST ${ROOT}/issues/12/comments`]: () => {
+          writes += 1;
+          return { hangs: true };
+        },
+      },
+      { callTimeoutMs: 30 },
+    );
+    const read = await repository.pullRequest(12).catch((error: unknown) => error);
+    expect(read).toBeInstanceOf(GitHubError);
+    expect(read).toMatchObject({
+      status: 504,
+      message: 'GitHub did not answer within 0 seconds.',
+    });
+    // A read is tried again, a write is not: GitHub may have carried it out.
+    expect(reads).toBe(3);
+    await expect(repository.comment(12, 'Once only')).rejects.toMatchObject({ status: 504 });
+    expect(writes).toBe(1);
+  });
+
+  it('is an error of GitHub also when no connection comes about, after a read was tried again', async () => {
+    let reads = 0;
+    const { repository } = fakeGitHub({
+      [`GET ${ROOT}/pulls/12`]: () => {
+        reads += 1;
+        return reads < 3 ? { connection: 'ECONNRESET' } : { json: pull() };
+      },
+      [`GET ${ROOT}/pulls/13`]: () => ({ connection: 'ENOTFOUND' }),
+    });
+    expect(await repository.pullRequest(12)).toMatchObject({ number: 12 });
+    const gone = await repository.pullRequest(13).catch((error: unknown) => error);
+    expect(gone).toBeInstanceOf(GitHubError);
+    expect(gone).toMatchObject({
+      status: 503,
+      message: 'GitHub could not be reached (ENOTFOUND).',
+    });
+  });
+
+  it('waits as long as GitHub asks when a rate limit is reached, for reads and for writes', async () => {
+    const now = Date.parse('2026-12-04T10:00:00Z');
+    let reads = 0;
+    let writes = 0;
+    let searches = 0;
+    const { repository, paused } = fakeGitHub(
+      {
+        // The secondary limit: GitHub says how long to wait.
+        [`GET ${ROOT}/pulls/12`]: () => {
+          reads += 1;
+          return reads === 1
+            ? { status: 403, text: 'You have exceeded a secondary rate limit.', retryAfter: 7 }
+            : { json: pull() };
+        },
+        // The limit of the hour: GitHub says when it starts anew.
+        [`POST ${ROOT}/issues/12/comments`]: () => {
+          writes += 1;
+          return writes === 1
+            ? {
+                status: 403,
+                json: { message: 'API rate limit exceeded for installation.' },
+                headers: {
+                  'x-ratelimit-remaining': '0',
+                  'x-ratelimit-reset': String(now / 1000 + 20),
+                },
+              }
+            : { status: 201, json: { id: 99 } };
+        },
+        // A limit without a time: a minute, as GitHub asks.
+        [`GET ${ROOT}/pulls/13`]: () => {
+          searches += 1;
+          return searches === 1
+            ? { status: 403, json: { message: 'You have exceeded a secondary rate limit.' } }
+            : { json: pull({ number: 13 }) };
+        },
+      },
+      { now: () => now },
+    );
+    expect(await repository.pullRequest(12)).toMatchObject({ number: 12 });
+    expect(paused).toContain(7000);
+    // A write GitHub refused for the limit was not carried out, and is made again.
+    expect(await repository.comment(12, 'After the limit')).toBe('99');
+    expect(writes).toBe(2);
+    expect(paused).toContain(21_000);
+    expect(await repository.pullRequest(13)).toMatchObject({ number: 13 });
+    expect(paused).toContain(60_000);
+  });
+
+  it('does not wait for a rate limit longer than a minute, and takes no refusal for a rate limit', async () => {
+    let limited = 0;
+    let refused = 0;
+    const { repository, paused } = fakeGitHub({
+      [`GET ${ROOT}/pulls/12`]: () => {
+        limited += 1;
+        return { status: 403, text: 'API rate limit exceeded.', retryAfter: 1800 };
+      },
+      [`GET ${ROOT}/pulls/13`]: () => {
+        refused += 1;
+        return { status: 403, json: { message: 'Resource not accessible by integration' } };
+      },
+    });
+    const error = await repository.pullRequest(12).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ status: 403, retryAfter: 1800 });
+    expect(limited).toBe(1);
+    await expect(repository.pullRequest(13)).rejects.toMatchObject({ status: 403 });
+    expect(refused).toBe(1);
+    expect(paused.filter((ms) => ms > 1000)).toEqual([]);
+  });
+
+  it('is repeated when GitHub is unwell and the call only reads, also after an error 500', async () => {
+    let reads = 0;
+    const { repository, paused } = fakeGitHub({
+      [`GET ${ROOT}/pulls/12`]: () => {
+        reads += 1;
+        return reads < 3 ? { status: 500, text: 'Server Error' } : { json: pull() };
+      },
+    });
+    expect(await repository.pullRequest(12)).toMatchObject({ number: 12 });
+    expect(reads).toBe(3);
+    // The pauses grow.
+    expect(paused).toEqual([500, 1000]);
+  });
+});
+
+describe('writes to GitHub', () => {
+  it('go out one after the other, with a pause between them, however they were asked for', async () => {
+    let atWork = 0;
+    let most = 0;
+    const order: string[] = [];
+    const { repository, paused, calls } = fakeGitHub({
+      [`POST ${ROOT}/issues/12/comments`]: (seen) => {
+        atWork += 1;
+        most = Math.max(most, atWork);
+        order.push((seen.body as { body: string }).body);
+        atWork -= 1;
+        return { status: 201, json: { id: order.length } };
+      },
+      [`GET ${ROOT}/pulls/12`]: () => ({ json: pull() }),
+    });
+    // Asked for at the same moment.
+    await Promise.all(['one', 'two', 'three'].map((text) => repository.comment(12, text)));
+    expect(order).toEqual(['one', 'two', 'three']);
+    expect(most).toBe(1);
+    // The time of the test stands still: before the second and the third the pause is waited.
+    expect(paused.filter((ms) => ms === 1000)).toHaveLength(2);
+    // Reads are not held up by it, and asking for a token is no write to a repository.
+    const before = paused.length;
+    await repository.pullRequest(12);
+    expect(paused).toHaveLength(before);
+    expect(calls.filter((call) => call.path.startsWith('/app/')).length).toBeGreaterThan(0);
+  });
 });

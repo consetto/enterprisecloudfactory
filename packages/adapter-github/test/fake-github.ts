@@ -17,9 +17,18 @@ export interface Seen {
 }
 
 export type Reply =
-  | { readonly status?: number; readonly json: unknown; readonly link?: string }
+  | {
+      readonly status?: number;
+      readonly json: unknown;
+      readonly link?: string;
+      readonly headers?: Readonly<Record<string, string>>;
+    }
   | { readonly status?: number; readonly bytes: Uint8Array }
-  | { readonly status: number; readonly text: string; readonly retryAfter?: number };
+  | { readonly status: number; readonly text: string; readonly retryAfter?: number }
+  /** GitHub gives no answer until the call is given up. */
+  | { readonly hangs: true }
+  /** No connection comes about, or one breaks, with the code of the failure. */
+  | { readonly connection: string };
 
 export type Route = (seen: Seen) => Reply;
 
@@ -35,9 +44,17 @@ export const ROOT = '/repos/consetto/test-repo';
  */
 export function fakeGitHub(
   routes: Record<string, Route>,
-  options: { now?: () => number; webhookSecret?: string; installed?: boolean } = {},
+  options: {
+    now?: () => number;
+    webhookSecret?: string;
+    installed?: boolean;
+    /** The time limit of one call, in milliseconds. */
+    callTimeoutMs?: number;
+  } = {},
 ) {
   const calls: Seen[] = [];
+  /** The pauses the adapter asked for, in milliseconds. None is waited. */
+  const paused: number[] = [];
   const now = options.now ?? (() => Date.parse('2026-12-04T10:00:00Z'));
   let issued = 0;
   const signIn: Record<string, Route> = {
@@ -77,6 +94,14 @@ export function fakeGitHub(
     const route = routes[`${seen.method} ${seen.path}`] ?? signIn[`${seen.method} ${seen.path}`];
     if (!route) return Response.json({ message: 'Not Found' }, { status: 404 });
     const reply = route(seen);
+    if ('hangs' in reply) {
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+      });
+    }
+    if ('connection' in reply) {
+      throw Object.assign(new TypeError('fetch failed'), { cause: { code: reply.connection } });
+    }
     if ('bytes' in reply) return new Response(reply.bytes, { status: reply.status ?? 200 });
     if ('text' in reply) {
       return new Response(reply.text === '' ? null : reply.text, {
@@ -86,7 +111,7 @@ export function fakeGitHub(
     }
     return Response.json(reply.json, {
       status: reply.status ?? 200,
-      headers: reply.link ? { link: reply.link } : {},
+      headers: { ...(reply.link ? { link: reply.link } : {}), ...reply.headers },
     });
   };
   const github = new GitHub({
@@ -94,12 +119,18 @@ export function fakeGitHub(
     privateKey: PRIVATE_KEY,
     fetch: fetcher,
     now,
+    api: {
+      pause: async (ms) => {
+        paused.push(Math.round(ms));
+      },
+      ...(options.callTimeoutMs === undefined ? {} : { callTimeoutMs: options.callTimeoutMs }),
+    },
     ...(options.webhookSecret === undefined ? {} : { webhookSecret: options.webhookSecret }),
   });
   /** The calls without those of the sign-in. */
   const work = () =>
     calls.filter((call) => !call.path.endsWith('/installation') && !call.path.startsWith('/app/'));
-  return { github, repository: github.repository(REPOSITORY), calls, work };
+  return { github, repository: github.repository(REPOSITORY), calls, work, paused };
 }
 
 /** A tar archive as GitHub wraps a revision: everything in one folder, long paths in a header before the file. */

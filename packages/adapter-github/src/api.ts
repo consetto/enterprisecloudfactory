@@ -1,6 +1,18 @@
 /**
  * Calls of GitHub's REST interface: one place for the address, the headers every call carries,
  * the form of errors, and the pages of a list.
+ *
+ * And for what a call does when GitHub is slow, unwell or asks for patience:
+ *
+ *   - Every call has a time limit. A call that GitHub does not answer ends with an error and
+ *     holds no step and no page.
+ *   - A call that only reads is repeated when GitHub is unwell or cannot be reached. A call
+ *     that writes is repeated only when GitHub did not take it: it answered with a rate limit,
+ *     or no connection came about. A write that may have been carried out is never repeated.
+ *   - A rate limit is waited for as long as GitHub says, up to a minute. Beyond that the call
+ *     fails and says when to come again.
+ *   - Writes go out one after the other, with a pause between them, as GitHub asks of clients
+ *     that write: many writes at once bring the rate limit down on the whole installation.
  */
 
 /** The version of the interface this adapter was written against. */
@@ -8,8 +20,21 @@ export const API_VERSION = '2026-03-10';
 
 const USER_AGENT = 'enterprise-cloud-factory';
 
-/** How often a reading call is repeated when GitHub answers that it is unwell. */
-const READ_ATTEMPTS = 3;
+/** How often a call is made at most, the first time included. */
+const ATTEMPTS = 3;
+
+/** How long one call may take, and one download of a revision, in milliseconds. */
+export const CALL_TIMEOUT_MS = 30_000;
+export const DOWNLOAD_TIMEOUT_MS = 180_000;
+
+/** The pause between two writes, as GitHub asks for it. */
+export const WRITE_GAP_MS = 1000;
+
+/** A rate limit is waited for up to this long. A longer one fails the call. */
+export const LONGEST_WAIT_MS = 60_000;
+
+/** The failures of a connection that never came about: nothing was sent. */
+const NOT_SENT = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT']);
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -25,6 +50,23 @@ export class GitHubError extends Error {
     this.status = status;
     this.retryAfter = retryAfter;
   }
+
+  /** GitHub gave no answer at all: it was not reached, or took too long. */
+  static unanswered(status: 503 | 504, message: string): GitHubError {
+    const error = new GitHubError(status, '');
+    error.message = message;
+    return error;
+  }
+}
+
+/** What an `Api` is built with beside its address. All for tests but the limits. */
+export interface ApiOptions {
+  /** How a pause is waited. */
+  readonly pause?: (ms: number) => Promise<void>;
+  readonly now?: () => number;
+  readonly callTimeoutMs?: number;
+  readonly downloadTimeoutMs?: number;
+  readonly writeGapMs?: number;
 }
 
 export interface Call {
@@ -34,6 +76,8 @@ export interface Call {
   readonly query?: Readonly<Record<string, string | number>>;
   readonly body?: unknown;
   readonly signal?: AbortSignal;
+  /** For a write that creates nothing in a repository, such as asking for a token: not paced. */
+  readonly unpaced?: boolean;
 }
 
 export interface Answer<T> {
@@ -57,22 +101,45 @@ export const path = (...segments: (string | number)[]): string =>
 export const slashed = (value: string): string =>
   value.split('/').map(encodeURIComponent).join('/');
 
+/** The code of the failure of a connection, wherever in the chain of causes it stands. */
+function connectionCode(error: unknown): string | undefined {
+  let at: unknown = error;
+  for (let depth = 0; depth < 4 && at !== null && typeof at === 'object'; depth += 1) {
+    const code = (at as { code?: unknown }).code;
+    if (typeof code === 'string') return code;
+    at = (at as { cause?: unknown }).cause;
+  }
+  return undefined;
+}
+
+const isTimeout = (error: unknown): boolean =>
+  error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+
 export class Api {
   private readonly base: string;
   private readonly fetch: Fetch;
   private readonly pause: (ms: number) => Promise<void>;
+  private readonly now: () => number;
+  private readonly callTimeoutMs: number;
+  private readonly downloadTimeoutMs: number;
+  private readonly writeGapMs: number;
+  /** The writes that wait for their turn end here. */
+  private writes: Promise<void> = Promise.resolve();
+  private lastWrite = Number.NEGATIVE_INFINITY;
 
-  constructor(
-    base: string,
-    fetcher: Fetch,
-    pause: (ms: number) => Promise<void> = (ms) =>
-      new Promise((resolve) => {
-        setTimeout(resolve, ms);
-      }),
-  ) {
+  constructor(base: string, fetcher: Fetch, options: ApiOptions = {}) {
     this.base = base.replace(/\/+$/, '');
     this.fetch = fetcher;
-    this.pause = pause;
+    this.pause =
+      options.pause ??
+      ((ms) =>
+        new Promise((resolve) => {
+          setTimeout(resolve, ms);
+        }));
+    this.now = options.now ?? Date.now;
+    this.callTimeoutMs = options.callTimeoutMs ?? CALL_TIMEOUT_MS;
+    this.downloadTimeoutMs = options.downloadTimeoutMs ?? DOWNLOAD_TIMEOUT_MS;
+    this.writeGapMs = options.writeGapMs ?? WRITE_GAP_MS;
   }
 
   private address(target: string, query?: Call['query']): string {
@@ -82,10 +149,69 @@ export class Api {
     return url.toString();
   }
 
-  private async send(target: string, call: Call, accept: string): Promise<Response> {
+  /** Carries a write out when the writes before it are done, and no sooner than the pause allows. */
+  private async inTurn<T>(work: () => Promise<T>): Promise<T> {
+    const before = this.writes;
+    let done: () => void = () => undefined;
+    this.writes = new Promise<void>((resolve) => {
+      done = resolve;
+    });
+    await before;
+    try {
+      const wait = this.writeGapMs - (this.now() - this.lastWrite);
+      if (wait > 0) await this.pause(wait);
+      return await work();
+    } finally {
+      this.lastWrite = this.now();
+      done();
+    }
+  }
+
+  /**
+   * How long GitHub asks to wait before the call is made again, in milliseconds: for a rate
+   * limit as it says, for a reading call also when it is unwell. Nothing when the answer is
+   * the answer.
+   */
+  private async waitAsked(
+    response: Response,
+    reads: boolean,
+    attempt: number,
+  ): Promise<number | 'too-long' | undefined> {
+    const { status, headers } = response;
+    if (status === 429 || status === 403) {
+      const after = Number.parseInt(headers.get('retry-after') ?? '', 10);
+      const reset = Number.parseInt(headers.get('x-ratelimit-reset') ?? '', 10);
+      let wait: number | undefined;
+      if (Number.isFinite(after)) wait = after * 1000;
+      else if (headers.get('x-ratelimit-remaining') === '0' && Number.isFinite(reset)) {
+        wait = Math.max(0, reset * 1000 - this.now()) + 1000;
+      } else if (status === 429) wait = LONGEST_WAIT_MS;
+      else {
+        // A 403 is a rate limit only when it says so. Anything else is a refusal.
+        const said = await response
+          .clone()
+          .text()
+          .catch(() => '');
+        if (/rate limit/i.test(said)) wait = LONGEST_WAIT_MS;
+      }
+      if (wait === undefined) return undefined;
+      return wait <= LONGEST_WAIT_MS ? wait : 'too-long';
+    }
+    // Unwell. Repeating is safe for a call that only reads.
+    if (reads && status >= 500 && status <= 504) return 500 * 2 ** (attempt - 1);
+    return undefined;
+  }
+
+  private async send(
+    target: string,
+    call: Call,
+    accept: string,
+    timeoutMs: number,
+  ): Promise<Response> {
     const method = call.method ?? 'GET';
-    for (let attempt = 1; ; attempt += 1) {
-      const response = await this.fetch(this.address(target, call.query), {
+    const reads = method === 'GET';
+    const once = () =>
+      this.fetch(this.address(target, call.query), {
         method,
         headers: {
           Accept: accept,
@@ -95,17 +221,58 @@ export class Api {
           ...(call.body === undefined ? {} : { 'Content-Type': 'application/json' }),
         },
         ...(call.body === undefined ? {} : { body: JSON.stringify(call.body) }),
-        ...(call.signal ? { signal: call.signal } : {}),
+        // The limit holds until the answer is read to its end.
+        signal: call.signal
+          ? AbortSignal.any([AbortSignal.timeout(timeoutMs), call.signal])
+          : AbortSignal.timeout(timeoutMs),
       });
-      // Repeating is safe for a call that only reads.
-      if (method === 'GET' && response.status >= 502 && response.status <= 504) {
-        if (attempt < READ_ATTEMPTS) {
-          await response.body?.cancel();
+    for (let attempt = 1; ; attempt += 1) {
+      let response: Response;
+      try {
+        response = reads || call.unpaced ? await once() : await this.inTurn(once);
+      } catch (error) {
+        // Stopped by the caller: that is no failure of GitHub.
+        if (call.signal?.aborted) throw error;
+        const code = connectionCode(error);
+        // A read is safe to repeat. A write only when nothing was sent.
+        if ((reads || (code !== undefined && NOT_SENT.has(code))) && attempt < ATTEMPTS) {
           await this.pause(500 * 2 ** (attempt - 1));
           continue;
         }
+        throw Api.unanswered(error, timeoutMs);
+      }
+      const wait = await this.waitAsked(response, reads, attempt);
+      if (typeof wait === 'number' && attempt < ATTEMPTS) {
+        await response.body?.cancel();
+        await this.pause(wait);
+        continue;
       }
       return response;
+    }
+  }
+
+  /** The error for a call GitHub gave no answer to. */
+  private static unanswered(error: unknown, timeoutMs: number): GitHubError {
+    if (isTimeout(error)) {
+      return GitHubError.unanswered(
+        504,
+        `GitHub did not answer within ${Math.round(timeoutMs / 1000)} seconds.`,
+      );
+    }
+    const code = connectionCode(error);
+    return GitHubError.unanswered(
+      503,
+      `GitHub could not be reached${code === undefined ? '' : ` (${code})`}.`,
+    );
+  }
+
+  /** Reads the body of an answer; a body that does not arrive in time is no answer. */
+  private async read<T>(body: () => Promise<T>, call: Call, timeoutMs: number): Promise<T> {
+    try {
+      return await body();
+    } catch (error) {
+      if (call.signal?.aborted) throw error;
+      throw Api.unanswered(error, timeoutMs);
     }
   }
 
@@ -130,11 +297,21 @@ export class Api {
     } catch {
       // Not JSON: the text as it is.
     }
+    // When to come again: as GitHub says, or when the limit it names starts anew.
     const after = Number.parseInt(response.headers.get('retry-after') ?? '', 10);
+    const reset = Number.parseInt(response.headers.get('x-ratelimit-reset') ?? '', 10);
+    const limited =
+      (response.status === 403 || response.status === 429) &&
+      response.headers.get('x-ratelimit-remaining') === '0' &&
+      Number.isFinite(reset);
     return new GitHubError(
       response.status,
       message.replace(/\s+/g, ' ').slice(0, 300) || response.statusText,
-      Number.isFinite(after) ? after : undefined,
+      Number.isFinite(after)
+        ? after
+        : limited
+          ? Math.max(1, Math.ceil(reset - Date.now() / 1000))
+          : undefined,
     );
   }
 
@@ -146,9 +323,14 @@ export class Api {
    * @throws GitHubError for every other status that is no success.
    */
   async json<T>(target: string, call: Call, expected: readonly number[] = []): Promise<Answer<T>> {
-    const response = await this.send(target, call, 'application/vnd.github+json');
+    const response = await this.send(
+      target,
+      call,
+      'application/vnd.github+json',
+      this.callTimeoutMs,
+    );
     if (!response.ok && !expected.includes(response.status)) throw await Api.failure(response);
-    const text = await response.text();
+    const text = await this.read(() => response.text(), call, this.callTimeoutMs);
     return {
       status: response.status,
       body: (text === '' ? undefined : JSON.parse(text)) as T,
@@ -185,8 +367,15 @@ export class Api {
 
   /** One call that answers in bytes, following where GitHub sends it. */
   async bytes(target: string, call: Call): Promise<Uint8Array> {
-    const response = await this.send(target, call, 'application/vnd.github+json');
+    const response = await this.send(
+      target,
+      call,
+      'application/vnd.github+json',
+      this.downloadTimeoutMs,
+    );
     if (!response.ok) throw await Api.failure(response);
-    return new Uint8Array(await response.arrayBuffer());
+    return new Uint8Array(
+      await this.read(() => response.arrayBuffer(), call, this.downloadTimeoutMs),
+    );
   }
 }

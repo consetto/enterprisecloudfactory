@@ -8,7 +8,7 @@
  * This package is the only one that speaks to GitHub.
  */
 import type { Delivery, GitCapabilities, GitProviderPort, GitRepository } from '@ecf/core';
-import { Api, type Fetch } from './api.ts';
+import { Api, type ApiOptions, type Fetch } from './api.ts';
 import { AppAuth } from './app-auth.ts';
 import { readDelivery } from './deliveries.ts';
 import { GitHubRepository } from './repository.ts';
@@ -29,6 +29,8 @@ export interface GitHubConnection {
   fetch?: Fetch;
   /** For tests: the time. */
   now?: () => number;
+  /** For tests: how pauses are waited, and the limits of a call. */
+  api?: ApiOptions;
 }
 
 const GITHUB = 'https://api.github.com';
@@ -61,7 +63,10 @@ export class GitHub implements GitProviderPort {
     if (url.protocol !== 'https:' && !(url.protocol === 'http:' && LOOPBACK.has(url.hostname))) {
       throw new Error('GitHub is reached over https, or over http on this machine only.');
     }
-    this.api = new Api(url.toString(), connection.fetch ?? ((input, init) => fetch(input, init)));
+    this.api = new Api(url.toString(), connection.fetch ?? ((input, init) => fetch(input, init)), {
+      ...(connection.now ? { now: connection.now } : {}),
+      ...connection.api,
+    });
     this.auth = new AppAuth(this.api, connection.appId, connection.privateKey, connection.now);
     this.secret = connection.webhookSecret?.trim() || undefined;
   }
