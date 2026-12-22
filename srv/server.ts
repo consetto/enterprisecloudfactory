@@ -8,6 +8,7 @@ import { configuredClaude, publicUrl } from './agents/claude.ts';
 import { CodeReviewExecutor } from './agents/code-review.ts';
 import { DesignExecutor } from './agents/design.ts';
 import { RequirementReviewExecutor } from './agents/requirement-review.ts';
+import { TransportReviewExecutor } from './agents/transport-review.ts';
 import { CheckSteps } from './checks/checks.ts';
 import { OfflineCheckExecutor } from './checks/offline-check.ts';
 import { configuredConnection, createWorkItemPort } from './cloud-alm/connection.ts';
@@ -160,6 +161,7 @@ cds.once('served', async () => {
           new RequirementReviewExecutor(claude, settings),
           new CodeReviewExecutor(claude, settings),
           new DesignExecutor(claude),
+          new TransportReviewExecutor(claude),
         ),
       );
       LOG.info('agent steps in the backend use the Claude API', {

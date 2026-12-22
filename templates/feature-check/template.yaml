@@ -8,16 +8,23 @@
 #      the checks of the system on those objects as they are there: the syntax check, the unit
 #      tests, the ATC. Nothing is brought into the system, and nothing is taken from git: the
 #      check is also for code that never was in git.
+#   4. An AI agent reviews the source of those objects against the requirements the feature is
+#      linked to in Cloud ALM, and against their approved designs where the repository of the
+#      project has them.
 #
 # What ECF could not check, it says: a request the system does not have, an entry it cannot
 # name the object of. A check that blocks or is incomplete ends the run with the reason. The
 # result is shown with the feature.
 #
-# What the installation needs: the connection to Cloud ALM, and the development system of the
-# project, named by a system admin.
+# What the installation needs: the connection to Cloud ALM; the development system of the
+# project, named by a system admin; a key for the Claude API for the review. Adapt the files
+# next to this one to your project.
 schema: ecf/template/v1
 id: feature-check
 name: Check of a tested feature
+
+# What a whole run may cost, in US dollars.
+limits: { cost: 5.00 }
 
 start:
   workItem: feature
@@ -38,5 +45,18 @@ stages:
         # Findings of these severities block. Errors when not set.
         # blocking: [error, warning]
         limits: { time: 30m }
+      - id: review
+        name: Review the code against the specification
+        type: agent
+        mode: review
+        runs: backend
+        role: roles/reviewer.md
+        criteria: criteria/code.md
+        # Where the approved design of a requirement lies in the repository of the project.
+        # Leave it out for a project without designs in git.
+        design: "docs/design/{requirement.displayId}.md"
+        result: transport-review
+        blocking: [error]
+        limits: { time: 20m, cost: 3.00 }
     gate:
       onReject: stop

@@ -369,6 +369,15 @@ export const RESULT_DEFINITIONS: Readonly<Record<string, ResultDefinition>> = {
     outputs: { verdict: { type: 'enum', values: CODE_VERDICTS } },
     checks: true,
   },
+  /**
+   * The review of what the transport requests of a feature hold, against its specification
+   * (COD-18): in the form of a code review, for sources read from the system.
+   */
+  'transport-review': {
+    // No verdict as an output: where there was nothing to review against, there is none.
+    outputs: {},
+    checks: true,
+  },
   /** A design an agent drafted and ECF committed: the commit, and the file of the design. */
   design: {
     outputs: { commit: { type: 'string' }, path: { type: 'string' } },

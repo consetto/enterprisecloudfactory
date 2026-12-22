@@ -201,6 +201,13 @@ export interface WorkItemPort {
    * @throws When the system does not answer: no request is not the answer then.
    */
   transportsOf(feature: WorkItemRef): Promise<readonly FeatureTransport[]>;
+  /**
+   * The tasks a feature is linked to, each with its type as the system names it: its
+   * requirements among them, which say what the feature is to do (COD-18).
+   *
+   * @throws When the system does not answer.
+   */
+  tasksOf(feature: WorkItemRef): Promise<readonly { ref: WorkItemRef; type: string }[]>;
   /** The writing part. Missing when ECF is not allowed to write to the system. */
   readonly writer?: WorkItemWriter;
 }

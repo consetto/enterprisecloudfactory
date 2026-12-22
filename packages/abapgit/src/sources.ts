@@ -8,7 +8,9 @@
  * since it would otherwise be left out without notice. A service binding has no source: it is
  * written from its metadata alone.
  */
+
 import type { Translation } from './ddic.ts';
+import { encodeName } from './files.ts';
 import type { RepositoryObject } from './repository.ts';
 
 /** The parts of a class as the development interface names them. */
@@ -94,6 +96,21 @@ const CLASS_PARTS: Readonly<Record<string, Include>> = {
   macros: 'macros',
   testclasses: 'testclasses',
 };
+
+/**
+ * The file abapGit keeps a part of the source of an object in, such as
+ * `zcl_order.clas.testclasses.abap`, without a folder. Nothing for an object that is not
+ * written as source, or for a part its type does not have.
+ */
+export function sourceFileName(type: string, name: string, part: Include): string | undefined {
+  const extension = MAIN_EXTENSION[type];
+  if (extension === undefined) return undefined;
+  const base = `${encodeName(name.toLowerCase())}.${type.toLowerCase()}`;
+  if (part === 'main') return `${base}.${extension}`;
+  if (type !== 'CLAS') return undefined;
+  const named = Object.entries(CLASS_PARTS).find(([, include]) => include === part)?.[0];
+  return named === undefined ? undefined : `${base}.${named}.${extension}`;
+}
 
 /** Files abapGit writes that the system derives itself, by type and extension. */
 const DERIVED: Readonly<Record<string, string>> = { DDLS: 'baseinfo' };

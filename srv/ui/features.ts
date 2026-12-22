@@ -16,6 +16,7 @@ import type {
   WorkItemPort,
 } from '@ecf/core';
 import cds from '@sap/cds';
+import { TRANSPORT_REVIEW, type TransportReviewRecord } from '../agents/transport-review.ts';
 import {
   TRANSPORT_CHECK,
   type TransportCheckRecord,
@@ -122,6 +123,16 @@ export interface FeaturePage {
     findings: { severity: string; check: string; object: string | null; message: string }[];
     notChecked: string[];
     notes: string[];
+    /** The AI review of the code against the specification, when the run made one. */
+    review: {
+      outcome: 'passed' | 'blocked' | 'incomplete';
+      /** Nothing for a review that was not made: nothing to review, or nothing to review against. */
+      verdict: string | null;
+      summary: string | null;
+      requirements: { displayId: string; title: string }[];
+      criteria: { criterion: string; state: string; evidence: string }[];
+      notRead: string[];
+    } | null;
   } | null;
 }
 
@@ -141,11 +152,23 @@ async function checkOf(feature: string): Promise<FeaturePage['check']> {
   })) as { run_ID: string; content: string; createdAt: string } | undefined;
   if (!row) return null;
   let record: TransportCheckRecord;
+  let reviewed: TransportReviewRecord | undefined;
   try {
     record = JSON.parse(row.content) as TransportCheckRecord;
+    // The review of the same run, where the run got that far.
+    const kept = (await cds.tx(() =>
+      SELECT.one
+        .from('ecf.Artifacts')
+        .columns('content')
+        .where({ kind: TRANSPORT_REVIEW, run_ID: row.run_ID })
+        .orderBy('createdAt desc'),
+    )) as { content: string } | undefined;
+    reviewed = kept ? (JSON.parse(kept.content) as TransportReviewRecord) : undefined;
   } catch {
     return null;
   }
+  const place = (path: string | null, line: number | null) =>
+    path === null ? null : line === null ? path : `${path}, line ${line}`;
   return {
     run: row.run_ID,
     at: row.createdAt,
@@ -159,14 +182,42 @@ async function checkOf(feature: string): Promise<FeaturePage['check']> {
       owner: transport.owner,
       released: transport.released,
     })),
-    findings: record.findings.map((finding) => ({
-      severity: finding.severity,
-      check: finding.check,
-      object: finding.object,
-      message: finding.message,
-    })),
+    findings: [
+      ...record.findings.map((finding) => ({
+        severity: finding.severity,
+        check: finding.check,
+        object: finding.object,
+        message: finding.message,
+      })),
+      // What the review found, at its file and line, after what the system found.
+      ...(reviewed?.review?.findings ?? []).map((finding) => ({
+        severity: finding.severity,
+        check: 'AI review',
+        object: place(finding.path, finding.line),
+        message: [
+          finding.title,
+          finding.detail,
+          finding.suggestion && `Suggested: ${finding.suggestion}`,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+      })),
+    ],
     notChecked: [...record.notChecked],
     notes: [...record.notes],
+    review: reviewed
+      ? {
+          outcome: reviewed.outcome,
+          verdict: reviewed.review?.verdict ?? null,
+          summary: reviewed.review?.summary ?? null,
+          requirements: reviewed.requirements.map((requirement) => ({
+            displayId: requirement.displayId,
+            title: requirement.title,
+          })),
+          criteria: (reviewed.review?.criteria ?? []).map((entry) => ({ ...entry })),
+          notRead: [...reviewed.notRead],
+        }
+      : null,
   };
 }
 

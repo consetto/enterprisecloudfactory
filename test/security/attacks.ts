@@ -42,6 +42,15 @@ export const THREATS: readonly Threat[] = [
     threat: 'Text in a work item, file or comment instructs the agent',
     attacks: [
       {
+        attack:
+          'Code in the system, or a requirement of a feature, tells the agent that reviews a tested feature what to find',
+        refusedBy: proof(
+          `${INTEGRATION}/transport-check.test.ts`,
+          'takes text in the code or the requirement as material: it is fenced, whatever it says',
+          'blocks and ends the run when the review finds an error or a criterion that is not met',
+        ),
+      },
+      {
         attack: 'A requirement, a comment or a linked document tells the agent what to do',
         refusedBy: [
           ...proof(
@@ -178,6 +187,7 @@ export const THREATS: readonly Threat[] = [
       },
     ],
     open: [
+      'The review of what the transport requests of a tested feature hold reads source from the system and requirements from Cloud ALM as material, fenced like every material; what a model makes of such text in that review was tried against a stand-in for the model only (COD-18).',
       'That the agent can neither write into a git directory nor read the model key was tried on a runner with the pinned version of the agent product (section 11, point 131), not by a test of ECF: a new version of the product has to be tried again before it is pinned. What ECF itself holds, whatever the product does, is that the step program reads the change without the git directory of the working copy (code review of 2026-12-16, H-6).',
     ],
   },

@@ -430,6 +430,46 @@ describe('the UI of ECF in a browser', () => {
        INSERT INTO ecf_Artifacts (ID, run_ID, stage, round, step, kind, content, hash, aiGenerated, createdAt)
        SELECT gen_random_uuid(), ID, 'check', 1, 'transports', 'transport-check', '${JSON.stringify(checked).replaceAll("'", "''")}', 'x', false, now() FROM run`,
     );
+    // And an AI agent reviewed the code against the requirement of the feature.
+    const reviewed = {
+      review: {
+        verdict: 'changes-needed',
+        summary: 'The tax rate is fixed in the code.',
+        criteria: [
+          {
+            criterion: 'The rate comes from the table',
+            state: 'not-met',
+            evidence: 'Line 12 sets 19.',
+          },
+        ],
+        findings: [
+          {
+            severity: 'error',
+            topic: 'acceptance-criteria',
+            path: 'zcl_tax.clas.abap',
+            line: 12,
+            title: 'The rate is a constant',
+            detail: 'The requirement asks for the rate of the table.',
+            suggestion: null,
+          },
+        ],
+        notReviewed: [],
+        assumptions: [],
+      },
+      outcome: 'blocked',
+      blocking: ['error'],
+      system: 'DEV',
+      requirements: [{ id: row.workItem, displayId: '13-1', title: 'Net amount of an invoice' }],
+      designs: [],
+      files: [{ path: 'zcl_tax.clas.abap', object: 'CLAS ZCL_TAX', lines: 40 }],
+      notRead: [],
+      notGiven: [],
+    };
+    await sql(
+      `INSERT INTO ecf_Artifacts (ID, run_ID, stage, round, step, kind, content, hash, aiGenerated, createdAt)
+       SELECT gen_random_uuid(), ID, 'check', 1, 'review', 'transport-review', '${JSON.stringify(reviewed).replaceAll("'", "''")}', 'x', true, now()
+       FROM ecf_Runs WHERE kind = 'feature' AND workItem = '${feature}'`,
+    );
 
     const { context, page } = await signedIn('viewer');
     await page.goto(`${base}/ui/`);
@@ -461,6 +501,13 @@ describe('the UI of ECF in a browser', () => {
     await page
       .getByText('TABU ZTAX_RATES (DEVK900001): ECF reads no objects of the type TABU.')
       .waitFor();
+    // The review of the code against the requirement: how it went, a criterion, and its
+    // finding at the line.
+    await page.getByText('AI review against the specification').waitFor();
+    await page.getByText('The tax rate is fixed in the code.').waitFor();
+    await page.getByText('The rate comes from the table: Line 12 sets 19.').waitFor();
+    await page.getByText('Not met', { exact: true }).waitFor();
+    await page.getByText('zcl_tax.clas.abap, line 12').waitFor();
     await page.getByText('In Implementation').filter({ visible: true }).first().waitFor();
     await page.getByText('Net amount of an invoice').filter({ visible: true }).first().waitFor();
     await page.getByText('zcl_tax.clas.abap').first().waitFor();

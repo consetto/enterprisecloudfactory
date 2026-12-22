@@ -164,7 +164,13 @@ export function validateTemplate(
           checkArtifactPath(step.artifact.path, [...stepAt, 'artifact', 'path'], problem);
         }
         if (step.design !== undefined) {
-          checkArtifactPath(step.design, [...stepAt, 'design'], problem);
+          // The review of a feature reads one design for each of its requirements.
+          checkArtifactPath(
+            step.design,
+            [...stepAt, 'design'],
+            problem,
+            step.result === 'transport-review' ? ['requirement.displayId'] : PLACEHOLDERS,
+          );
         }
         if (
           step.limits?.turns !== undefined &&
@@ -366,14 +372,19 @@ function checkLimits(step: Step, at: readonly (string | number)[], problem: Repo
   }
 }
 
-function checkArtifactPath(path: string, at: readonly (string | number)[], problem: Report): void {
+function checkArtifactPath(
+  path: string,
+  at: readonly (string | number)[],
+  problem: Report,
+  placeholders: readonly string[] = PLACEHOLDERS,
+): void {
   const unknown = [...path.matchAll(PLACEHOLDER)]
     .map((match) => match[1] as string)
-    .filter((name) => !PLACEHOLDERS.includes(name));
+    .filter((name) => !placeholders.includes(name));
   if (unknown.length > 0) {
     problem(
       at,
-      `Unknown placeholder ${summary(unknown)}. Possible: ${summary(PLACEHOLDERS.map((name) => `{${name}}`))}.`,
+      `Unknown placeholder ${summary(unknown)}. Possible: ${summary(placeholders.map((name) => `{${name}}`))}.`,
     );
   }
   if (!isInsidePath(path.replace(PLACEHOLDER, 'x'))) {

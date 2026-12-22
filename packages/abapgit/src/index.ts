@@ -42,6 +42,7 @@ export {
   type SourceInclude,
   type SourceObject,
   serviceBinding,
+  sourceFileName,
   sourceObject,
 } from './sources.ts';
 export {

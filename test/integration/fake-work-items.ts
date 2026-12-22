@@ -59,6 +59,17 @@ export class FakeWorkItems implements WorkItemPort {
     return this.transports.get(feature.id) ?? [];
   }
 
+  async tasksOf(feature: WorkItemRef) {
+    if (this.failure) throw this.failure;
+    return [...this.features.values()]
+      .filter((entry) => entry.id === feature.id)
+      .flatMap((entry) => entry.tasks)
+      .map((id) => ({
+        ref: { kind: 'task', id } as WorkItemRef,
+        type: this.items.get(id)?.type ?? 'CALMREQU',
+      }));
+  }
+
   async featureMarked(marker: string): Promise<LinkedFeature | undefined> {
     return [...this.features.values()].find((feature) => feature.marker === marker);
   }

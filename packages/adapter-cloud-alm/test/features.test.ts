@@ -126,6 +126,22 @@ describe('Cloud ALM, the feature of a requirement', () => {
     expect(sent).toHaveLength(before);
   });
 
+  it('reads the tasks a feature is linked to, each with its type', async () => {
+    answer('GET', `${FEATURES}/TaskAssignments`, 200, {
+      value: [
+        { uuid: TASK, parent_uuid: FEATURE, title: 'Shipping costs', type: 'CALMREQU' },
+        { uuid: OTHER, parent_uuid: FEATURE, title: 'A user story', type: 'CALMUS' },
+        { uuid: 'no id', parent_uuid: FEATURE, title: 'x', type: 'CALMREQU' },
+      ],
+    });
+    expect(await port().tasksOf({ kind: 'feature', id: FEATURE })).toEqual([
+      { ref: { kind: 'task', id: TASK }, type: 'CALMREQU' },
+      { ref: { kind: 'task', id: OTHER }, type: 'CALMUS' },
+    ]);
+    expect(sent.at(-1)?.path).toContain(`TaskAssignments?$filter=parent_uuid eq '${FEATURE}'`);
+    expect(await port().tasksOf({ kind: 'task', id: TASK })).toEqual([]);
+  });
+
   it('does not take transports it could not read for none', async () => {
     answer('GET', `${FEATURES}/Transports`, 200, { value: [] });
     answer('GET', `${FEATURES}/TransportReferences`, 503, { error: { message: 'down' } });

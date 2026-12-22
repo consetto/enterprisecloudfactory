@@ -245,6 +245,28 @@ export class CloudAlmWorkItems implements WorkItemPort {
     return [...found.values()];
   }
 
+  async tasksOf(feature: WorkItemRef): Promise<readonly { ref: WorkItemRef; type: string }[]> {
+    if (feature.kind !== 'feature' || !isGuid(feature.id)) return [];
+    const page = (await this.clients.listOData('features', 'TaskAssignments', {
+      filter: `parent_uuid eq ${odataString(feature.id)}`,
+    })) as ODataCollection<unknown> | undefined;
+    if (!Array.isArray(page?.value)) {
+      throw new UnexpectedResponseError('Cloud ALM did not return the tasks of a feature');
+    }
+    const tasks = new Map<string, { ref: WorkItemRef; type: string }>();
+    for (const row of page.value as CloudAlmRecord[]) {
+      // The key of an assignment is the id of the task.
+      const id = typeof row?.uuid === 'string' ? row.uuid : '';
+      if (isGuid(id)) {
+        tasks.set(id, {
+          ref: { kind: 'task', id },
+          type: typeof row.type === 'string' ? row.type : '',
+        });
+      }
+    }
+    return [...tasks.values()];
+  }
+
   async findProject(projectId: string): Promise<WorkItemProject | undefined> {
     if (!isGuid(projectId)) return undefined;
     try {

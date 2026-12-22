@@ -54,6 +54,14 @@ interface FeaturePage {
     findings: { severity: string; check: string; object: string | null; message: string }[];
     notChecked: string[];
     notes: string[];
+    review: {
+      outcome: 'passed' | 'blocked' | 'incomplete';
+      verdict: string | null;
+      summary: string | null;
+      requirements: { displayId: string; title: string }[];
+      criteria: { criterion: string; state: string; evidence: string }[];
+      notRead: string[];
+    } | null;
   } | null;
 }
 interface FileView {
@@ -343,7 +351,44 @@ export default class FeatureController extends PageController {
                 ? 'Warning'
                 : 'None',
         })),
-        remarks: [...page.check.notChecked, ...page.check.notes].map((text) => ({ text })),
+        remarks: [
+          ...page.check.notChecked,
+          ...page.check.notes,
+          ...(page.check.review?.notRead ?? []),
+        ].map((text) => ({ text })),
+        review: page.check.review && {
+          outcomeText: this.text(
+            page.check.review.outcome === 'passed'
+              ? 'featCheckReviewPassed'
+              : page.check.review.outcome === 'blocked'
+                ? 'featCheckReviewBlocked'
+                : 'featCheckReviewIncomplete',
+          ),
+          look:
+            page.check.review.outcome === 'passed'
+              ? 'Success'
+              : page.check.review.outcome === 'blocked'
+                ? 'Error'
+                : 'Warning',
+          against: this.text(
+            'featCheckReviewAgainst',
+            page.check.review.requirements.map((requirement) => requirement.displayId).join(', ') ||
+              this.text('featCheckReviewNothing'),
+          ),
+          summary: page.check.review.summary ?? '',
+          criteria: page.check.review.criteria.map((entry) => ({
+            stateText: this.text(
+              entry.state === 'met'
+                ? 'featCheckMet'
+                : entry.state === 'not-met'
+                  ? 'featCheckNotMet'
+                  : 'featCheckCannotTell',
+            ),
+            look:
+              entry.state === 'met' ? 'Success' : entry.state === 'not-met' ? 'Error' : 'Warning',
+            text: `${entry.criterion}: ${entry.evidence}`,
+          })),
+        },
       },
     });
     if (keep) await this.open(keep);

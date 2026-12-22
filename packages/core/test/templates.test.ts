@@ -75,7 +75,7 @@ describe('validating a template', () => {
       {
         path: ['stages', 1, 'steps', 0, 'result'],
         message:
-          'No result definition is called "nothing". Known: "requirement-review", "code-review", "design", "code-change" and "code".',
+          'No result definition is called "nothing". Known: "requirement-review", "code-review", "transport-review", "design", "code-change" and "code".',
       },
     ]);
   });

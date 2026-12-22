@@ -16,7 +16,10 @@ The delivered template `feature-check` starts when a feature is set to "Successf
 Cloud ALM. It checks what the transport requests of the feature hold, in the development system
 of the project and as it is there: the syntax check, the unit tests and the ATC. It brings
 nothing into the system and takes nothing from git. A check step with `target: transports` is
-for a template that starts with a feature.
+for a template that starts with a feature. An agent step with `result: transport-review` comes
+after it: it reviews the source of those objects against the requirements the feature is linked
+to in Cloud ALM, and against their designs where `design` says where they lie, with
+`{requirement.displayId}` for the display id of each requirement.
 
 What a run may cost: every agent step names a limit for its cost (`limits.cost`, in US dollars),
 and the template names one for a whole run, at its top (`limits: { cost: 25.00 }`). An agent

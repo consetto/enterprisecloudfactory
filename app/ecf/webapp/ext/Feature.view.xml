@@ -188,6 +188,28 @@
             <ObjectStatus id="checkOutcome" text="{page>/check/title}" state="{page>/check/look}" class="sapUiSmallMarginEnd" />
             <Link id="checkRun" text="{page>/check/whenText}" href="{page>/check/href}" />
           </HBox>
+          <VBox id="checkReview" visible="{= !!${page>/check/review} }" class="sapUiTinyMarginTop">
+            <HBox id="checkReviewLine" alignItems="Center" wrap="Wrap" class="ecfLine">
+              <Label id="checkReviewLabel" text="{i18n>featCheckReview}" design="Bold" class="sapUiSmallMarginEnd" />
+              <ObjectStatus id="checkReviewOutcome" text="{page>/check/review/outcomeText}" state="{page>/check/review/look}" class="sapUiSmallMarginEnd" />
+              <Text id="checkReviewAgainst" text="{page>/check/review/against}" class="ecfMuted" />
+            </HBox>
+            <Text id="checkReviewSummary" text="{page>/check/review/summary}" visible="{= !!${page>/check/review/summary} }" class="ecfLine" />
+            <List
+              id="checkCriteria"
+              items="{page>/check/review/criteria}"
+              showSeparators="None"
+              headerText="{i18n>featCheckCriteria}"
+              visible="{= ${page>/check/review/criteria}.length > 0 }"
+            >
+              <CustomListItem>
+                <HBox alignItems="Start" wrap="Wrap" class="ecfLine">
+                  <ObjectStatus text="{page>stateText}" state="{page>look}" class="sapUiSmallMarginEnd" />
+                  <Text text="{page>text}" />
+                </HBox>
+              </CustomListItem>
+            </List>
+          </VBox>
           <List id="checkTransports" items="{page>/check/transports}" showSeparators="None" headerText="{i18n>featCheckTransports}">
             <CustomListItem>
               <HBox alignItems="Center" wrap="Wrap" class="ecfLine">
