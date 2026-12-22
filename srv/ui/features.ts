@@ -27,6 +27,7 @@ import {
   type TransportGitRecord,
   transportGitTitle,
 } from '../systems/transport-git.ts';
+import { TRANSPORT_MARK, type TransportMarkRecord } from '../workitems/check-mark.ts';
 import { workItemUrl } from './run-views.ts';
 import { countOf, scopeListsToProject } from './settings.ts';
 import { runAddress } from './static.ts';
@@ -166,6 +167,7 @@ async function checkOf(feature: string): Promise<FeaturePage['check']> {
   let record: TransportCheckRecord;
   let reviewed: TransportReviewRecord | undefined;
   let compared: TransportGitRecord | undefined;
+  let marked: TransportMarkRecord | undefined;
   try {
     record = JSON.parse(row.content) as TransportCheckRecord;
     // The review of the same run, where the run got that far.
@@ -185,6 +187,13 @@ async function checkOf(feature: string): Promise<FeaturePage['check']> {
         .orderBy('createdAt desc'),
     )) as { content: string } | undefined;
     compared = withGit ? (JSON.parse(withGit.content) as TransportGitRecord) : undefined;
+    const withMark = (await cds.tx(() =>
+      SELECT.one
+        .from('ecf.Artifacts')
+        .columns('content')
+        .where({ kind: TRANSPORT_MARK, run_ID: row.run_ID }),
+    )) as { content: string } | undefined;
+    marked = withMark ? (JSON.parse(withMark.content) as TransportMarkRecord) : undefined;
   } catch {
     return null;
   }
@@ -232,7 +241,12 @@ async function checkOf(feature: string): Promise<FeaturePage['check']> {
       })),
     ],
     notChecked: [...record.notChecked],
-    notes: [...record.notes, ...(compared?.notes ?? [])],
+    notes: [
+      ...record.notes,
+      ...(compared?.notes ?? []),
+      // What people see in Cloud ALM of this check.
+      ...(marked ? [`The feature in Cloud ALM has the link "${marked.name}".`] : []),
+    ],
     git: compared
       ? {
           outcome: compared.outcome,

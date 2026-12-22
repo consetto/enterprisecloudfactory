@@ -258,6 +258,16 @@ export function validateTemplate(
           `Step "${step.id}" does not compare with git; notInGit is for the check "${GIT_CHECK}" of what transport requests hold.`,
         );
       }
+      if (
+        step.type === 'check' &&
+        step.mark !== undefined &&
+        !(step.target === 'transports' && !step.checks.includes(GIT_CHECK))
+      ) {
+        problem(
+          [...stepAt, 'mark'],
+          `Step "${step.id}" does not check the transport requests of a feature; mark is for the step that does, and says how the result of the run is shown on the feature.`,
+        );
+      }
       if (step.type === 'check' && step.restore !== undefined && step.target !== 'sandbox') {
         problem(
           [...stepAt, 'restore'],

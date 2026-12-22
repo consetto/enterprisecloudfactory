@@ -1598,8 +1598,8 @@ by its transport requests. When it is set to "Successfully Tested" in Cloud ALM,
 template `feature-check` starts a run for the feature, and a check step with the target
 `transports` looks at what is about to move, an agent step reviews it against the
 specification, and a last check step compares it with git. Built so far: the reading of the
-requests, the checks of the system, the AI review and the comparison with git. The mark of the
-result on the feature in Cloud ALM follows.
+requests, the checks of the system, the AI review, the comparison with git, and the mark of
+the result on the feature in Cloud ALM.
 
 | Question | As built |
 | --- | --- |
@@ -1617,10 +1617,26 @@ result on the feature in Cloud ALM follows.
 | What people see | The page of the feature shows the latest check: how it went, the requests with their state and where ECF knows them from, the review with its summary and criteria, the comparison with git with the link to the pull request, the findings of the system, of the review and of the comparison, and what was not checked. |
 | What the run keeps | One record per check (kind `transport-check`), one per review (kind `transport-review`) and one per comparison (kind `transport-git`), with the findings in the common form; the call of the agent with what it was given, not its content; and an entry in the audit record for a pull request ECF opened or continued. |
 
-Not built yet: the mark of the result on the feature in Cloud ALM. Tried against the test
-tenant on 2026-12-22: the Features interface accepts a tag for a feature without an error and
-does not keep it, offers no comments on features (D26), adds a link to a feature and refuses to
-rename one. How the result is marked is open with that. Not tried on real systems: the Features interface had no
+**The mark on the feature.** People move a feature forward in Cloud ALM, so that is where they
+should see how its check went. Tried against the test tenant on 2026-12-22: the Features
+interface accepts a tag for a feature without an error and does not keep it, offers no comments
+on features (D26), adds a link to a feature and refuses to rename one. So the mark is a link
+(D65, as changed): with `mark: link` on the step that reads the requests, ECF adds one link to
+the feature per check, named after the time and the result, such as "ECF check 2026-12-22
+14:05 UTC: failed, 2 errors", that leads to the run. Passed is a run that completed; failed one
+that ended on a finding that blocks; incomplete one that ended because something could not be
+checked. A run a person cancelled gets no link.
+
+A run ends where a step blocks, so no step can write the link. The sweep of runs does (section
+7.1): for every run of a feature that has ended within the last seven days and has no record of
+a mark yet, under the lock of the run, so that two instances write one link. The adapter adds a
+link only when the feature has none with that address, so a repetition after a crash writes
+nothing twice. What Cloud ALM refuses is tried again at the next sweep. The run keeps what was
+written (kind `transport-mark`), the audit record has an entry, and the page of the feature
+says which link the feature has. A template with `mark` is refused when the installation does
+not write to Cloud ALM or does not know its own address.
+
+Not tried on real systems: the Features interface had no
 transport of a feature in the test tenant, and the test system is not connected to Cloud ALM.
 
 ## 8. Cross-cutting concepts
@@ -2322,6 +2338,7 @@ Settled while building the deployment step:
 | 140 | **A check for what a tested feature moves on** (requirements COD-18, D65; first part built on 2026-12-22). ECF checked code on its way in: a commit, in a pull request, deployed by ECF. It had nothing for the moment a feature is declared tested and its transport requests go on, and nothing at all for code that people wrote in the system without git. | A check step with the target `transports`, in a template that starts when a feature becomes "Successfully Tested" (section 7.19). It reads the requests of the feature from Cloud ALM, what they hold from the development system, and runs the checks of the system on those objects where they are. It writes nothing. What it could not check is listed and is never a pass. Tried against stand-ins for Cloud ALM and the system. Open: git, the comment and the tag; a trial on real systems. |
 | 141 | **The review of a tested feature against its specification** (requirements COD-18, D65; second part built on 2026-12-22). The checks of the system say whether code is sound, not whether it is what was asked for. The AI code review of ECF reviews a pull request, and a feature that was built in the system has none. | An agent step with the result `transport-review`, after the check of the transport requests (section 7.19). It reads the source of the objects from the development system, the requirements of the feature from Cloud ALM and their designs from git, and reviews the one against the other in the form of a code review. Without a requirement, or without source, no model is called and the result is incomplete. Tried against stand-ins, with a stand-in for the model. Open: a trial with a real model and real systems. |
 | 142 | **Whether git has what a tested feature moves on** (requirements COD-18, D65; third part built on 2026-12-22). Code that was changed in the development system directly moves on with the feature, and git does not know of it: the next deployment from git would bring the older version back. | A check step with the check `git` after the checks and the review (section 7.19). It compares the objects of the transport requests with the protected branch as a deployment compares them. The template decides: block, or let ECF open a pull request with the version of the system, which people approve. ECF writes only what it can write faithfully, the source of objects git already has and the removal of deleted ones; a new object and a differing object of values block with what to do. Tried against stand-ins for the system and for git. Open: writing new objects, which needs the metadata abapGit writes; a trial on real systems. |
+| 143 | **How the result of the check shows on the feature** (requirements COD-18, D65 as changed on 2026-12-22). The decision was a comment and two tags on the feature. The test tenant showed that Cloud ALM takes neither for a feature: a tag is accepted and not kept, comments are not offered, and a link cannot be renamed. | One link per check, added when the run has ended, named after the time and the result and leading to the run (section 7.19). Written by the sweep of runs and not by a step, because a run ends where a step blocks. Tried against a stand-in for Cloud ALM; adding a link to a feature was tried against the test tenant. Open: one link that is replaced, once the client for Cloud ALM can delete one; a trial of the whole on real systems. |
 
 Chosen while building the generating step, within these points and for the product owner to
 see: the change travels from the job as the changed files with their whole content, and ECF

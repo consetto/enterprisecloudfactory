@@ -212,6 +212,12 @@ export interface CheckStep extends StepBase {
    * request with the version of the system, for people to approve, and the check passes (COD-18).
    */
   readonly notInGit?: 'fail' | 'pull-request';
+  /**
+   * For the check of what transport requests hold: `link` lets ECF add a link to the feature
+   * in Cloud ALM when the run has ended, named after the result and leading to the run. Cloud
+   * ALM takes neither a tag nor a comment for a feature (D65).
+   */
+  readonly mark?: 'link';
   /** Where the result is shown to people: in the pull request of the run, as a check. */
   readonly publish?: Publish;
 }

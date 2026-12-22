@@ -122,15 +122,15 @@ template.
 You do not have to start with the whole chain. Each template is a process you can switch on by
 itself.
 
-| Template | What it does |
-| --- | --- |
-| `approval-only` | Follows a requirement from "Ready for Approval" to its approval. No AI. The smallest start |
-| `requirement-review` | An AI agent reviews each requirement and writes the review to Cloud ALM |
-| `code-review` | An AI agent reviews the pull request of a requirement, with findings at their lines |
-| `abap-change` | After the pull request is approved and merged: deployment to the development system, with syntax check and unit tests |
-| `abap-generate` | An AI agent writes the change and opens the pull request; review, approval and deployment follow |
-| `abap-feature` | The whole chain from requirement to code, as described above |
-| `feature-check` | When a feature is set to "Successfully Tested": checks what its transport requests hold, reviews it against the requirement, and compares it with git |
+| Template             | What it does                                                                                                                                          |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `approval-only`      | Follows a requirement from "Ready for Approval" to its approval. No AI. The smallest start                                                            |
+| `requirement-review` | An AI agent reviews each requirement and writes the review to Cloud ALM                                                                               |
+| `code-review`        | An AI agent reviews the pull request of a requirement, with findings at their lines                                                                   |
+| `abap-change`        | After the pull request is approved and merged: deployment to the development system, with syntax check and unit tests                                 |
+| `abap-generate`      | An AI agent writes the change and opens the pull request; review, approval and deployment follow                                                      |
+| `abap-feature`       | The whole chain from requirement to code, as described above                                                                                          |
+| `feature-check`      | When a feature is set to "Successfully Tested": checks what its transport requests hold, reviews it against the requirement, and compares it with git |
 
 A template is a YAML file. You copy one, change the steps, the checks and the approvals, and keep
 it in the repository of your project.
@@ -166,12 +166,12 @@ developer machine the users are mocked.
 
 The pages stay empty until ECF is connected to a Cloud ALM tenant. To do real work it needs:
 
-| For | You need |
-| --- | --- |
-| Work items | An SAP Cloud ALM tenant with an API service instance |
-| AI steps | A key for the Claude API |
-| Code and approvals | A GitHub repository, with ECF installed as a GitHub App |
-| The SAP system | An [ARC-1](https://github.com/arc-mcp/arc-1) server in front of your ABAP system |
+| For                | You need                                                                         |
+| ------------------ | -------------------------------------------------------------------------------- |
+| Work items         | An SAP Cloud ALM tenant with an API service instance                             |
+| AI steps           | A key for the Claude API                                                         |
+| Code and approvals | A GitHub repository, with ECF installed as a GitHub App                          |
+| The SAP system     | An [ARC-1](https://github.com/arc-mcp/arc-1) server in front of your ABAP system |
 
 [Connecting ECF to your systems](docs/setup.md) goes through them one at a time, starting with
 the smallest template. Use test systems.

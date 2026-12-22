@@ -32,9 +32,13 @@ import {
 import { readAllProjects } from '../../srv/reading/reader.ts';
 import { handleTransitions } from '../../srv/runs/transitions.ts';
 import { SystemCheckExecutor } from '../../srv/systems/system-check.ts';
-import type { TransportCheckRecord } from '../../srv/systems/transport-check.ts';
-import type { TransportGitRecord } from '../../srv/systems/transport-git.ts';
+import {
+  TransportCheckExecutor,
+  type TransportCheckRecord,
+} from '../../srv/systems/transport-check.ts';
+import { TransportGitExecutor, type TransportGitRecord } from '../../srv/systems/transport-git.ts';
 import { FolderTemplates } from '../../srv/templates/source.ts';
+import { markCheckedFeatures } from '../../srv/workitems/check-mark.ts';
 import { FakeWorkItems } from './fake-work-items.ts';
 import { BASE, MemoryGit, REPOSITORY } from './memory-git.ts';
 import { as, backend } from './support.ts';
@@ -102,6 +106,8 @@ const classOf = (name: string, main = '', tests = ''): DeployObject => ({
 const WITH_TEST = 'CLASS ltc DEFINITION FOR TESTING.\nENDCLASS.\n';
 
 const TEMPLATES = join(import.meta.dirname, '..', '..', 'templates');
+/** The address of ECF for people, as the installation of the tests has it. */
+const ECF = 'https://ecf.example.com';
 const MANIFEST = `schema: ecf/manifest/v1
 abap:
   package: ZORDERS
@@ -286,7 +292,15 @@ beforeEach(() => {
   git.pulls = new Map();
   git.commits = [];
   git.opened = [];
-  setStepExecutor('check', new CheckSteps(new OfflineCheckExecutor(), new SystemCheckExecutor()));
+  setStepExecutor(
+    'check',
+    new CheckSteps(
+      new OfflineCheckExecutor(),
+      new SystemCheckExecutor(),
+      new TransportCheckExecutor({ publicUrl: ECF }),
+      new TransportGitExecutor({ publicUrl: ECF }),
+    ),
+  );
   agent.tasks = [];
   agent.answer = pass;
   git.revisions = new Map([[BASE, {}]]);
@@ -1074,5 +1088,105 @@ describe('the comparison with git of an object that is written from values', () 
     expect(other.inGit?.outcome).toBe('blocked');
     expect(other.run.status).toBe('stopped');
     expect(git.commits).toEqual([]);
+  });
+});
+
+describe('the mark of a check on the feature in Cloud ALM', () => {
+  const ONE = [{ id: 'DEVK900001', origin: 'assigned' as const }];
+  const linksOf = (feature: string) => port.links.get(feature) ?? [];
+
+  beforeEach(async () => {
+    // The runs of the tests before this one have ended too: mark them, so that the sweep of a
+    // test finds its own run only. One sweep marks a limited number.
+    while ((await markCheckedFeatures(ECF)) > 0);
+    port.writeFailure = undefined;
+  });
+
+  it('adds a link to the feature when the run has ended, named after the result, that leads to the run', async () => {
+    held(classOf('ZCL_ORDER', '', WITH_TEST), 'DEVK900001');
+    const { run, feature } = await check(ONE);
+    expect(run.status).toBe('completed');
+    // No step wrote it: the sweep does, once the run has ended.
+    expect(linksOf(feature.id)).toEqual([]);
+    expect(await markCheckedFeatures(ECF)).toBe(1);
+    const links = linksOf(feature.id);
+    expect(links).toHaveLength(1);
+    expect(links[0]?.url).toBe(`${ECF}/runs/${run.ID}`);
+    expect(links[0]?.name).toMatch(/^ECF check \d{4}-\d\d-\d\d \d\d:\d\d UTC: passed$/);
+    // Once: the next sweep finds the mark and writes nothing.
+    const written = port.written.length;
+    await markCheckedFeatures(ECF);
+    expect(port.written.length).toBe(written);
+    expect(linksOf(feature.id)).toHaveLength(1);
+    // The run keeps what was written, and the page of the feature says it.
+    const kept = await sql(
+      `SELECT content FROM ecf_Artifacts WHERE run_ID = '${run.ID}' AND kind = 'transport-mark'`,
+    );
+    expect(JSON.parse(kept.rows[0].content)).toMatchObject({
+      result: 'passed',
+      feature: feature.id,
+    });
+    const page = JSON.parse(
+      (await GET(`${RUNS}/Features('${feature.id}')/page()`, as('viewer'))).data.value as string,
+    );
+    expect(page.check.notes).toContain(
+      `The feature in Cloud ALM has the link "${links[0]?.name}".`,
+    );
+    const events = await sql(
+      `SELECT details FROM ecf_AuditEvents WHERE action = 'run.feature-marked' AND subjectId = '${run.ID}'`,
+    );
+    expect(events.rows).toHaveLength(1);
+  });
+
+  it('says failed with the number of errors for a check that blocks', async () => {
+    held(classOf('ZCL_ORDER', '" ATC FINDING', WITH_TEST), 'DEVK900001');
+    const { run, feature, record } = await check(ONE);
+    expect(run.status).toBe('stopped');
+    const errors = record?.findings.filter((finding) => finding.severity === 'error').length ?? 0;
+    expect(errors).toBeGreaterThan(0);
+    await markCheckedFeatures(ECF);
+    expect(linksOf(feature.id)[0]?.name).toMatch(
+      new RegExp(`: failed, ${errors} error${errors === 1 ? '' : 's'}$`),
+    );
+  });
+
+  it('says incomplete for a check that could not check everything', async () => {
+    held(classOf('ZCL_ORDER', '', WITH_TEST), 'DEVK900001');
+    const { run, feature, review } = await check(ONE, { requirement: false });
+    expect(run.status).toBe('stopped');
+    expect(review?.outcome).toBe('incomplete');
+    await markCheckedFeatures(ECF);
+    expect(linksOf(feature.id)[0]?.name).toMatch(/: incomplete, not everything could be checked$/);
+  });
+
+  it('tries again at the next sweep when Cloud ALM refuses, and marks once', async () => {
+    held(classOf('ZCL_ORDER', '', WITH_TEST), 'DEVK900001');
+    const { feature } = await check(ONE);
+    port.writeFailure = new Error('Cloud ALM is not reachable');
+    expect(await markCheckedFeatures(ECF)).toBe(0);
+    expect(linksOf(feature.id)).toEqual([]);
+    expect(await markCheckedFeatures(ECF)).toBe(1);
+    expect(linksOf(feature.id)).toHaveLength(1);
+  });
+
+  it('writes nothing without the address of ECF, and nothing for a run that has not ended', async () => {
+    held(classOf('ZCL_ORDER', '', WITH_TEST), 'DEVK900001');
+    const { feature } = await check(ONE);
+    expect(await markCheckedFeatures(undefined)).toBe(0);
+    expect(linksOf(feature.id)).toEqual([]);
+    // A run that failed waits for a retry: it has no result yet.
+    setDeploymentTarget('DEV', {
+      role: 'development',
+      system: {
+        label: 'DEV',
+        open: async () => {
+          throw new Error('connect ECONNREFUSED');
+        },
+      },
+    });
+    const failed = await check(ONE);
+    expect(failed.run.status).toBe('failed');
+    await markCheckedFeatures(ECF);
+    expect(linksOf(failed.feature.id)).toEqual([]);
   });
 });

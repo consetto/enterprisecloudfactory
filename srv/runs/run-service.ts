@@ -10,6 +10,7 @@ import {
 } from '@ecf/core';
 import cds from '@sap/cds';
 import { guardProjects, projectsOf, reaches, reachOf } from '../access/project-access.ts';
+import { publicUrl } from '../agents/claude.ts';
 import { recordAuditEvent } from '../audit/audit-store.ts';
 import {
   attachNamedPullRequests,
@@ -39,6 +40,7 @@ import {
 } from '../ui/requirements.ts';
 import { overviewFor, registerRunViews } from '../ui/run-views.ts';
 import { projectScope, saveSettings, settingsOf, type UserSettings } from '../ui/settings.ts';
+import { markCheckedFeatures } from '../workitems/check-mark.ts';
 import { nameFeatureOfRun, SEVERAL_FEATURES } from '../workitems/feature.ts';
 import { CostError, raiseCostLimit } from './cost.ts';
 import { takeStep } from './steps.ts';
@@ -365,6 +367,9 @@ export class RunTasks extends cds.ApplicationService {
       queuedTask('sweep', async () => {
         const result = await sweepRuns();
         if (Object.values(result).some((count) => count > 0)) LOG.info('swept runs', result);
+        // The check of a feature that has ended is shown on the feature in Cloud ALM.
+        const marked = await markCheckedFeatures(publicUrl());
+        if (marked > 0) LOG.info('marked checked features in Cloud ALM', { marked });
       }),
     );
 

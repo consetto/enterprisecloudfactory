@@ -28,6 +28,11 @@ with the version of the system, which a person approves and merges, and the chec
 writes the source of objects git already has and removes deleted ones. A new object has to be
 brought to git with abapGit once. Leave the step out for a project without a repository.
 
+`mark: link` on the step that reads the transport requests shows the result on the feature in
+Cloud ALM: when the run has ended, ECF adds a link to the feature, named after the time and the
+result, that leads to the run. Cloud ALM takes neither a tag nor a comment for a feature. The
+installation has to write to Cloud ALM and know its own address (`ecf.publicUrl`).
+
 What a run may cost: every agent step names a limit for its cost (`limits.cost`, in US dollars),
 and the template names one for a whole run, at its top (`limits: { cost: 25.00 }`). An agent
 step starts only while what the run has cost so far and the limit of that step fit; rounds and

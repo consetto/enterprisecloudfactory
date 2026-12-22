@@ -231,6 +231,11 @@ describe('validating a template', () => {
     expect(messages(withSteps({ ...check, notInGit: 'fail' }))).toEqual([
       'Step "transports" does not compare with git; notInGit is for the check "git" of what transport requests hold.',
     ]);
+    // How the result shows on the feature is said at the step that reads the requests.
+    expect(messages(withSteps({ ...check, mark: 'link' }, git))).toEqual([]);
+    expect(messages(withSteps(check, { ...git, mark: 'link' }))).toEqual([
+      'Step "git" does not check the transport requests of a feature; mark is for the step that does, and says how the result of the run is shown on the feature.',
+    ]);
   });
 
   it('wants a limit for turns only where an agent may look things up (D44)', () => {

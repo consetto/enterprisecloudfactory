@@ -145,7 +145,7 @@ cds.once('served', async () => {
       new CheckSteps(
         new OfflineCheckExecutor(settings),
         new SystemCheckExecutor(settings),
-        new TransportCheckExecutor(),
+        new TransportCheckExecutor(settings),
         new TransportGitExecutor(settings),
       ),
     );

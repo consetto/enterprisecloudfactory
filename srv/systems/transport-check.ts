@@ -136,7 +136,18 @@ export function transportCheckTitle(record: TransportCheckRecord): string {
   }${record.notChecked.length > 0 ? `, ${record.notChecked.length} entr(ies) not checked` : ''}`;
 }
 
+export interface TransportCheckSettings {
+  /** The address of ECF for people, for the link from the feature to the check. */
+  readonly publicUrl?: string;
+}
+
 export class TransportCheckExecutor implements StepExecutor {
+  private readonly settings: TransportCheckSettings;
+
+  constructor(settings: TransportCheckSettings = {}) {
+    this.settings = settings;
+  }
+
   problems(step: Step, _stage: Stage): readonly string[] {
     if (step.type !== 'check') return [`Step "${step.id}" is no check step.`];
     const problems: string[] = [];
@@ -159,6 +170,15 @@ export class TransportCheckExecutor implements StepExecutor {
     if (!workItemPort()) {
       problems.push(
         `Step "${step.id}" reads the transport requests of a feature from Cloud ALM, but no connection to Cloud ALM is configured for this installation.`,
+      );
+    } else if (step.mark !== undefined && !workItemPort()?.writer) {
+      problems.push(
+        `Step "${step.id}" marks the feature in Cloud ALM, but writing to Cloud ALM is switched off for this installation. Leave out "mark", or switch writing on.`,
+      );
+    }
+    if (step.mark !== undefined && this.settings.publicUrl === undefined) {
+      problems.push(
+        `Step "${step.id}" marks the feature with a link to the run, but this installation does not know its own address (ecf.publicUrl).`,
       );
     }
     return problems;

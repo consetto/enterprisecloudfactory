@@ -50,6 +50,10 @@ stages:
         # atcVariant: DEFAULT
         # Findings of these severities block. Errors when not set.
         # blocking: [error, warning]
+        # How the result shows on the feature in Cloud ALM: when the run has ended, ECF adds a
+        # link to the feature, named after the result and the time, that leads to the run.
+        # Leave it out for an installation that does not write to Cloud ALM.
+        mark: link
         limits: { time: 30m }
       - id: review
         name: Review the code against the specification
