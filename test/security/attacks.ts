@@ -84,6 +84,14 @@ export const THREATS: readonly Threat[] = [
         ),
       },
       {
+        attack:
+          'A guideline of the project in Cloud ALM, which anyone with the right to edit it may have written, tells the agent that reviews a tested feature to let it pass',
+        refusedBy: proof(
+          `${INTEGRATION}/transport-check.test.ts`,
+          'reads documents of Cloud ALM as guidelines that stay material, in the version read',
+        ),
+      },
+      {
         attack: 'A requirement, a comment or a linked document tells the agent what to do',
         refusedBy: [
           ...proof(

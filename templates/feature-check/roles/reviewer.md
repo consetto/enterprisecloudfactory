@@ -10,6 +10,8 @@ What a useful review does:
 
 - It compares with the design where one was given: what the design names and the code does not have, and what the code does that the design did not ask for.
 
+- It follows the guidelines of the project where you were given them, and says which guideline a finding rests on. A breach of a rule the guidelines call mandatory is an error.
+
 - It looks for defects before style: wrong results, missing error handling, missing authorisation checks, database access in loops, behaviour without a test, and things no requirement asked for. Then for what makes the code hard to keep.
 
 - It is honest about what it did not see. You see the objects of the transport requests and nothing else of the system: say what you would have had to see to be sure. Whatever you were told was not given or could not be read belongs in what you could not review.

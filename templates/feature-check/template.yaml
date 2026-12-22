@@ -9,8 +9,9 @@
 #      tests, the ATC. Nothing is brought into the system, and nothing is taken from git: the
 #      check is also for code that never was in git.
 #   4. An AI agent reviews the source of those objects against the requirements the feature is
-#      linked to in Cloud ALM, and against their approved designs where the repository of the
-#      project has them.
+#      linked to in Cloud ALM, against their approved designs where the repository of the
+#      project has them, and against the development guidelines of the project
+#      (knowledge/guidelines.md, and documents of Cloud ALM you name).
 #   5. ECF compares those objects with the main branch of the repository of the project. Code
 #      the system holds and git does not have was changed in the system directly. ECF then
 #      opens a pull request with the version of the system, for people to approve, and the
@@ -46,7 +47,8 @@ stages:
         # What the transport requests of the feature hold, in the development system.
         target: transports
         checks: [syntax, abap-unit, atc]
-        # The check variant of the ATC; the default of the system when not set.
+        # The check variant of the ATC; the default of the system when not set. A project that
+        # has a variant for its own rules, such as its clean core rules, names it here.
         # atcVariant: DEFAULT
         # Findings of these severities block. Errors when not set.
         # blocking: [error, warning]
@@ -62,6 +64,11 @@ stages:
         runs: backend
         role: roles/reviewer.md
         criteria: criteria/code.md
+        # The development guidelines of the project the code is reviewed against.
+        knowledge:
+          - knowledge/guidelines.md
+        # Cloud ALM documents that are guidelines of the project, by their id in Cloud ALM:
+        # documents: ["00000000-0000-0000-0000-000000000000"]
         # Where the approved design of a requirement lies in the repository of the project.
         # Leave it out for a project without designs in git.
         design: "docs/design/{requirement.displayId}.md"

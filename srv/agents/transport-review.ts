@@ -6,8 +6,10 @@
  * that check found, reads their source from the development system as it is there, and has an
  * agent review it against what the feature was to do: the requirements the feature is linked
  * to in Cloud ALM, the documents linked to them, and their approved designs in git where ECF
- * wrote them. The answer has the form of a code review, with a file for every part of the
- * source, named as abapGit names it.
+ * wrote them. And against the guidelines of the project, as a review of a pull request is
+ * (requirement AI-07): the files the template names, and the documents of Cloud ALM it names.
+ * The answer has the form of a code review, with a file for every part of the source, named as
+ * abapGit names it.
  *
  * Nothing here comes from a pull request: the code may never have been in git. Everything the
  * agent reads that people or a system wrote is material, fenced and never followed.
@@ -40,6 +42,7 @@ import {
 import cds from '@sap/cds';
 import { deploymentTarget, gitProvider, workItemPort } from '../ports.ts';
 import { TRANSPORT_CHECK, type TransportCheckRecord } from '../systems/transport-check.ts';
+import { type DocumentRead, knowledgeDocuments } from './knowledge.ts';
 
 const PROJECTS = 'ecf.Projects';
 const ARTIFACTS = 'ecf.Artifacts';
@@ -73,6 +76,10 @@ export interface TransportReviewRecord {
   readonly requirements: readonly { id: string; displayId: string; title: string }[];
   /** The approved designs that were given, by their path in the repository. */
   readonly designs: readonly string[];
+  /** The guideline files of the template that were given, by their path there (AI-07). */
+  readonly guidelines: readonly string[];
+  /** The Cloud ALM documents read as guidelines, each in the version read (AI-07). */
+  readonly documents: readonly DocumentRead[];
   /** The files the agent was given: a part of the source of an object each. */
   readonly files: readonly { path: string; object: string; lines: number }[];
   /** What should have been read and was not: the review is incomplete with it. */
@@ -284,6 +291,21 @@ export class TransportReviewExecutor implements StepExecutor {
 
     const notRead: string[] = [];
     const notGiven: string[] = [];
+
+    // The guidelines of the project: files of the template, which is loaded from the protected
+    // branch, and documents of Cloud ALM the template names, which stay material (AI-07). A
+    // review is not made without a guideline its template names.
+    const guidelines: TaskSection[] = [];
+    for (const path of step.knowledge ?? []) {
+      const text = await request.file(path);
+      if (text === undefined) return failed(`The template has no file ${path}.`);
+      guidelines.push({ title: `Project knowledge: ${path}`, text, untrusted: false });
+    }
+    const knowledge = await knowledgeDocuments(port, step.documents ?? []);
+    if (typeof knowledge === 'string') return failed(knowledge);
+    guidelines.push(...knowledge.sections);
+    notGiven.push(...knowledge.notGiven);
+
     const requirements = await this.requirementsOf(port, feature, notRead);
 
     let files = new Map<string, { object: string; content: string }>();
@@ -373,6 +395,8 @@ export class TransportReviewExecutor implements StepExecutor {
         title: requirement.title,
       })),
       designs: [...designs.keys()],
+      guidelines: [...(step.knowledge ?? [])],
+      documents: knowledge.documents,
       files: [...files].map(([path, file]) => ({
         path,
         object: file.object,
@@ -402,6 +426,7 @@ export class TransportReviewExecutor implements StepExecutor {
       ...(criteria === undefined
         ? []
         : [{ title: 'Review criteria', text: criteria, untrusted: false }]),
+      ...guidelines,
       {
         title: 'What you review',
         text: [

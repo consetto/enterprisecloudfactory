@@ -19,7 +19,10 @@ nothing into the system and takes nothing from git. A check step with `target: t
 for a template that starts with a feature. An agent step with `result: transport-review` comes
 after it: it reviews the source of those objects against the requirements the feature is linked
 to in Cloud ALM, and against their designs where `design` says where they lie, with
-`{requirement.displayId}` for the display id of each requirement.
+`{requirement.displayId}` for the display id of each requirement. It is given the guidelines of
+the project as the review of a pull request is: the files under `knowledge`, and the documents
+of Cloud ALM under `documents`. Put the rules of your project there, such as its clean core
+rules; what the ATC can check of them belongs in the check variant named by `atcVariant`.
 
 A last check step with `target: transports` and `checks: [git]` compares those objects with
 the main branch of the repository of the project. `notInGit` says what happens to code the
