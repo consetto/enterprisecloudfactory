@@ -50,6 +50,8 @@ export function fakeGitHub(
     installed?: boolean;
     /** The time limit of one call, in milliseconds. */
     callTimeoutMs?: number;
+    /** The most bytes of one download. */
+    downloadLimitBytes?: number;
   } = {},
 ) {
   const calls: Seen[] = [];
@@ -124,6 +126,9 @@ export function fakeGitHub(
         paused.push(Math.round(ms));
       },
       ...(options.callTimeoutMs === undefined ? {} : { callTimeoutMs: options.callTimeoutMs }),
+      ...(options.downloadLimitBytes === undefined
+        ? {}
+        : { downloadLimitBytes: options.downloadLimitBytes }),
     },
     ...(options.webhookSecret === undefined ? {} : { webhookSecret: options.webhookSecret }),
   });

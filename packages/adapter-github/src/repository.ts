@@ -28,7 +28,8 @@ import type {
 } from '@ecf/core';
 import { type Api, GitHubError, path, slashed } from './api.ts';
 import type { AppAuth, Scope } from './app-auth.ts';
-import { readArchive } from './archive.ts';
+import { type ArchiveFiles, readArchive } from './archive.ts';
+import { RevisionCache } from './revision-cache.ts';
 import { readZip } from './zip.ts';
 
 /** GitHub takes this many findings with one call. */
@@ -122,6 +123,8 @@ export class GitHubRepository implements GitRepository {
   private readonly api: Api;
   private readonly auth: AppAuth;
   private readonly root: string;
+  /** The revisions read lately, by commit. */
+  private readonly revisions = new RevisionCache();
 
   /** @throws When the name is not of the form `owner/name`. */
   constructor(api: Api, auth: AppAuth, name: string) {
@@ -192,17 +195,27 @@ export class GitHubRepository implements GitRepository {
     options: { readonly under?: readonly string[] } = {},
   ): Promise<RevisionFiles> {
     const under = options.under?.map((folder) => folder.replace(/^\/+/, ''));
+    // A commit is read from GitHub once: its files never change.
+    const whole = await this.revisions.get(commit, () => this.download(commit));
+    // A reader gets a map of its own: what it does with it is not seen by the next one.
+    const files = new Map<string, string>();
+    for (const [filePath, content] of whole.files) {
+      if (under === undefined || under.some((folder) => filePath.startsWith(folder))) {
+        files.set(filePath, content);
+      }
+    }
+    const skipped = whole.skipped.filter(
+      (entry) => under === undefined || under.some((folder) => entry.path.startsWith(folder)),
+    );
+    return { commit, files, skipped };
+  }
+
+  private async download(commit: string): Promise<ArchiveFiles> {
     const archive = await this.api.bytes(
       `${this.root}/tarball/${encodeURIComponent(commit)}`,
       await this.call('read'),
     );
-    const { files, skipped } = readArchive(
-      archive,
-      under === undefined
-        ? undefined
-        : (filePath) => under.some((folder) => filePath.startsWith(folder)),
-    );
-    return { commit, files, skipped };
+    return readArchive(archive);
   }
 
   async compare(base: string, head: string): Promise<Comparison> {

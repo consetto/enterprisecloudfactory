@@ -27,6 +27,9 @@ const ATTEMPTS = 3;
 export const CALL_TIMEOUT_MS = 30_000;
 export const DOWNLOAD_TIMEOUT_MS = 180_000;
 
+/** The most bytes of one download: the packed archive of a revision. A larger one is refused. */
+export const DOWNLOAD_LIMIT_BYTES = 100 * 1024 * 1024;
+
 /** The pause between two writes, as GitHub asks for it. */
 export const WRITE_GAP_MS = 1000;
 
@@ -67,6 +70,8 @@ export interface ApiOptions {
   readonly callTimeoutMs?: number;
   readonly downloadTimeoutMs?: number;
   readonly writeGapMs?: number;
+  /** The most bytes one download may have. */
+  readonly downloadLimitBytes?: number;
 }
 
 export interface Call {
@@ -123,6 +128,7 @@ export class Api {
   private readonly callTimeoutMs: number;
   private readonly downloadTimeoutMs: number;
   private readonly writeGapMs: number;
+  private readonly downloadLimitBytes: number;
   /** The writes that wait for their turn end here. */
   private writes: Promise<void> = Promise.resolve();
   private lastWrite = Number.NEGATIVE_INFINITY;
@@ -140,6 +146,7 @@ export class Api {
     this.callTimeoutMs = options.callTimeoutMs ?? CALL_TIMEOUT_MS;
     this.downloadTimeoutMs = options.downloadTimeoutMs ?? DOWNLOAD_TIMEOUT_MS;
     this.writeGapMs = options.writeGapMs ?? WRITE_GAP_MS;
+    this.downloadLimitBytes = options.downloadLimitBytes ?? DOWNLOAD_LIMIT_BYTES;
   }
 
   private address(target: string, query?: Call['query']): string {
@@ -272,6 +279,8 @@ export class Api {
       return await body();
     } catch (error) {
       if (call.signal?.aborted) throw error;
+      // What this adapter says itself, such as that a download is too large, stays as it is.
+      if (error instanceof Error && error.name === 'Error') throw error;
       throw Api.unanswered(error, timeoutMs);
     }
   }
@@ -374,8 +383,40 @@ export class Api {
       this.downloadTimeoutMs,
     );
     if (!response.ok) throw await Api.failure(response);
-    return new Uint8Array(
-      await this.read(() => response.arrayBuffer(), call, this.downloadTimeoutMs),
+    // Taken piece by piece, and given up as soon as it is more than ECF reads: the size
+    // GitHub announces is not relied on, and nothing larger is ever held in memory.
+    const limit = this.downloadLimitBytes;
+    const tooLarge = () => new Error('The download is larger than ECF reads.');
+    if (Number(response.headers.get('content-length') ?? 0) > limit) {
+      await response.body?.cancel();
+      throw tooLarge();
+    }
+    return this.read(
+      async () => {
+        const reader = response.body?.getReader();
+        if (!reader) return new Uint8Array(0);
+        const pieces: Uint8Array[] = [];
+        let size = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          size += value.length;
+          if (size > limit) {
+            await reader.cancel();
+            throw tooLarge();
+          }
+          pieces.push(value);
+        }
+        const all = new Uint8Array(size);
+        let at = 0;
+        for (const piece of pieces) {
+          all.set(piece, at);
+          at += piece.length;
+        }
+        return all;
+      },
+      call,
+      this.downloadTimeoutMs,
     );
   }
 }

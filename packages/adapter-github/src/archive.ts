@@ -4,8 +4,17 @@
  *
  * Only what such an archive contains is understood: files, folders, and the two ways a long path
  * is written.
+ *
+ * Unpacking is not done on the thread that serves requests, and reading the files lets other
+ * work in between: an archive may hold two hundred megabytes.
  */
-import { gunzipSync } from 'node:zlib';
+import { promisify } from 'node:util';
+import { gunzip } from 'node:zlib';
+
+const unpack = promisify(gunzip);
+
+/** After so many files the reading lets other work of the process take its turn. */
+const FILES_PER_TURN = 200;
 
 const BLOCK = 512;
 
@@ -55,14 +64,14 @@ function paxPath(data: Uint8Array): string | undefined {
  *   file is wanted.
  * @throws When the archive is not one, or is larger than the limit.
  */
-export function readArchive(
+export async function readArchive(
   archive: Uint8Array,
   wanted: (path: string) => boolean = () => true,
   limits: ArchiveLimits = DEFAULT_LIMITS,
-): ArchiveFiles {
+): Promise<ArchiveFiles> {
   let tar: Uint8Array;
   try {
-    tar = gunzipSync(archive, { maxOutputLength: limits.total });
+    tar = await unpack(archive, { maxOutputLength: limits.total });
   } catch (error) {
     const code = (error as { code?: string }).code;
     throw new Error(
@@ -74,7 +83,10 @@ export function readArchive(
   const files = new Map<string, string>();
   const skipped: { path: string; reason: string }[] = [];
   let longPath: string | undefined;
+  let entries = 0;
   for (let at = 0; at + BLOCK <= tar.length; ) {
+    entries += 1;
+    if (entries % FILES_PER_TURN === 0) await new Promise((resolve) => setImmediate(resolve));
     const header = tar.subarray(at, at + BLOCK);
     if (header.every((byte) => byte === 0)) break;
     const size = Number.parseInt(field(header, 124, 12).trim() || '0', 8);

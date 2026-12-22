@@ -114,7 +114,68 @@ describe('reading a repository at GitHub', () => {
 
     const part = await repository.files(HEAD, { under: ['/docs/', 'README'] });
     expect([...part.files.keys()]).toEqual(['README.md']);
-    expect(work()).toHaveLength(2);
+    expect(part.skipped).toEqual([{ path: 'docs/logo.png', reason: 'not text' }]);
+    // A commit never changes: the second reader got what the first one fetched.
+    expect(work()).toHaveLength(1);
+  });
+
+  it('fetches a commit once for all who ask, also at the same moment, and each gets files of their own', async () => {
+    let fetched = 0;
+    const { repository } = fakeGitHub({
+      [`GET ${ROOT}/tarball/${HEAD}`]: () => {
+        fetched += 1;
+        return { bytes: archiveOf({ 'src/a.abap': 'a\n', 'src/b.abap': 'b\n' }) };
+      },
+      // A branch moves: what it names is read each time.
+      [`GET ${ROOT}/tarball/main`]: () => {
+        fetched += 1;
+        return { bytes: archiveOf({ 'src/a.abap': 'a\n' }) };
+      },
+    });
+    const [one, two, three] = await Promise.all([
+      repository.files(HEAD),
+      repository.files(HEAD),
+      repository.files(HEAD, { under: ['src/b'] }),
+    ]);
+    expect(fetched).toBe(1);
+    expect([...three.files.keys()]).toEqual(['src/b.abap']);
+    // What one reader does to its files does not reach the next.
+    const own = one.files as Map<string, string>;
+    own.delete('src/a.abap');
+    own.set('src/new.abap', 'x');
+    expect([...two.files.keys()]).toEqual(['src/a.abap', 'src/b.abap']);
+    expect([...(await repository.files(HEAD)).files.keys()]).toEqual(['src/a.abap', 'src/b.abap']);
+    expect(fetched).toBe(1);
+    await repository.files('main');
+    await repository.files('main');
+    expect(fetched).toBe(3);
+  });
+
+  it('does not keep a reading that failed', async () => {
+    let fetched = 0;
+    const { repository } = fakeGitHub({
+      [`GET ${ROOT}/tarball/${HEAD}`]: () => {
+        fetched += 1;
+        return fetched === 1
+          ? { bytes: new TextEncoder().encode('<html>') }
+          : { bytes: archiveOf({ 'src/a.abap': 'a\n' }) };
+      },
+    });
+    await expect(repository.files(HEAD)).rejects.toThrow('is no archive');
+    expect([...(await repository.files(HEAD)).files.keys()]).toEqual(['src/a.abap']);
+    expect(fetched).toBe(2);
+  });
+
+  it('gives a download up that is larger than ECF reads, whatever size GitHub announced', async () => {
+    const { repository } = fakeGitHub(
+      {
+        [`GET ${ROOT}/tarball/${HEAD}`]: () => ({
+          bytes: archiveOf({ 'src/a.abap': 'a'.repeat(50_000) }),
+        }),
+      },
+      { downloadLimitBytes: 64 },
+    );
+    await expect(repository.files(HEAD)).rejects.toThrow('The download is larger than ECF reads.');
   });
 
   it('refuses what is no archive', async () => {

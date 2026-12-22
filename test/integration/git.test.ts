@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import type { WorkItem } from '@ecf/core';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -105,11 +105,16 @@ const review = (account: number, state: string, commit = HEAD) => ({
 });
 const MERGED = { state: 'closed', merged_at: '2026-12-04T12:30:00Z' };
 
-const COMMIT = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
-/** The repository holds these files at the head of its branch. */
+let COMMIT = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+/**
+ * The repository holds these files at the head of its branch. Other files are another commit,
+ * as in a real repository: ECF reads a commit once and keeps what it read.
+ */
 function repositoryHolds(files: Record<string, string>) {
-  routes[`GET ${ROOT}/git/ref/heads/main`] = () => ({ json: { object: { sha: COMMIT } } });
-  routes[`GET ${ROOT}/tarball/${COMMIT}`] = () => ({ bytes: archiveOf(files) });
+  COMMIT = createHash('sha1').update(JSON.stringify(files)).digest('hex');
+  const commit = COMMIT;
+  routes[`GET ${ROOT}/git/ref/heads/main`] = () => ({ json: { object: { sha: commit } } });
+  routes[`GET ${ROOT}/tarball/${commit}`] = () => ({ bytes: archiveOf(files) });
 }
 
 let counter = 0;
@@ -693,7 +698,7 @@ describe('the templates of a project with a repository', () => {
     );
     expect(revision).toEqual({
       source: 'git',
-      location: `${REPOSITORY}@a1b2c3d4e5f6:.ecf/templates/from-git/template.yaml`,
+      location: `${REPOSITORY}@${COMMIT.slice(0, 12)}:.ecf/templates/from-git/template.yaml`,
     });
   });
 
