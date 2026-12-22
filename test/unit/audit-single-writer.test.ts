@@ -38,7 +38,7 @@ describe('audit record', () => {
     for (const statement of statements) {
       const sql = statement.replace(/^--.*$/gm, '').trim();
       expect(sql, statement).toMatch(
-        /^(CREATE OR REPLACE FUNCTION|DROP TRIGGER IF EXISTS|CREATE TRIGGER|INSERT INTO .* ON CONFLICT .* DO NOTHING)/s,
+        /^(CREATE OR REPLACE FUNCTION|DROP TRIGGER IF EXISTS|CREATE TRIGGER|INSERT INTO .* ON CONFLICT .* DO NOTHING|CREATE INDEX IF NOT EXISTS)/s,
       );
     }
     // A trigger that is created is dropped first, so a second deployment does not fail.
