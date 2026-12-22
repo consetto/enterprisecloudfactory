@@ -13,6 +13,10 @@
  *     fails and says when to come again.
  *   - Writes go out one after the other, with a pause between them, as GitHub asks of clients
  *     that write: many writes at once bring the rate limit down on the whole installation.
+ *   - What a reading call returned is kept with the mark GitHub gave it, and the next call for
+ *     the same address asks only whether it changed. GitHub does not count an answer "not
+ *     changed" against the limit of the hour, so reading the same pull request every minute
+ *     costs nothing while nothing happens to it.
  */
 
 /** The version of the interface this adapter was written against. */
@@ -35,6 +39,10 @@ export const WRITE_GAP_MS = 1000;
 
 /** A rate limit is waited for up to this long. A longer one fails the call. */
 export const LONGEST_WAIT_MS = 60_000;
+
+/** How many answers are kept to ask whether they changed, and how large one may be. */
+const KEPT_ANSWERS = 1000;
+const KEPT_ANSWER_CHARACTERS = 512 * 1024;
 
 /** The failures of a connection that never came about: nothing was sent. */
 const NOT_SENT = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT']);
@@ -132,6 +140,11 @@ export class Api {
   /** The writes that wait for their turn end here. */
   private writes: Promise<void> = Promise.resolve();
   private lastWrite = Number.NEGATIVE_INFINITY;
+  /** Answers of reading calls by address, each with the mark GitHub gave it. Oldest first. */
+  private readonly answers = new Map<
+    string,
+    { etag: string; text: string; next: string | undefined }
+  >();
 
   constructor(base: string, fetcher: Fetch, options: ApiOptions = {}) {
     this.base = base.replace(/\/+$/, '');
@@ -214,6 +227,7 @@ export class Api {
     call: Call,
     accept: string,
     timeoutMs: number,
+    unlessMarked?: string,
   ): Promise<Response> {
     const method = call.method ?? 'GET';
     const reads = method === 'GET';
@@ -225,6 +239,7 @@ export class Api {
           Authorization: `Bearer ${call.token}`,
           'User-Agent': USER_AGENT,
           'X-GitHub-Api-Version': API_VERSION,
+          ...(unlessMarked === undefined ? {} : { 'If-None-Match': unlessMarked }),
           ...(call.body === undefined ? {} : { 'Content-Type': 'application/json' }),
         },
         ...(call.body === undefined ? {} : { body: JSON.stringify(call.body) }),
@@ -332,18 +347,41 @@ export class Api {
    * @throws GitHubError for every other status that is no success.
    */
   async json<T>(target: string, call: Call, expected: readonly number[] = []): Promise<Answer<T>> {
+    // A reading call asks only whether what it got last time has changed.
+    const address = (call.method ?? 'GET') === 'GET' ? this.address(target, call.query) : undefined;
+    const known = address === undefined ? undefined : this.answers.get(address);
     const response = await this.send(
       target,
       call,
       'application/vnd.github+json',
       this.callTimeoutMs,
+      known?.etag,
     );
+    if (response.status === 304 && known !== undefined && address !== undefined) {
+      await response.body?.cancel();
+      // Used now: to the end of the order.
+      this.answers.delete(address);
+      this.answers.set(address, known);
+      return { status: 200, body: JSON.parse(known.text) as T, next: known.next };
+    }
     if (!response.ok && !expected.includes(response.status)) throw await Api.failure(response);
     const text = await this.read(() => response.text(), call, this.callTimeoutMs);
+    const next = nextOf(response.headers.get('link'));
+    const etag = response.headers.get('etag');
+    if (address !== undefined) {
+      this.answers.delete(address);
+      if (response.status === 200 && etag && text !== '' && text.length <= KEPT_ANSWER_CHARACTERS) {
+        this.answers.set(address, { etag, text, next });
+        for (const oldest of this.answers.keys()) {
+          if (this.answers.size <= KEPT_ANSWERS) break;
+          this.answers.delete(oldest);
+        }
+      }
+    }
     return {
       status: response.status,
       body: (text === '' ? undefined : JSON.parse(text)) as T,
-      next: nextOf(response.headers.get('link')),
+      next,
     };
   }
 

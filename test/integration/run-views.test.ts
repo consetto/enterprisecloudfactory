@@ -11,6 +11,7 @@ import { readAllProjects } from '../../srv/reading/reader.ts';
 import { handleTransitions } from '../../srv/runs/transitions.ts';
 import { NO_PULL_REQUEST } from '../../srv/systems/system-check.ts';
 import { forgetFeatureFiles } from '../../srv/ui/features.ts';
+import { forgetRequirementDetails } from '../../srv/ui/requirements.ts';
 import { FakeWorkItems } from './fake-work-items.ts';
 import { commitOf, MemoryGit, REPOSITORY } from './memory-git.ts';
 import { MemoryTemplates, StandIn, until } from './stand-ins.ts';
@@ -445,7 +446,43 @@ describe('requirements as the UI shows them', () => {
     });
   });
 
+  it('asks Cloud ALM for a requirement once in a while, and again when the requirement changed', async () => {
+    const at = await run('passed');
+    let asked = 0;
+    const counting = Object.create(port) as typeof port;
+    counting.readDetail = async (ref) => {
+      asked += 1;
+      return port.readDetail(ref);
+    };
+    setWorkItemPort(counting);
+    try {
+      forgetRequirementDetails();
+      await page(at.item.id);
+      await page(at.item.id, 'developer');
+      await page(at.item.id);
+      expect(asked).toBe(1);
+      // Another requirement is another reading.
+      const other = await run('passed');
+      await page(other.item.id);
+      expect(asked).toBe(2);
+      // Changed in Cloud ALM and read by ECF: its change time moved, and the page asks anew.
+      const item = port.items.get(at.item.id);
+      if (!item) throw new Error('The requirement is gone.');
+      port.put({
+        ...item,
+        fields: { ...item.fields, title: 'Net amount, with the rate' },
+        changedAt: '2026-12-22T09:00:00.000000Z',
+      });
+      await readAllProjects(port);
+      await page(at.item.id);
+      expect(asked).toBe(3);
+    } finally {
+      setWorkItemPort(port);
+    }
+  });
+
   it('shows what ECF has when Cloud ALM cannot be asked, and says so', async () => {
+    forgetRequirementDetails();
     const at = await run('fail');
     const failing = Object.create(port) as typeof port;
     failing.readDetail = async () => {
@@ -724,6 +761,39 @@ describe('notifications', () => {
 describe('the change of a run for the diff view', () => {
   const changeOf = async (id: string) =>
     JSON.parse((await GET(`${RUNS}/Runs(${id})/change()`, as('viewer'))).data.value as string);
+  /** Adds classes to the commit of the pull request, so that the change has this many files. */
+  const withFiles = (count: number) => {
+    const head = git.revisions.get(commitOf(1)) ?? {};
+    for (let n = 2; n <= count; n += 1) head[`src/zcl_more_${n}.clas.abap`] = `CLASS ${n}.\n`;
+    git.revisions.set(commitOf(1), head);
+  };
+
+  it('reads a change of few files file by file, a few at a time', async () => {
+    const at = await run('passed');
+    withFiles(8);
+    git.reads = [];
+    git.mostAtOnce = 0;
+    const change = await changeOf(at.run.ID);
+    expect(change.files).toHaveLength(8);
+    expect(change.files.every((file: { after: string | null }) => file.after !== null)).toBe(true);
+    // One file was there before, seven are new: nine reads, and no whole revision.
+    expect(git.reads.filter((read) => read.startsWith('file '))).toHaveLength(9);
+    expect(git.reads.filter((read) => read.startsWith('files '))).toEqual([]);
+    // Six files at a time, each before and after.
+    expect(git.mostAtOnce).toBeGreaterThan(1);
+    expect(git.mostAtOnce).toBeLessThanOrEqual(7);
+  });
+
+  it('reads a change of many files as two whole revisions, and no file by itself', async () => {
+    const at = await run('passed');
+    withFiles(30);
+    git.reads = [];
+    const change = await changeOf(at.run.ID);
+    expect(change.files).toHaveLength(30);
+    expect(change.files[0]).toMatchObject({ path: CLASS, before: BEFORE, after: AFTER });
+    expect(change.files.every((file: { after: string | null }) => file.after !== null)).toBe(true);
+    expect(git.reads).toEqual([`files ${'b'.repeat(7)}`, `files ${commitOf(1).slice(0, 7)}`]);
+  });
 
   it('holds each file before and after, and the findings at their lines', async () => {
     const at = await run('blocked');

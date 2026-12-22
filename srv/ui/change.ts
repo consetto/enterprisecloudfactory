@@ -16,6 +16,34 @@ const ARTIFACTS = 'ecf.Artifacts';
 const MAX_FILES = 80;
 /** A file larger than this is listed without its content. */
 const MAX_FILE_CHARS = 400_000;
+/**
+ * From this many files on, both revisions are read as a whole: two calls, which the provider's
+ * adapter keeps by commit, where reading file by file would take two calls for every file.
+ */
+const WHOLE_FROM = 9;
+/** How many files are asked of the git provider at the same time, where they are read one by one. */
+const FILES_AT_ONCE = 6;
+const COMMIT_ID = /^[0-9a-f]{40}$/;
+
+/** Carries work out for every item, a few at a time, and returns the results in order. */
+async function inTurns<T, R>(
+  items: readonly T[],
+  atOnce: number,
+  work: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    for (;;) {
+      const index = next;
+      next += 1;
+      if (index >= items.length) return;
+      results[index] = await work(items[index] as T, index);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(atOnce, items.length) }, worker));
+  return results;
+}
 
 /** A finding at a place in the change, whatever found it. */
 export interface ChangeFinding {
@@ -224,8 +252,23 @@ export async function changeOfRun(
       `The change has ${comparison.files.length} files; the first ${MAX_FILES} are shown with their content.`,
     );
   }
-  const files = await Promise.all(
-    comparison.files.map(async (file, index): Promise<ChangeFile> => {
+  // Many files: both revisions as a whole. Few: file by file, some at a time. Many calls at
+  // once bring the provider's limit down on the whole installation.
+  const shown = Math.min(comparison.files.length, MAX_FILES);
+  const whole =
+    shown >= WHOLE_FROM && COMMIT_ID.test(from) && COMMIT_ID.test(link.commit)
+      ? await Promise.all([repository.files(from), repository.files(link.commit)])
+      : undefined;
+  const read = async (revision: 0 | 1, commit: string, path: string): Promise<string | null> => {
+    const known = whole?.[revision].files.get(path);
+    // What the whole revision left out, as too large or no text, is not asked for again.
+    if (whole !== undefined) return known ?? null;
+    return repository.file(commit, path);
+  };
+  const files = await inTurns(
+    comparison.files,
+    FILES_AT_ONCE,
+    async (file, index): Promise<ChangeFile> => {
       const entry = {
         path: file.path,
         change: file.change,
@@ -233,8 +276,8 @@ export async function changeOfRun(
       };
       if (index >= MAX_FILES) return { ...entry, before: null, after: null, note: 'Not loaded.' };
       const [before, after] = await Promise.all([
-        file.change === 'added' ? null : repository.file(from, file.previousPath ?? file.path),
-        file.change === 'removed' ? null : repository.file(link.commit, file.path),
+        file.change === 'added' ? null : read(0, from, file.previousPath ?? file.path),
+        file.change === 'removed' ? null : read(1, link.commit, file.path),
       ]);
       const large = [before, after].some((text) => (text?.length ?? 0) > MAX_FILE_CHARS);
       const missing =
@@ -250,7 +293,7 @@ export async function changeOfRun(
             ? 'The file is no text, or the git provider did not return it.'
             : null,
       };
-    }),
+    },
   );
   const found = await findingsOf(run, link.commit);
   return {

@@ -118,6 +118,35 @@ export function progressSteps(
 }
 
 /**
+ * What a page read from Cloud ALM lately, by the work item and its change time. A person who
+ * opens a requirement, goes to a run and comes back does not wait for Cloud ALM again, and
+ * several people on one requirement cost one reading. Kept for a minute: what hangs on a
+ * requirement, such as a linked document, can change without the requirement changing.
+ */
+const FRESH_MS = 60_000;
+const MOST_KEPT = 300;
+const lately = new Map<string, { at: number; value: unknown }>();
+
+async function readLately<T>(key: string, read: () => Promise<T>, now = Date.now()): Promise<T> {
+  const known = lately.get(key);
+  if (known && now - known.at < FRESH_MS) return known.value as T;
+  // A reading that fails is not kept: the next one asks again.
+  const value = await read();
+  lately.delete(key);
+  lately.set(key, { at: now, value });
+  for (const oldest of lately.keys()) {
+    if (lately.size <= MOST_KEPT) break;
+    lately.delete(oldest);
+  }
+  return value;
+}
+
+/** Forgets what was read of requirements lately. For tests. */
+export function forgetRequirementDetails(): void {
+  lately.clear();
+}
+
+/**
  * Everything the page of a requirement shows.
  *
  * @param service The run service: the run is read as its views show it.
@@ -133,10 +162,25 @@ export async function requirementPage(
   const state = (await cds.tx(() =>
     SELECT.one
       .from(STATES)
-      .columns('ID', 'displayId', 'fields', 'lastSeenAt', 'project_ID', 'project.name as project')
+      .columns(
+        'ID',
+        'displayId',
+        'fields',
+        'changedAt',
+        'lastSeenAt',
+        'project_ID',
+        'project.name as project',
+      )
       .where({ kind: 'task', ID: id }),
   )) as
-    | { ID: string; displayId: string; fields: string; lastSeenAt: string; project: string }
+    | {
+        ID: string;
+        displayId: string;
+        fields: string;
+        changedAt: string;
+        lastSeenAt: string;
+        project: string;
+      }
     | undefined;
   if (!state) return undefined;
   const fields = JSON.parse(state.fields) as Record<string, unknown>;
@@ -150,7 +194,7 @@ export async function requirementPage(
   if (!port) notRead.push('ECF is not connected to Cloud ALM, so the description is not shown.');
   else {
     try {
-      detail = await port.readDetail(ref);
+      detail = await readLately(`detail:${id}:${state.changedAt}`, () => port.readDetail(ref));
       if (!detail) notRead.push('Cloud ALM has no such requirement any more.');
     } catch {
       notRead.push('Cloud ALM could not be reached now, so the description is not shown.');
@@ -242,7 +286,10 @@ export async function requirementPage(
   }
   if (port && detail) {
     try {
-      for (const feature of await port.featuresOf(ref)) {
+      const linked = await readLately(`features:${id}:${state.changedAt}`, () =>
+        port.featuresOf(ref),
+      );
+      for (const feature of linked) {
         features.set(feature.id, {
           id: feature.id,
           displayId: feature.displayId,

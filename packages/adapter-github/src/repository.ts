@@ -29,7 +29,7 @@ import type {
 import { type Api, GitHubError, path, slashed } from './api.ts';
 import type { AppAuth, Scope } from './app-auth.ts';
 import { type ArchiveFiles, readArchive } from './archive.ts';
-import { RevisionCache } from './revision-cache.ts';
+import { FileCache, RevisionCache } from './revision-cache.ts';
 import { readZip } from './zip.ts';
 
 /** GitHub takes this many findings with one call. */
@@ -125,6 +125,8 @@ export class GitHubRepository implements GitRepository {
   private readonly root: string;
   /** The revisions read lately, by commit. */
   private readonly revisions = new RevisionCache();
+  /** Single files read lately, by commit and path. */
+  private readonly single = new FileCache();
 
   /** @throws When the name is not of the form `owner/name`. */
   constructor(api: Api, auth: AppAuth, name: string) {
@@ -164,6 +166,14 @@ export class GitHubRepository implements GitRepository {
   }
 
   async file(commit: string, filePath: string): Promise<string | null> {
+    // From a revision that is kept as a whole, where it holds the file. A file it left out,
+    // as too large or no text, is asked for by itself.
+    const kept = this.revisions.peek(commit)?.files.get(filePath);
+    if (kept !== undefined) return kept;
+    return this.single.get(commit, filePath, () => this.readFile(commit, filePath));
+  }
+
+  private async readFile(commit: string, filePath: string): Promise<string | null> {
     const call = await this.call('read');
     const answer = await this.api.json<Json | Json[]>(
       `${this.root}/contents/${slashed(filePath)}`,

@@ -36,6 +36,11 @@ export class MemoryGit implements GitProviderPort {
   pulls = new Map<number, PullRequest>();
   /** The runs of pipelines ECF asked to end, in order. */
   cancelled: string[] = [];
+  /** What was read of revisions, in order: single files and whole revisions. */
+  reads: string[] = [];
+  /** How many single files were being read at the same moment, at most. */
+  mostAtOnce = 0;
+  private atOnce = 0;
   /** Who wrote the commits of a pull request, where a test says so; its author otherwise. */
   writersOf = new Map<number, GitAccount[]>();
   reviews = new Map<number, Review[]>();
@@ -231,9 +236,18 @@ export class MemoryGit implements GitProviderPort {
         return true;
       },
       pipelineFiles: async (id) => this.pipelines.get(id)?.files ?? null,
-      file: async (commit, path) => this.revisions.get(commit)?.[path] ?? null,
+      file: async (commit, path) => {
+        this.reads.push(`file ${commit.slice(0, 7)} ${path}`);
+        this.atOnce += 1;
+        this.mostAtOnce = Math.max(this.mostAtOnce, this.atOnce);
+        // As a call over the network: others get their turn before it answers.
+        await new Promise((resolve) => setImmediate(resolve));
+        this.atOnce -= 1;
+        return this.revisions.get(commit)?.[path] ?? null;
+      },
       history: async (_branch, path, limit) => (this.histories.get(path) ?? []).slice(0, limit),
       files: async (commit, options) => {
+        this.reads.push(`files ${commit.slice(0, 7)}`);
         const files = this.revisions.get(commit);
         if (!files) throw new Error(`There is no commit ${commit}.`);
         const under = options?.under;

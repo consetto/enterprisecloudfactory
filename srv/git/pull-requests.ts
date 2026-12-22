@@ -394,7 +394,12 @@ export async function readPullRequests(
   const links = (await cds.tx(() =>
     SELECT.from(LINKS)
       .columns('run_ID', 'repository', 'number', 'reviewedCommit', 'reviewStage')
-      .where(only ? { repository: only.repository, number: only.number } : {}),
+      // Only of runs that live: what is read here every minute must not grow with the runs
+      // that ever were.
+      .where({
+        'run.status': { 'not in': ['completed', 'stopped'] },
+        ...(only ? { repository: only.repository, number: only.number } : {}),
+      }),
   )) as LinkRow[];
   if (links.length === 0) return result;
   const accounts = await mappedAccounts();

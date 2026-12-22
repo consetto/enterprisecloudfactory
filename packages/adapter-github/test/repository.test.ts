@@ -4,6 +4,8 @@ import { archiveOf, fakeGitHub, ROOT, type Route } from './fake-github.ts';
 
 const base64 = (text: string) => Buffer.from(text).toString('base64');
 const HEAD = '603a6d1f0c8e4d2a9b7c5e3f1a0b9c8d7e6f5a4b';
+/** Another commit of the repository. */
+const OLD = 'c0ffee1f0c8e4d2a9b7c5e3f1a0b9c8d7e6f5a4b';
 const NEXT = 'b1e2d3c4f5a6978877665544332211ffeeddccbb';
 
 /** A pull request as GitHub returns it, with what ECF reads of it. */
@@ -149,6 +151,43 @@ describe('reading a repository at GitHub', () => {
     await repository.files('main');
     await repository.files('main');
     expect(fetched).toBe(3);
+  });
+
+  it('reads one file of a commit once, takes it from a revision that was read, and asks anew for a branch', async () => {
+    const content = (text: string) => ({
+      json: { type: 'file', content: Buffer.from(text).toString('base64'), size: text.length },
+    });
+    const { repository, work } = fakeGitHub({
+      [`GET ${ROOT}/contents/src/a.abap`]: (seen) => content(`a at ${seen.query.ref}`),
+      [`GET ${ROOT}/contents/src/gone.abap`]: () => ({
+        status: 404,
+        json: { message: 'Not Found' },
+      }),
+      [`GET ${ROOT}/tarball/${OLD}`]: () => ({
+        bytes: archiveOf({ 'src/a.abap': 'a of the revision\n' }),
+      }),
+    });
+    // Two readers at the same moment, and a third later: one call.
+    const [one, two] = await Promise.all([
+      repository.file(HEAD, 'src/a.abap'),
+      repository.file(HEAD, 'src/a.abap'),
+    ]);
+    expect([one, two, await repository.file(HEAD, 'src/a.abap')]).toEqual(
+      Array(3).fill(`a at ${HEAD}`),
+    );
+    expect(work()).toHaveLength(1);
+    // That a file is not there is known as well.
+    expect(await repository.file(HEAD, 'src/gone.abap')).toBeNull();
+    expect(await repository.file(HEAD, 'src/gone.abap')).toBeNull();
+    expect(work()).toHaveLength(2);
+    // A branch moves.
+    await repository.file('main', 'src/a.abap');
+    await repository.file('main', 'src/a.abap');
+    expect(work()).toHaveLength(4);
+    // A revision that was read as a whole answers for its files.
+    await repository.files(OLD);
+    expect(await repository.file(OLD, 'src/a.abap')).toBe('a of the revision\n');
+    expect(work()).toHaveLength(5);
   });
 
   it('does not keep a reading that failed', async () => {
@@ -1021,6 +1060,41 @@ describe('a call that GitHub does not answer well', () => {
     expect(reads).toBe(3);
     // The pauses grow.
     expect(paused).toEqual([500, 1000]);
+  });
+});
+
+describe('a reading call for something that was read before', () => {
+  it('asks GitHub only whether it changed, and takes what it has when it did not', async () => {
+    let version = 1;
+    const seenMarks: (string | undefined)[] = [];
+    const { repository, work } = fakeGitHub({
+      [`GET ${ROOT}/pulls/12`]: (seen) => {
+        seenMarks.push(seen.headers['if-none-match']);
+        const mark = `"v${version}"`;
+        return seen.headers['if-none-match'] === mark
+          ? { status: 304, text: '' }
+          : { json: pull({ title: `Version ${version}` }), headers: { etag: mark } };
+      },
+      // An answer without a mark is asked for in full each time.
+      [`GET ${ROOT}/pulls/13`]: () => ({ json: pull({ number: 13 }) }),
+    });
+    expect((await repository.pullRequest(12))?.title).toBe('Version 1');
+    expect((await repository.pullRequest(12))?.title).toBe('Version 1');
+    expect((await repository.pullRequest(12))?.title).toBe('Version 1');
+    expect(seenMarks).toEqual([undefined, '"v1"', '"v1"']);
+    // Changed at GitHub: the new answer comes, and its mark is the one asked with next.
+    version = 2;
+    expect((await repository.pullRequest(12))?.title).toBe('Version 2');
+    expect((await repository.pullRequest(12))?.title).toBe('Version 2');
+    expect(seenMarks.slice(3)).toEqual(['"v1"', '"v2"']);
+    await repository.pullRequest(13);
+    await repository.pullRequest(13);
+    expect(work().filter((call) => call.path.endsWith('/pulls/13'))).toHaveLength(2);
+    expect(
+      work()
+        .filter((call) => call.path.endsWith('/pulls/13'))
+        .every((call) => call.headers['if-none-match'] === undefined),
+    ).toBe(true);
   });
 });
 

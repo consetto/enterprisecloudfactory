@@ -108,8 +108,71 @@ export class RevisionCache {
     return reading;
   }
 
+  /** The files of a revision when they are kept, without reading anything. */
+  peek(commit: string): ArchiveFiles | undefined {
+    return this.kept.get(commit)?.revision;
+  }
+
   /** How many revisions are kept, for tests. */
   get size(): number {
     return this.kept.size;
+  }
+}
+
+/**
+ * Single files of commits that were read, kept by commit and path. A page that shows a change
+ * reads each of its files before and after; a second visit, or a second reader, finds them
+ * here. Bounded by the text and by the number of files; a file that is not there is kept as
+ * that. Two readers of the same file at the same moment share one call.
+ */
+export class FileCache {
+  private readonly kept = new Map<string, string | null>();
+  private readonly onTheWay = new Map<string, Promise<string | null>>();
+  private characters = 0;
+  private readonly limits: { readonly characters: number; readonly files: number };
+
+  constructor(limits = { characters: 16 * 1024 * 1024, files: 2000 }) {
+    this.limits = limits;
+  }
+
+  async get(
+    commit: string,
+    path: string,
+    read: () => Promise<string | null>,
+  ): Promise<string | null> {
+    if (!IMMUTABLE.test(commit)) return read();
+    const key = `${commit}:${path}`;
+    const known = this.kept.get(key);
+    if (known !== undefined) {
+      this.kept.delete(key);
+      this.kept.set(key, known);
+      return known;
+    }
+    const coming = this.onTheWay.get(key);
+    if (coming) return coming;
+    const reading = read().then(
+      (content) => {
+        this.onTheWay.delete(key);
+        const size = key.length + (content?.length ?? 0);
+        if (size <= this.limits.characters / 4) {
+          this.kept.set(key, content);
+          this.characters += size;
+          for (const [oldest, text] of this.kept) {
+            if (this.characters <= this.limits.characters && this.kept.size <= this.limits.files) {
+              break;
+            }
+            this.kept.delete(oldest);
+            this.characters -= oldest.length + (text?.length ?? 0);
+          }
+        }
+        return content;
+      },
+      (error) => {
+        this.onTheWay.delete(key);
+        throw error;
+      },
+    );
+    this.onTheWay.set(key, reading);
+    return reading;
   }
 }

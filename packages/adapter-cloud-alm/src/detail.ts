@@ -135,34 +135,39 @@ export async function readTaskDetail(
   if (cut > 0) notRead.push(`the last ${cut} characters of the description`);
   if (plain.images > 0) notRead.push(images(plain.images, 'the description'));
 
-  const assignments = listOf(
-    await clients.getRest('tasks', `${path}/documentAssignments`),
-    'the documents of a task',
-  );
+  // What hangs on the task is asked for at the same time, not one after the other: the
+  // request budget of the connection paces the calls, whoever makes them.
+  const [assigned, relations, references] = await Promise.all([
+    clients.getRest('tasks', `${path}/documentAssignments`),
+    clients.getRest('tasks', `${path}/relations`),
+    clients.getRest('tasks', `${path}/references`),
+  ]);
+  const assignments = listOf(assigned, 'the documents of a task');
   const documentIds = [...new Set(assignments.map((row) => text(row.documentId)).filter(isGuid))];
   if (documentIds.length > MAX_DOCUMENTS) {
     notRead.push(`${documentIds.length - MAX_DOCUMENTS} of ${documentIds.length} linked documents`);
   }
   const documents: LinkedDocument[] = [];
-  for (const id of documentIds.slice(0, MAX_DOCUMENTS)) {
-    const document = await readDocument(clients, id, notRead);
+  const read = await Promise.all(
+    documentIds.slice(0, MAX_DOCUMENTS).map(async (id) => {
+      const notes: string[] = [];
+      return { document: await readDocument(clients, id, notes), notes };
+    }),
+  );
+  // In the order of the task, whichever document answered first.
+  for (const { document, notes } of read) {
     if (document) documents.push(document);
+    notRead.push(...notes);
   }
 
   const related: RelatedWorkItem[] = [];
-  for (const row of listOf(
-    await clients.getRest('tasks', `${path}/relations`),
-    'the relations of a task',
-  )) {
+  for (const row of listOf(relations, 'the relations of a task')) {
     const relation = RELATIONS[text(row.type)];
     const id = text(row.relationTaskId);
     if (relation && isGuid(id)) related.push({ relation, ref: { kind: 'task', id } });
   }
 
-  const links: WebLink[] = listOf(
-    await clients.getRest('tasks', `${path}/references`),
-    'the references of a task',
-  )
+  const links: WebLink[] = listOf(references, 'the references of a task')
     .map((row) => ({ name: text(row.name), url: text(row.url) }))
     .filter((link) => link.url !== '');
 
