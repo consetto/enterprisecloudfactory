@@ -2,7 +2,7 @@
 
 This guide installs ECF in a Cloud Foundry space of an SAP BTP subaccount, with ARC-1 beside it
 for the SAP systems. It is written for the person who operates the installation. Working on ECF
-itself, on a developer machine, is described in the [README](../README.md).
+itself, on a developer machine, is described in [Working on ECF](development.md).
 
 > **How far this guide is tried.** No step of it was carried out on BTP yet. The
 > archive builds, the backend starts from it on a developer machine under the conditions of the
@@ -252,7 +252,7 @@ per project, on that page.
      `runner/github/README.md` of ECF says, with the model key as the secret `ANTHROPIC_API_KEY`
      of the environment `ecf-agent`, which only the default branch may use;
    - the manifest `.ecf/manifest.yaml`, which names the package of the repository in the systems
-     (README of ECF, "the manifest");
+     ([setup](setup.md), "Deployment to the SAP system");
    - optionally the project's own copies of the process templates under `.ecf/templates/`. Without
      them the templates delivered with ECF are used.
 7. **Activate a process template** as a process admin: in the row of the project, "Process
