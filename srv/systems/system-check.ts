@@ -419,7 +419,7 @@ export class SystemCheckExecutor implements StepExecutor {
   async execute(request: StepRequest): Promise<StepResult> {
     const { step } = request;
     const provider = gitProvider();
-    if (step.type !== 'check' || step.target === 'offline') {
+    if (step.type !== 'check' || step.target === 'offline' || step.target === 'transports') {
       return failed('The step is no check in a system.');
     }
     if (!provider) return failed('No git provider is configured.');

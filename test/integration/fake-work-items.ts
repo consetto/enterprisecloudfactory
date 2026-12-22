@@ -1,5 +1,6 @@
 import {
   compareTimestamps,
+  type FeatureTransport,
   type KnowledgeDocument,
   type LinkedFeature,
   type NewFeature,
@@ -48,6 +49,14 @@ export class FakeWorkItems implements WorkItemPort {
 
   async featuresOf(task: WorkItemRef): Promise<LinkedFeature[]> {
     return [...this.features.values()].filter((feature) => feature.tasks.includes(task.id));
+  }
+
+  /** The transport requests each feature names. */
+  transports = new Map<string, FeatureTransport[]>();
+
+  async transportsOf(feature: WorkItemRef): Promise<readonly FeatureTransport[]> {
+    if (this.failure) throw this.failure;
+    return this.transports.get(feature.id) ?? [];
   }
 
   async featureMarked(marker: string): Promise<LinkedFeature | undefined> {

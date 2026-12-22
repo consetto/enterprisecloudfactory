@@ -160,8 +160,12 @@ export type Publish =
 export interface CheckStep extends StepBase {
   readonly type: 'check';
   readonly checks: readonly string[];
-  /** Offline in the CI runner, or in a system, which includes bringing the code there. */
-  readonly target: 'offline' | 'sandbox' | 'development';
+  /**
+   * Offline in the CI runner, or in a system, which includes bringing the code there. Or
+   * `transports`: what the transport requests of the feature hold, checked where it is, in the
+   * development system, without bringing anything there (COD-18).
+   */
+  readonly target: 'offline' | 'sandbox' | 'development' | 'transports';
   /** The findings that stop the stage. Errors, when the template does not say. */
   readonly blocking?: readonly Severity[];
   /**

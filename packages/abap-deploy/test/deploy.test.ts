@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type DeploymentReport, deploy } from '../src/index.ts';
+import { checkObjects, type DeploymentReport, deploy, objectsOfRequest } from '../src/index.ts';
 import { FakeSystem } from './fake-system.ts';
 import { classFiles, domainFiles, type Files, packageFiles, planOf, tableFiles } from './files.ts';
 
@@ -777,5 +777,76 @@ describe('the checks after a deployment', () => {
       checks: { syntax: false, unitTests: false },
     });
     expect(report.checks).toEqual([]);
+  });
+});
+
+describe('what a transport request holds', () => {
+  it('is each object once, whether the request records it whole or by its parts', () => {
+    const { objects, other } = objectsOfRequest({
+      objects: [
+        { type: 'CLAS', name: 'ZCL_ORDER', whole: true },
+        // A method and an include of the same class, as the system names them.
+        { type: 'METH', name: `${'ZCL_ORDER'.padEnd(30)}TOTAL`, whole: false },
+        { type: 'CPUB', name: 'ZCL_ORDER', whole: false },
+        { type: 'METH', name: 'ZCL_TAX=======================CM001', whole: false },
+        { type: 'MESS', name: 'ZORDERS001', whole: false },
+        { type: 'MESS', name: 'ZORDERS002', whole: false },
+        { type: 'TABT', name: 'ZORDER_ITEM', whole: false },
+        { type: 'DEVC', name: 'zorders', whole: true },
+      ],
+    });
+    expect(objects).toEqual([
+      { type: 'CLAS', name: 'ZCL_ORDER' },
+      { type: 'CLAS', name: 'ZCL_TAX' },
+      { type: 'MSAG', name: 'ZORDERS' },
+      { type: 'TABL', name: 'ZORDER_ITEM' },
+      { type: 'DEVC', name: 'ZORDERS' },
+    ]);
+    expect(other).toEqual([]);
+  });
+
+  it('names an entry it cannot tell the object of, so that nobody takes it for checked', () => {
+    const { objects, other } = objectsOfRequest({
+      objects: [
+        // A single function module: the request does not say which function group it is in.
+        { type: 'FUNC', name: 'Z_ORDER_TOTAL', whole: false },
+        { type: 'REPS', name: 'ZORDER_REPORT', whole: false },
+        { type: 'TABU', name: 'ZORDER_CUST', whole: true },
+      ],
+    });
+    // Table contents are an entry of their own kind: there is an object to name, and no check for it.
+    expect(objects).toEqual([{ type: 'TABU', name: 'ZORDER_CUST' }]);
+    expect(other).toEqual(['LIMU FUNC Z_ORDER_TOTAL', 'LIMU REPS ZORDER_REPORT']);
+  });
+});
+
+describe('the checks of objects as the system holds them', () => {
+  it('run on what is there, write nothing, and take the ATC for objects with source', async () => {
+    const system = systemWith([
+      ...PACKAGE,
+      ...classFiles('ZCL_A', 'result = 1. " ATC FINDING', {
+        testclasses: 'CLASS ltc DEFINITION FOR TESTING.\nENDCLASS.',
+      }),
+      ...domainFiles('ZD_KIND', 'Kind'),
+    ]);
+    system.changes.length = 0;
+    const reports = await checkObjects(
+      system,
+      [
+        { type: 'CLAS', name: 'ZCL_A' },
+        { type: 'DOMA', name: 'ZD_KIND' },
+      ],
+      { syntax: true, unitTests: true, atc: { variant: 'STRICT' } },
+      (ref) => ref.type === 'CLAS',
+    );
+    expect(
+      reports.map((report) => `${report.check} ${report.type} ${report.name} ${report.status}`),
+    ).toEqual([
+      'syntax CLAS ZCL_A passed',
+      'unit-tests CLAS ZCL_A passed',
+      'atc CLAS ZCL_A failed',
+    ]);
+    expect(system.calls).toContain('atc CLAS ZCL_A STRICT');
+    expect(system.changes).toEqual([]);
   });
 });

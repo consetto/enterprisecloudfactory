@@ -1,22 +1,31 @@
 /**
- * The check steps of a template: without a system, or in one. Which of the two a step is, its
- * target says.
+ * The check steps of a template: without a system, in one, or of what the transport requests
+ * of a feature hold. Which of them a step is, its target says.
  */
 import type { Stage, Step, StepExecutor, StepRequest, StepResult } from '@ecf/core';
 import type { SystemCheckExecutor } from '../systems/system-check.ts';
+import { TransportCheckExecutor } from '../systems/transport-check.ts';
 import type { OfflineCheckExecutor } from './offline-check.ts';
 
 export class CheckSteps implements StepExecutor {
   private readonly offline: OfflineCheckExecutor;
   private readonly system: SystemCheckExecutor;
+  private readonly transports: TransportCheckExecutor;
 
-  constructor(offline: OfflineCheckExecutor, system: SystemCheckExecutor) {
+  constructor(
+    offline: OfflineCheckExecutor,
+    system: SystemCheckExecutor,
+    transports: TransportCheckExecutor = new TransportCheckExecutor(),
+  ) {
     this.offline = offline;
     this.system = system;
+    this.transports = transports;
   }
 
   private of(step: Step): StepExecutor {
-    return step.type === 'check' && step.target === 'offline' ? this.offline : this.system;
+    if (step.type !== 'check') return this.system;
+    if (step.target === 'offline') return this.offline;
+    return step.target === 'transports' ? this.transports : this.system;
   }
 
   problems(step: Step, stage: Stage): readonly string[] {

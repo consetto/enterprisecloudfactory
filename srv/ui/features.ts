@@ -16,6 +16,11 @@ import type {
   WorkItemPort,
 } from '@ecf/core';
 import cds from '@sap/cds';
+import {
+  TRANSPORT_CHECK,
+  type TransportCheckRecord,
+  transportCheckTitle,
+} from '../systems/transport-check.ts';
 import { workItemUrl } from './run-views.ts';
 import { countOf, scopeListsToProject } from './settings.ts';
 import { runAddress } from './static.ts';
@@ -97,6 +102,72 @@ export interface FeaturePage {
     state: 'deployed' | 'restored';
   }[];
   runs: { id: string; displayId: string; statusText: string; startedAt: string }[];
+  /**
+   * The latest check of what the transport requests of the feature hold (COD-18), or nothing
+   * when the feature was never checked.
+   */
+  check: {
+    run: string;
+    at: string;
+    outcome: 'passed' | 'blocked' | 'incomplete';
+    title: string;
+    system: string;
+    transports: {
+      id: string;
+      origin: string;
+      found: boolean;
+      owner: string | null;
+      released: boolean | null;
+    }[];
+    findings: { severity: string; check: string; object: string | null; message: string }[];
+    notChecked: string[];
+    notes: string[];
+  } | null;
+}
+
+/** The latest check of the transport requests of a feature, as its page shows it. */
+async function checkOf(feature: string): Promise<FeaturePage['check']> {
+  const { SELECT } = cds.ql;
+  const row = (await cds.tx(async () => {
+    const runs = (await SELECT.from(RUNS)
+      .columns('ID')
+      .where({ kind: 'feature', workItem: feature })) as { ID: string }[];
+    if (runs.length === 0) return undefined;
+    return SELECT.one
+      .from('ecf.Artifacts')
+      .columns('run_ID', 'content', 'createdAt')
+      .where({ kind: TRANSPORT_CHECK, run_ID: { in: runs.map((run) => run.ID) } })
+      .orderBy('createdAt desc');
+  })) as { run_ID: string; content: string; createdAt: string } | undefined;
+  if (!row) return null;
+  let record: TransportCheckRecord;
+  try {
+    record = JSON.parse(row.content) as TransportCheckRecord;
+  } catch {
+    return null;
+  }
+  return {
+    run: row.run_ID,
+    at: row.createdAt,
+    outcome: record.outcome,
+    title: transportCheckTitle(record),
+    system: record.system,
+    transports: record.transports.map((transport) => ({
+      id: transport.id,
+      origin: transport.origin,
+      found: transport.found,
+      owner: transport.owner,
+      released: transport.released,
+    })),
+    findings: record.findings.map((finding) => ({
+      severity: finding.severity,
+      check: finding.check,
+      object: finding.object,
+      message: finding.message,
+    })),
+    notChecked: [...record.notChecked],
+    notes: [...record.notes],
+  };
 }
 
 export interface FeatureFileView {
@@ -475,6 +546,7 @@ export async function featurePage(
       statusText: (shown.get(run.ID)?.statusText as string | undefined) ?? run.status,
       startedAt: run.startedAt,
     })),
+    check: await checkOf(id),
   };
 }
 

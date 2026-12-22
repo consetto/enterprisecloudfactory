@@ -38,6 +38,23 @@ interface FeaturePage {
     state: 'deployed' | 'restored';
   }[];
   runs: { id: string; displayId: string; statusText: string; startedAt: string }[];
+  check: {
+    run: string;
+    at: string;
+    outcome: 'passed' | 'blocked' | 'incomplete';
+    title: string;
+    system: string;
+    transports: {
+      id: string;
+      origin: string;
+      found: boolean;
+      owner: string | null;
+      released: boolean | null;
+    }[];
+    findings: { severity: string; check: string; object: string | null; message: string }[];
+    notChecked: string[];
+    notes: string[];
+  } | null;
 }
 interface FileView {
   path: string;
@@ -276,6 +293,58 @@ export default class FeatureController extends PageController {
         hash: `/Runs(${run.id})`,
         href: `#/Runs(${run.id})`,
       })),
+      check: page.check && {
+        title: page.check.title,
+        look:
+          page.check.outcome === 'passed'
+            ? 'Success'
+            : page.check.outcome === 'blocked'
+              ? 'Error'
+              : 'Warning',
+        whenText: this.text('featCheckAt', this.when(page.check.at)),
+        href: `#/Runs(${page.check.run})`,
+        transports: page.check.transports.map((transport) => ({
+          id: transport.id,
+          stateText: this.text(
+            !transport.found
+              ? 'featCheckMissing'
+              : transport.released
+                ? 'featCheckReleased'
+                : 'featCheckOpen',
+          ),
+          look: transport.found ? 'None' : 'Error',
+          detail: [
+            this.text(
+              transport.origin === 'assigned'
+                ? 'featCheckOriginAssigned'
+                : transport.origin === 'reference'
+                  ? 'featCheckOriginReference'
+                  : 'featCheckOriginEcf',
+            ),
+            transport.owner ? this.text('featCheckOwner', transport.owner) : '',
+          ]
+            .filter((part) => part !== '')
+            .join(' · '),
+        })),
+        findings: page.check.findings.map((finding) => ({
+          ...finding,
+          object: finding.object ?? '',
+          severityText: this.text(
+            finding.severity === 'error'
+              ? 'featCheckError'
+              : finding.severity === 'warning'
+                ? 'featCheckWarning'
+                : 'featCheckInfo',
+          ),
+          look:
+            finding.severity === 'error'
+              ? 'Error'
+              : finding.severity === 'warning'
+                ? 'Warning'
+                : 'None',
+        })),
+        remarks: [...page.check.notChecked, ...page.check.notes].map((text) => ({ text })),
+      },
     });
     if (keep) await this.open(keep);
   }

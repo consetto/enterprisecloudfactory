@@ -14,6 +14,7 @@ import {
 } from '@consetto/calm-client';
 import {
   type ChangedWorkItems,
+  type FeatureTransport,
   type FieldValue,
   isTimestamp,
   type KnowledgeDocument,
@@ -219,6 +220,29 @@ export class CloudAlmWorkItems implements WorkItemPort {
       if (found) return found;
     }
     return undefined;
+  }
+
+  async transportsOf(feature: WorkItemRef): Promise<readonly FeatureTransport[]> {
+    if (feature.kind !== 'feature' || !isGuid(feature.id)) return [];
+    const found = new Map<string, FeatureTransport>();
+    // Two lists of the feature: what the system assigned, and what a person added by hand.
+    for (const [set, origin] of [
+      ['Transports', 'assigned'],
+      ['TransportReferences', 'reference'],
+    ] as const) {
+      const page = (await this.clients.listOData('features', set, {
+        filter: `parent_uuid eq ${odataString(feature.id)}`,
+      })) as ODataCollection<unknown> | undefined;
+      if (!Array.isArray(page?.value)) {
+        throw new UnexpectedResponseError('Cloud ALM did not return the transports of a feature');
+      }
+      for (const row of page.value as CloudAlmRecord[]) {
+        const id = typeof row?.id === 'string' ? row.id.trim().toUpperCase() : '';
+        // What is no number of a request is not asked of a system.
+        if (/^[A-Z0-9]{3}K\d{6}$/.test(id) && !found.has(id)) found.set(id, { id, origin });
+      }
+    }
+    return [...found.values()];
   }
 
   async findProject(projectId: string): Promise<WorkItemProject | undefined> {

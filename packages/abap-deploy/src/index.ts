@@ -1,12 +1,14 @@
 export {
   type CheckKind,
   type CheckReport,
+  checkObjects,
   type DeploymentReport,
   type DeployOptions,
   deploy,
   hashesOf,
   type ObjectReport,
   type ObjectResult,
+  objectsOfRequest,
 } from './deploy.ts';
 export { type Plan, type Planned, planDeployment } from './plan.ts';
 export type {

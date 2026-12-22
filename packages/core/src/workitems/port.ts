@@ -132,6 +132,17 @@ export interface WorkItemWriter {
   ensureTag(ref: WorkItemRef, tag: string): Promise<boolean>;
 }
 
+/** A transport request of an SAP system that a feature names. */
+export interface FeatureTransport {
+  /** The number of the request, as the system writes it, in capitals. */
+  readonly id: string;
+  /**
+   * `assigned`: the system assigned it to the feature. `reference`: a person added it to the
+   * feature by hand.
+   */
+  readonly origin: 'assigned' | 'reference';
+}
+
 /**
  * The port through which ECF reads work items (architecture, section 5.2). It knows projects and
  * work items, and nothing of runs.
@@ -182,6 +193,14 @@ export interface WorkItemPort {
   featuresOf(task: WorkItemRef): Promise<readonly LinkedFeature[]>;
   /** The feature ECF created under this marker, or nothing. */
   featureMarked(marker: string): Promise<LinkedFeature | undefined>;
+  /**
+   * The transport requests a feature names, each once: those assigned to it and those added by
+   * hand (COD-18). The work item system gives their numbers only; what they hold, the SAP
+   * system says (D27).
+   *
+   * @throws When the system does not answer: no request is not the answer then.
+   */
+  transportsOf(feature: WorkItemRef): Promise<readonly FeatureTransport[]>;
   /** The writing part. Missing when ECF is not allowed to write to the system. */
   readonly writer?: WorkItemWriter;
 }

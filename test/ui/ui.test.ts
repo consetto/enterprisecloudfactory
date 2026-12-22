@@ -383,6 +383,53 @@ describe('the UI of ECF in a browser', () => {
         at: '2026-12-01T09:00:00Z',
       },
     ]);
+    // The feature was set to "Successfully Tested" once, and ECF checked its transport requests.
+    const checked = {
+      system: 'DEV',
+      feature,
+      transports: [
+        {
+          id: 'DEVK900001',
+          origin: 'assigned',
+          found: true,
+          description: 'Orders',
+          owner: 'ADA',
+          released: true,
+        },
+        {
+          id: 'DEVK900009',
+          origin: 'ecf',
+          found: true,
+          description: null,
+          owner: 'ECF',
+          released: false,
+        },
+      ],
+      objects: [{ object: 'CLAS ZCL_TAX', transports: ['DEVK900001'], state: 'checked' }],
+      notChecked: ['TABU ZTAX_RATES (DEVK900001): ECF reads no objects of the type TABU.'],
+      checks: [{ check: 'atc', object: 'CLAS ZCL_TAX', status: 'failed' }],
+      findings: [
+        {
+          severity: 'error',
+          check: 'atc',
+          object: 'CLAS ZCL_TAX',
+          path: null,
+          line: null,
+          message: 'Use of an API that is {not} released.',
+        },
+      ],
+      outcome: 'blocked',
+      blocking: ['error'],
+      notes: [],
+    };
+    await sql(
+      `WITH run AS (
+         INSERT INTO ecf_Runs (ID, project_ID, kind, workItem, displayId, template, revision_ID, status, stage, round, state, startedBy, startedAt)
+         SELECT gen_random_uuid(), '${row.project_ID}', 'feature', '${feature}', '6-1', 'feature-check', revision_ID, 'stopped', 'check', 1, '{}', 'ecf', now()
+         FROM ecf_Runs WHERE ID = '${approval.ID}' RETURNING ID)
+       INSERT INTO ecf_Artifacts (ID, run_ID, stage, round, step, kind, content, hash, aiGenerated, createdAt)
+       SELECT gen_random_uuid(), ID, 'check', 1, 'transports', 'transport-check', '${JSON.stringify(checked).replaceAll("'", "''")}', 'x', false, now() FROM run`,
+    );
 
     const { context, page } = await signedIn('viewer');
     await page.goto(`${base}/ui/`);
@@ -396,6 +443,24 @@ describe('the UI of ECF in a browser', () => {
 
     // The feature, the requirement it is for, and its code as the main branch holds it.
     await page.getByText(/^Code in /).waitFor();
+    // The check of its transport requests: how it went, the requests, the finding, what was left out.
+    await page.getByText('Check when tested').waitFor();
+    await page
+      .getByText(
+        'Blocked: 1 object(s) of 2 transport request(s) checked in DEV, 1 error(s), 1 entr(ies) not checked',
+      )
+      .waitFor();
+    const request = (id: string) => page.locator('li').filter({ hasText: id });
+    await request('DEVK900001').getByText('released', { exact: true }).waitFor();
+    await request('DEVK900001').getByText('assigned in Cloud ALM · owner ADA').waitFor();
+    await request('DEVK900009')
+      .getByText('known to ECF, not named by the feature · owner ECF')
+      .waitFor();
+    // A text of the system with braces is shown as it is.
+    await page.getByText('Use of an API that is {not} released.').waitFor();
+    await page
+      .getByText('TABU ZTAX_RATES (DEVK900001): ECF reads no objects of the type TABU.')
+      .waitFor();
     await page.getByText('In Implementation').filter({ visible: true }).first().waitFor();
     await page.getByText('Net amount of an invoice').filter({ visible: true }).first().waitFor();
     await page.getByText('zcl_tax.clas.abap').first().waitFor();

@@ -234,6 +234,7 @@ export {
 } from './visibility/requirement-review.ts';
 export type {
   ChangedWorkItems,
+  FeatureTransport,
   KnowledgeDocument,
   LinkedDocument,
   LinkedFeature,

@@ -195,6 +195,23 @@ export function validateTemplate(
       if (step.type === 'check' && step.target === 'development') {
         checkDevelopmentTarget(step, stage, stepAt, approvedByPerson, problem, notices);
       }
+      if (step.type === 'check' && step.target === 'transports') {
+        if (template.start.workItem !== 'feature') {
+          problem(
+            [...stepAt, 'target'],
+            `Step "${step.id}" checks the transport requests of a feature, and the template starts with a ${template.start.workItem}.`,
+          );
+        }
+        // Nothing is brought into a system, so what steers a deployment has no place here.
+        for (const name of ['unapproved', 'workItemStatus', 'transport'] as const) {
+          if (step[name] !== undefined) {
+            problem(
+              [...stepAt, name],
+              `Step "${step.id}" brings nothing into a system: "${name}" is for a check that deploys.`,
+            );
+          }
+        }
+      }
       if (step.type === 'check' && step.restore !== undefined && step.target !== 'sandbox') {
         problem(
           [...stepAt, 'restore'],

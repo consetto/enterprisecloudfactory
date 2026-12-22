@@ -150,6 +150,48 @@ describe('validating a template', () => {
     });
   });
 
+  it('takes a check of transport requests only in a template that starts with a feature, and without what steers a deployment (COD-18)', () => {
+    const check = {
+      id: 'transports',
+      type: 'check',
+      target: 'transports',
+      checks: ['syntax', 'atc'],
+      limits: { time: '30m' },
+    } as CheckStep;
+    const forFeature: Template = {
+      schema: 'ecf/template/v1',
+      id: 'feature-check',
+      name: 'Feature check',
+      start: { workItem: 'feature', when: { field: 'status', becomes: 'SUCCESSFULLY_TESTED' } },
+      stages: [{ id: 'check', steps: [check], gate: { onReject: 'stop' } }],
+    };
+    expect(messages(forFeature)).toEqual([]);
+    expect(
+      messages({
+        ...forFeature,
+        start: { workItem: 'requirement', when: { field: 'status', becomes: 'X' } },
+      }),
+    ).toEqual([
+      'Step "transports" checks the transport requests of a feature, and the template starts with a requirement.',
+    ]);
+    expect(
+      messages({
+        ...forFeature,
+        stages: [
+          {
+            id: 'check',
+            steps: [{ ...check, transport: 'ecf', workItemStatus: ['X'], unapproved: 'allow' }],
+            gate: { onReject: 'stop' },
+          },
+        ],
+      }),
+    ).toEqual([
+      'Step "transports" brings nothing into a system: "unapproved" is for a check that deploys.',
+      'Step "transports" brings nothing into a system: "workItemStatus" is for a check that deploys.',
+      'Step "transports" brings nothing into a system: "transport" is for a check that deploys.',
+    ]);
+  });
+
   it('wants a limit for turns only where an agent may look things up (D44)', () => {
     const withTurns = changed((t) => {
       (t.stages[0]?.steps?.[0] as { limits: object }).limits = { time: '10m', cost: 2, turns: 5 };

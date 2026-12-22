@@ -40,6 +40,7 @@ import {
 } from './start-up-checks.ts';
 import { configuredDeploymentTargets, configuredSystems } from './systems/connection.ts';
 import { SystemCheckExecutor } from './systems/system-check.ts';
+import { TransportCheckExecutor } from './systems/transport-check.ts';
 import { scheduleTask } from './tasks.ts';
 import { FolderTemplates } from './templates/source.ts';
 import { runAddress, serveUi } from './ui/static.ts';
@@ -139,7 +140,11 @@ cds.once('served', async () => {
     const settings = url === undefined ? {} : { publicUrl: url };
     setStepExecutor(
       'check',
-      new CheckSteps(new OfflineCheckExecutor(settings), new SystemCheckExecutor(settings)),
+      new CheckSteps(
+        new OfflineCheckExecutor(settings),
+        new SystemCheckExecutor(settings),
+        new TransportCheckExecutor(),
+      ),
     );
   }
   // Agent steps in the backend need a key for the model. Without one they cannot run, and a

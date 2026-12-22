@@ -176,6 +176,68 @@
           </VBox>
         </Panel>
 
+        <!-- The check of what its transport requests hold, when it was set to tested -->
+        <Panel
+          id="check"
+          headerText="{i18n>featCheck}"
+          class="ecfReqBlock"
+          backgroundDesign="Transparent"
+          visible="{= !!${page>/check} }"
+        >
+          <HBox id="checkLine" alignItems="Center" wrap="Wrap" class="ecfLine">
+            <ObjectStatus id="checkOutcome" text="{page>/check/title}" state="{page>/check/look}" class="sapUiSmallMarginEnd" />
+            <Link id="checkRun" text="{page>/check/whenText}" href="{page>/check/href}" />
+          </HBox>
+          <List id="checkTransports" items="{page>/check/transports}" showSeparators="None" headerText="{i18n>featCheckTransports}">
+            <CustomListItem>
+              <HBox alignItems="Center" wrap="Wrap" class="ecfLine">
+                <Label text="{page>id}" design="Bold" class="sapUiSmallMarginEnd" />
+                <ObjectStatus text="{page>stateText}" state="{page>look}" class="sapUiSmallMarginEnd" />
+                <Text text="{page>detail}" class="ecfMuted" />
+              </HBox>
+            </CustomListItem>
+          </List>
+          <Table
+            id="checkFindings"
+            items="{page>/check/findings}"
+            fixedLayout="false"
+            visible="{= ${page>/check/findings}.length > 0 }"
+          >
+            <headerToolbar>
+              <OverflowToolbar id="checkFindingsBar">
+                <Title id="checkFindingsTitle" text="{i18n>featCheckFindings}" level="H4" />
+              </OverflowToolbar>
+            </headerToolbar>
+            <columns>
+              <Column id="colCheckSeverity"><Text text="{i18n>featCheckSeverity}" /></Column>
+              <Column id="colCheckCheck"><Text text="{i18n>featCheckCheck}" /></Column>
+              <Column id="colCheckObject"><Text text="{i18n>featCheckObject}" /></Column>
+              <Column id="colCheckMessage"><Text text="{i18n>featCheckMessage}" /></Column>
+            </columns>
+            <items>
+              <ColumnListItem vAlign="Top">
+                <cells>
+                  <ObjectStatus text="{page>severityText}" state="{page>look}" />
+                  <Text text="{page>check}" />
+                  <Text text="{page>object}" />
+                  <Text text="{page>message}" />
+                </cells>
+              </ColumnListItem>
+            </items>
+          </Table>
+          <List
+            id="checkRemarks"
+            items="{page>/check/remarks}"
+            showSeparators="None"
+            headerText="{i18n>featCheckRemarks}"
+            visible="{= ${page>/check/remarks}.length > 0 }"
+          >
+            <CustomListItem>
+              <Text text="{page>text}" class="ecfLine" />
+            </CustomListItem>
+          </List>
+        </Panel>
+
         <!-- Where it is deployed -->
         <Panel
           id="deployments"

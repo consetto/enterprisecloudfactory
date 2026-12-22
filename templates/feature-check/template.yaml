@@ -1,0 +1,42 @@
+# Feature check: what a tested feature is about to move on, checked where it is.
+#
+#   1. A person sets the feature to "Successfully Tested" in Cloud ALM.
+#   2. ECF reads the transport requests the feature names there: those the system assigned to
+#      it and those a person added by hand. It adds the requests ECF itself created or was told
+#      for the requirements of the feature, and says when the feature does not name one of them.
+#   3. ECF reads from the development system of the project what the requests hold, and runs
+#      the checks of the system on those objects as they are there: the syntax check, the unit
+#      tests, the ATC. Nothing is brought into the system, and nothing is taken from git: the
+#      check is also for code that never was in git.
+#
+# What ECF could not check, it says: a request the system does not have, an entry it cannot
+# name the object of. A check that blocks or is incomplete ends the run with the reason. The
+# result is shown with the feature.
+#
+# What the installation needs: the connection to Cloud ALM, and the development system of the
+# project, named by a system admin.
+schema: ecf/template/v1
+id: feature-check
+name: Check of a tested feature
+
+start:
+  workItem: feature
+  # The status as Cloud ALM returns it through its interface.
+  when: { field: status, becomes: SUCCESSFULLY_TESTED }
+
+stages:
+  - id: check
+    steps:
+      - id: transports
+        name: Check what the transport requests hold
+        type: check
+        # What the transport requests of the feature hold, in the development system.
+        target: transports
+        checks: [syntax, abap-unit, atc]
+        # The check variant of the ATC; the default of the system when not set.
+        # atcVariant: DEFAULT
+        # Findings of these severities block. Errors when not set.
+        # blocking: [error, warning]
+        limits: { time: 30m }
+    gate:
+      onReject: stop

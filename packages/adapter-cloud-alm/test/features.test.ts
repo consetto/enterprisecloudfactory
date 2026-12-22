@@ -95,6 +95,43 @@ describe('Cloud ALM, the feature of a requirement', () => {
     expect(sent.at(-1)?.path).toContain("$filter=id eq 'it''s'");
   });
 
+  it('reads the transport requests of a feature: those assigned and those added by hand, each once', async () => {
+    answer('GET', `${FEATURES}/Transports`, 200, {
+      value: [
+        { id: 'A4HK900187', parent_uuid: FEATURE },
+        { id: 'a4hk900190', parent_uuid: FEATURE },
+      ],
+    });
+    answer('GET', `${FEATURES}/TransportReferences`, 200, {
+      value: [
+        { uuid: OTHER, id: 'A4HK900187', parent_uuid: FEATURE },
+        { uuid: TASK, id: ' A4HK900201 ', parent_uuid: FEATURE },
+        // What is no number of a request is left out.
+        { uuid: PROJECT, id: 'see the ticket', parent_uuid: FEATURE },
+      ],
+    });
+    expect(await port().transportsOf({ kind: 'feature', id: FEATURE })).toEqual([
+      { id: 'A4HK900187', origin: 'assigned' },
+      { id: 'A4HK900190', origin: 'assigned' },
+      { id: 'A4HK900201', origin: 'reference' },
+    ]);
+    expect(sent.map((call) => call.path).filter((path) => path.includes('Transport'))).toEqual([
+      expect.stringContaining(`Transports?$filter=parent_uuid eq '${FEATURE}'`),
+      expect.stringContaining(`TransportReferences?$filter=parent_uuid eq '${FEATURE}'`),
+    ]);
+    // A requirement has none, and what is no id is not sent anywhere.
+    const before = sent.length;
+    expect(await port().transportsOf({ kind: 'task', id: TASK })).toEqual([]);
+    expect(await port().transportsOf({ kind: 'feature', id: "x' or 1 eq 1" })).toEqual([]);
+    expect(sent).toHaveLength(before);
+  });
+
+  it('does not take transports it could not read for none', async () => {
+    answer('GET', `${FEATURES}/Transports`, 200, { value: [] });
+    answer('GET', `${FEATURES}/TransportReferences`, 503, { error: { message: 'down' } });
+    await expect(port().transportsOf({ kind: 'feature', id: FEATURE })).rejects.toThrow();
+  });
+
   it('creates a feature with what the requirement has, its marker and its links', async () => {
     answer('POST', `${FEATURES}/Features`, 201, featureRecord());
     const created = await port().writer?.createFeature({

@@ -90,6 +90,7 @@ describe('the templates delivered with ECF', () => {
       'abap-generate',
       'approval-only',
       'code-review',
+      'feature-check',
       'requirement-review',
     ]);
     for (const name of names) {

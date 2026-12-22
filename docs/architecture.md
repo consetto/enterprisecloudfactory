@@ -1591,6 +1591,30 @@ duties as a setting of the template. Runs that were stored before this have no `
 they move again; an installation that has such runs sets it once (there is none but the
 developer's own).
 
+### 7.19 The check of a tested feature
+
+Requirements COD-18 and D65; section 11, point 140. A feature that people have tested moves on
+by its transport requests. When it is set to "Successfully Tested" in Cloud ALM, the delivered
+template `feature-check` starts a run for the feature, and a check step with the target
+`transports` looks at what is about to move. Built so far: the reading of the requests and the
+checks of the system. The AI review against the specification, the comparison with git, the
+comment and the tag on the feature follow.
+
+| Question | As built |
+| --- | --- |
+| Which requests? | Those the feature names in Cloud ALM: assigned to it, or added to it by hand (two lists of the Features interface, which give numbers only, D27). And those ECF created or was told for the feature and its requirements in the development system. A request ECF knows and the feature does not name is a finding: it would not move on with the feature. |
+| What do they hold? | Read from the development system of the project through ARC-1: the entries of each request and of its tasks. An entry for a part, such as a method, stands for its object. Each object is checked once, however many requests hold it. |
+| What is checked? | The object as the system holds it now: the syntax check, the unit tests of classes, the ATC for objects with source, as the step names them, with the variant and the exceptions of the template. Nothing is written to the system and nothing is read from git, so the check also covers code that never was in git. |
+| What is not checked? | A package; an object of a type ECF does not read, such as the contents of a table; an entry ECF cannot name the object of, such as a single function module. Each is listed with its request and the reason. An object that is in a request and no longer in the system was deleted, which the result says. |
+| When does it not pass? | A finding of a severity that blocks, errors by default; a request the system does not have. It is incomplete, which is no pass either, when a check could not run, when the feature has no request, or when the requests hold nothing ECF can check. Both end the run with the reason: the stage has no approval and stops on rejection. |
+| What people see | The page of the feature shows the latest check: how it went, the requests with their state and where ECF knows them from, the findings by object, and what was not checked. |
+| What the run keeps | One record per check (kind `transport-check`), with the findings in the common form. |
+
+Not built yet: the AI review of the sources against the requirement and the design; the
+comparison with the main branch and what happens to code that is not in git; the comment and
+the tag on the feature in Cloud ALM. Not tried on real systems: the Features interface had no
+transport of a feature in the test tenant, and the test system is not connected to Cloud ALM.
+
 ## 8. Cross-cutting concepts
 
 ### 8.1 Security architecture
@@ -2285,6 +2309,7 @@ Settled while building the deployment step:
 | 137 | **A revision is read from GitHub once** (code review of 2026-12-16, M-25; built on 2026-12-22). A review, a check and a deployment each fetched the whole repository as an archive, some of them two or three times for the same commits. The archive was taken into memory whatever its size and unpacked on the thread that serves requests, which stands still for an archive of two hundred megabytes. Every check started a lint thread with up to a gigabyte of memory, however many ran. | The files of a commit are kept by its id for ten minutes after their last use: a commit never changes, a branch is read each time. Two readers of the same commit share one download, and each gets files of its own. What is kept is bounded by its text, and a revision that would take most of the room is not kept. A download is taken piece by piece and given up beyond a hundred megabytes. Unpacking runs off the serving thread, and reading the files lets other work in between. Two lint threads run at a time (`ecf.checks.lintThreads`); a check that finds them at work waits. Not done: asking GitHub for a part of a revision only, which it does not offer for an archive. |
 | 138 | **Pages and readings that ask less** (code review of 2026-12-16, M-26 to M-28; built on 2026-12-22). The page of a change read every file before and after, up to 160 calls at the same moment on every visit, which can bring GitHub's secondary limit down on the whole installation. The page of a requirement asked Cloud ALM anew on every opening, call after call: four seconds measured. The reading of pull requests took every pull request ECF ever attached each minute, with a query for each, and every call of the readings counted against GitHub's limit of the hour although nothing had changed. | The page of a change reads a change of nine files or more as two whole revisions, which are kept by commit; a smaller one file by file, six at a time, and a file of a commit is kept as well. What hangs on a requirement in Cloud ALM is read at the same time and kept for a minute, by the requirement and its change time. The reading of pull requests takes those of runs that live only. A reading call for something read before asks GitHub whether it changed: tried against GitHub, which answered "not changed" and counted nothing. Not done: loading the content of a file only when its row is opened (NFR-10), which is a change of the page. |
 | 139 | **Indexes for what is read all the time** (code review of 2026-12-16, M-22; built on 2026-12-22). The data model defines no index, and PostgreSQL has one only for the key of a table and for what is unique. The sweep, the reading of jobs and the handling of changes from Cloud ALM read whole tables every 20 to 60 seconds, and those tables only grow. | A deployment brings indexes with the other objects of PostgreSQL (`db/postgres/indexes.sql`): for the open states of step executions, jobs, gates, changes and expected writes, each holding the open rows only; for what belongs to a run or a project; and for the projects a person reaches, which is asked before every request. A test finds each index after a deployment and has the regular readings planned with them. Not done: making the stage of a run and its round unique, which the review proposed; a row that exists twice would stop the deployment, and whether one can exist is the open finding on the round limit (M-11). |
+| 140 | **A check for what a tested feature moves on** (requirements COD-18, D65; first part built on 2026-12-22). ECF checked code on its way in: a commit, in a pull request, deployed by ECF. It had nothing for the moment a feature is declared tested and its transport requests go on, and nothing at all for code that people wrote in the system without git. | A check step with the target `transports`, in a template that starts when a feature becomes "Successfully Tested" (section 7.19). It reads the requests of the feature from Cloud ALM, what they hold from the development system, and runs the checks of the system on those objects where they are. It writes nothing. What it could not check is listed and is never a pass. Tried against stand-ins for Cloud ALM and the system. Open: the AI review, git, the comment and the tag; a trial on real systems. |
 
 Chosen while building the generating step, within these points and for the product owner to
 see: the change travels from the job as the changed files with their whole content, and ECF

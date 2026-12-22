@@ -12,6 +12,12 @@ change is: who opened the pull request, wrote one of its commits, started a stag
 answers for one, or started the run. `separation: author` on the approval leaves out only who
 opened the pull request, for a team too small for more.
 
+The delivered template `feature-check` starts when a feature is set to "Successfully Tested" in
+Cloud ALM. It checks what the transport requests of the feature hold, in the development system
+of the project and as it is there: the syntax check, the unit tests and the ATC. It brings
+nothing into the system and takes nothing from git. A check step with `target: transports` is
+for a template that starts with a feature.
+
 What a run may cost: every agent step names a limit for its cost (`limits.cost`, in US dollars),
 and the template names one for a whole run, at its top (`limits: { cost: 25.00 }`). An agent
 step starts only while what the run has cost so far and the limit of that step fit; rounds and

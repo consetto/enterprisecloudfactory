@@ -537,8 +537,8 @@
                 }
               },
               "target": {
-                "description": "offline in the CI runner, or in a system, which includes bringing the code there.",
-                "enum": ["offline", "sandbox", "development"]
+                "description": "offline in the CI runner, or in a system, which includes bringing the code there. Or transports: what the transport requests of the feature hold, checked in the development system without bringing anything there; for a template that starts with a feature.",
+                "enum": ["offline", "sandbox", "development", "transports"]
               },
               "blocking": {
                 "description": "The findings that stop the stage. Errors when not set.",

@@ -264,6 +264,37 @@ function standsFor(entry: TransportRequest['objects'][number], ref: ObjectRef): 
   return rest === '' || /^[ =]/.test(rest) || (ref.type === 'MSAG' && /^\d{3}$/.test(rest));
 }
 
+/**
+ * What a transport request holds, as objects: each object once, whether the request records
+ * it as a whole or by its parts. An entry ECF cannot name the object of, such as a single
+ * function module, is returned as it stands, so that nobody takes it for checked.
+ */
+export function objectsOfRequest(request: Pick<TransportRequest, 'objects'>): {
+  objects: ObjectRef[];
+  other: string[];
+} {
+  const objects = new Map<string, ObjectRef>();
+  const other = new Set<string>();
+  for (const entry of request.objects) {
+    const name = entry.name.toUpperCase();
+    let ref: ObjectRef | undefined;
+    if (entry.whole) ref = { type: entry.type, name: name.trim() };
+    else {
+      const owner = PART_OF[entry.type];
+      // The name of the object, before the blanks or `=` that fill it up, or before the
+      // number of a message.
+      const of = owner === 'MSAG' ? name.replace(/\d{3}$/, '') : (name.split(/[ =]/)[0] ?? '');
+      if (owner !== undefined && of !== '') ref = { type: owner, name: of };
+    }
+    if (ref === undefined || ref.name === '') {
+      other.add(`${entry.whole ? 'R3TR' : 'LIMU'} ${entry.type} ${name.trim()}`);
+      continue;
+    }
+    objects.set(`${ref.type} ${ref.name}`, ref);
+  }
+  return { objects: [...objects.values()], other: [...other] };
+}
+
 type Action = 'create' | 'change' | 'activate' | 'none';
 
 interface Looked {
@@ -919,8 +950,30 @@ async function check(
   session: AbapSession,
   options: DeployOptions,
 ): Promise<CheckReport[]> {
-  const wanted = { syntax: true, unitTests: true, atc: false, ...options.checks };
   const objects = plan.writes.filter((object) => object.definition.kind !== 'package');
+  const source = new Set(
+    objects
+      .filter((object) => object.definition.kind === 'source')
+      .map((object) => `${object.type} ${object.name}`),
+  );
+  return checkObjects(session, objects, options.checks ?? {}, (ref) =>
+    source.has(`${ref.type} ${ref.name}`),
+  );
+}
+
+/**
+ * The system checks of objects as the system holds them now: nothing is written. For objects
+ * a deployment brought, and for objects that got into the system another way (COD-18).
+ *
+ * @param hasSource Whether an object is written as source: the ATC is run for those.
+ */
+export async function checkObjects(
+  session: AbapSession,
+  objects: readonly ObjectRef[],
+  checks: NonNullable<DeployOptions['checks']>,
+  hasSource: (ref: ObjectRef) => boolean,
+): Promise<CheckReport[]> {
+  const wanted = { syntax: true, unitTests: true, atc: false, ...checks };
   const reports: CheckReport[] = [];
   const notRun = (check: CheckKind, ref: ObjectRef, error: unknown): CheckReport => ({
     check,
@@ -962,7 +1015,7 @@ async function check(
   if (wanted.atc) {
     const variant = typeof wanted.atc === 'object' ? wanted.atc.variant : undefined;
     const except = typeof wanted.atc === 'object' ? (wanted.atc.except ?? []) : [];
-    for (const object of objects.filter((candidate) => candidate.definition.kind === 'source')) {
+    for (const object of objects.filter(hasSource)) {
       if (except.includes(object.type)) {
         reports.push({
           check: 'atc',
