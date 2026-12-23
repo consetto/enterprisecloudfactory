@@ -185,8 +185,12 @@
           visible="{= !!${page>/check} }"
         >
           <HBox id="checkLine" alignItems="Center" wrap="Wrap" class="ecfLine">
-            <ObjectStatus id="checkOutcome" text="{page>/check/title}" state="{page>/check/look}" class="sapUiSmallMarginEnd" />
+            <ObjectStatus id="checkOutcome" text="{page>/check/overallText}" state="{page>/check/overallLook}" class="sapUiSmallMarginEnd" />
             <Link id="checkRun" text="{page>/check/whenText}" href="{page>/check/href}" />
+          </HBox>
+          <HBox id="checkSystem" alignItems="Center" wrap="Wrap" class="ecfLine sapUiTinyMarginTop">
+            <Label id="checkSystemLabel" text="{i18n>featCheckSystem}" design="Bold" class="sapUiSmallMarginEnd" />
+            <ObjectStatus id="checkSystemOutcome" text="{page>/check/title}" state="{page>/check/look}" />
           </HBox>
           <VBox id="checkReview" visible="{= !!${page>/check/review} }" class="sapUiTinyMarginTop">
             <HBox id="checkReviewLine" alignItems="Center" wrap="Wrap" class="ecfLine">

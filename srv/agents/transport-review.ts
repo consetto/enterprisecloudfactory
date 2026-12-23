@@ -434,6 +434,9 @@ export class TransportReviewExecutor implements StepExecutor {
           'You are given the source of the objects in these requests as the system holds it now: the whole source, not a difference. Each part of a source is a file, named as abapGit names it. The code may never have been in git, and there is no pull request.',
           `The files: ${paths.join(', ')}.`,
           'Name a finding by its file and by the line as numbered in what you are shown.',
+          // Tried on real systems on 2026-12-23: the agent listed the metadata file of abapGit
+          // as not shown, and a sound feature counted as not checked.
+          'These files are all this review covers. The files of abapGit that hold no source, such as the .xml with the attributes of a class, do not exist in the system and are not missing here. Under what you could not review, list only a file you were given and could not review, and what you are told below was not given or could not be read: every entry there makes the whole check incomplete. What lies outside the transport requests is not part of this review; where a judgement would need it, say so in the finding or in the summary.',
           ...(notGiven.length > 0 ? [`Not given to you: ${notGiven.join('; ')}.`] : []),
           ...(notRead.length > 0 ? [`Could not be read: ${notRead.join('; ')}.`] : []),
         ].join('\n'),

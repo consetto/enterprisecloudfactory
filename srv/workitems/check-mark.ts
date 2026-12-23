@@ -55,6 +55,29 @@ export interface TransportMarkRecord {
   readonly url: string;
 }
 
+/** The steps of a check in their order: the checks of the system, the review, the comparison with git. */
+export const CHECK_STEPS = ['system', 'review', 'git'] as const;
+export type CheckStepName = (typeof CHECK_STEPS)[number];
+
+/**
+ * How a check that has ended went as a whole, and which step decided it.
+ *
+ * @param completed Whether the run completed: then every step passed.
+ * @param outcomes What each step that ran recorded, in the order of `CHECK_STEPS`.
+ */
+export function resultOfCheck(
+  completed: boolean,
+  outcomes: readonly (ReviewOutcome | undefined)[],
+): { result: TransportMarkRecord['result']; by: CheckStepName | null } {
+  if (completed) return { result: 'passed', by: null };
+  const blocked = outcomes.indexOf('blocked');
+  if (blocked >= 0) return { result: 'failed', by: CHECK_STEPS[blocked] ?? null };
+  const incomplete = outcomes.indexOf('incomplete');
+  if (incomplete >= 0) return { result: 'incomplete', by: CHECK_STEPS[incomplete] ?? null };
+  // Ended without a pass and without a record that says why: not a pass.
+  return { result: 'failed', by: null };
+}
+
 /** The step of a template that says the feature is marked, if one does. */
 export function markingStep(template: Template): CheckStep | undefined {
   for (const stage of template.stages) {
@@ -182,13 +205,10 @@ export async function markCheckedFeatures(
           });
         }
         const records = [...last.values()];
-        const result: TransportMarkRecord['result'] =
-          run.endReason === 'completed'
-            ? 'passed'
-            : records.some((record) => record.outcome === 'blocked') ||
-                !records.some((record) => record.outcome === 'incomplete')
-              ? 'failed'
-              : 'incomplete';
+        const { result } = resultOfCheck(
+          run.endReason === 'completed',
+          [TRANSPORT_CHECK, TRANSPORT_REVIEW, TRANSPORT_GIT].map((kind) => last.get(kind)?.outcome),
+        );
         const errors = records.reduce((sum, record) => sum + record.errors, 0);
         const mark: TransportMarkRecord = {
           feature: run.workItem,

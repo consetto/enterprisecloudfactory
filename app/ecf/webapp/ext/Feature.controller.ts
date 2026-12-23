@@ -41,6 +41,10 @@ interface FeaturePage {
   check: {
     run: string;
     at: string;
+    overall: {
+      result: 'passed' | 'failed' | 'incomplete' | 'running' | 'stuck' | 'cancelled';
+      by: 'system' | 'review' | 'git' | null;
+    };
     outcome: 'passed' | 'blocked' | 'incomplete';
     title: string;
     system: string;
@@ -61,6 +65,7 @@ interface FeaturePage {
       requirements: { displayId: string; title: string }[];
       criteria: { criterion: string; state: string; evidence: string }[];
       notRead: string[];
+      notReviewed: string[];
     } | null;
     git: {
       outcome: 'passed' | 'blocked' | 'incomplete';
@@ -307,6 +312,37 @@ export default class FeatureController extends PageController {
         href: `#/Runs(${run.id})`,
       })),
       check: page.check && {
+        // The result of the whole check, as the link in Cloud ALM says it, and the step that
+        // decided it when it is no pass.
+        overallText: this.text(
+          {
+            passed: 'featCheckOverallPassed',
+            failed: page.check.overall.by ? 'featCheckOverallFailedBy' : 'featCheckOverallFailed',
+            incomplete: page.check.overall.by
+              ? 'featCheckOverallIncompleteBy'
+              : 'featCheckOverallIncomplete',
+            running: 'featCheckOverallRunning',
+            stuck: 'featCheckOverallStuck',
+            cancelled: 'featCheckOverallCancelled',
+          }[page.check.overall.result],
+          page.check.overall.by
+            ? this.text(
+                {
+                  system: 'featCheckStepSystem',
+                  review: 'featCheckStepReview',
+                  git: 'featCheckStepGit',
+                }[page.check.overall.by],
+              )
+            : '',
+        ),
+        overallLook: {
+          passed: 'Success',
+          failed: 'Error',
+          incomplete: 'Warning',
+          running: 'Information',
+          stuck: 'Warning',
+          cancelled: 'None',
+        }[page.check.overall.result],
         title: page.check.title,
         look:
           page.check.outcome === 'passed'
@@ -360,6 +396,10 @@ export default class FeatureController extends PageController {
           ...page.check.notChecked,
           ...page.check.notes,
           ...(page.check.review?.notRead ?? []),
+          // Why a review counts as incomplete although ECF gave it everything.
+          ...(page.check.review?.notReviewed ?? []).map((entry) =>
+            this.text('featCheckNotReviewed', entry),
+          ),
         ].map((text) => ({ text })),
         git: page.check.git && {
           title: page.check.git.title,

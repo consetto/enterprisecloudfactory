@@ -424,8 +424,8 @@ describe('the UI of ECF in a browser', () => {
     };
     await sql(
       `WITH run AS (
-         INSERT INTO ecf_Runs (ID, project_ID, kind, workItem, displayId, template, revision_ID, status, stage, round, state, startedBy, startedAt)
-         SELECT gen_random_uuid(), '${row.project_ID}', 'feature', '${feature}', '6-1', 'feature-check', revision_ID, 'stopped', 'check', 1, '{}', 'ecf', now()
+         INSERT INTO ecf_Runs (ID, project_ID, kind, workItem, displayId, template, revision_ID, status, stage, round, state, startedBy, startedAt, endedAt, endReason)
+         SELECT gen_random_uuid(), '${row.project_ID}', 'feature', '${feature}', '6-1', 'feature-check', revision_ID, 'stopped', 'check', 1, '{}', 'ecf', now(), now(), 'rejected'
          FROM ecf_Runs WHERE ID = '${approval.ID}' RETURNING ID)
        INSERT INTO ecf_Artifacts (ID, run_ID, stage, round, step, kind, content, hash, aiGenerated, createdAt)
        SELECT gen_random_uuid(), ID, 'check', 1, 'transports', 'transport-check', '${JSON.stringify(checked).replaceAll("'", "''")}', 'x', false, now() FROM run`,
@@ -519,6 +519,9 @@ describe('the UI of ECF in a browser', () => {
     await page.getByText(/^Code in /).waitFor();
     // The check of its transport requests: how it went, the requests, the finding, what was left out.
     await page.getByText('Check when tested').waitFor();
+    // The heading is the result of the whole check, with the step that decided it; the checks
+    // of the system have a line of their own.
+    await page.getByText('Failed: the checks of the system', { exact: true }).waitFor();
     await page
       .getByText(
         'Blocked: 1 object(s) of 2 transport request(s) checked in DEV, 1 error(s), 1 entr(ies) not checked',

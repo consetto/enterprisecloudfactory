@@ -27,7 +27,12 @@ import {
   type TransportGitRecord,
   transportGitTitle,
 } from '../systems/transport-git.ts';
-import { TRANSPORT_MARK, type TransportMarkRecord } from '../workitems/check-mark.ts';
+import {
+  type CheckStepName,
+  resultOfCheck,
+  TRANSPORT_MARK,
+  type TransportMarkRecord,
+} from '../workitems/check-mark.ts';
 import { workItemUrl } from './run-views.ts';
 import { countOf, scopeListsToProject } from './settings.ts';
 import { runAddress } from './static.ts';
@@ -116,6 +121,17 @@ export interface FeaturePage {
   check: {
     run: string;
     at: string;
+    /**
+     * How the check went as a whole, as the link in Cloud ALM says it: the heading of the page.
+     * `running` while the run goes on, `stuck` when a step failed and waits for a retry,
+     * `cancelled` when a person ended the run. `by` is the step that decided a result that is
+     * no pass.
+     */
+    overall: {
+      result: 'passed' | 'failed' | 'incomplete' | 'running' | 'stuck' | 'cancelled';
+      by: CheckStepName | null;
+    };
+    /** How the checks of the system went: the first step. */
     outcome: 'passed' | 'blocked' | 'incomplete';
     title: string;
     system: string;
@@ -137,7 +153,10 @@ export interface FeaturePage {
       summary: string | null;
       requirements: { displayId: string; title: string }[];
       criteria: { criterion: string; state: string; evidence: string }[];
+      /** What ECF could not read for the review. */
       notRead: string[];
+      /** What the reviewer says it could not review: a review with an entry here is incomplete. */
+      notReviewed: string[];
     } | null;
     /** The comparison with git, when the run made one. */
     git: {
@@ -168,6 +187,7 @@ async function checkOf(feature: string): Promise<FeaturePage['check']> {
   let reviewed: TransportReviewRecord | undefined;
   let compared: TransportGitRecord | undefined;
   let marked: TransportMarkRecord | undefined;
+  let run: { status: string; endReason: string | null } | undefined;
   try {
     record = JSON.parse(row.content) as TransportCheckRecord;
     // The review of the same run, where the run got that far.
@@ -194,14 +214,28 @@ async function checkOf(feature: string): Promise<FeaturePage['check']> {
         .where({ kind: TRANSPORT_MARK, run_ID: row.run_ID }),
     )) as { content: string } | undefined;
     marked = withMark ? (JSON.parse(withMark.content) as TransportMarkRecord) : undefined;
+    run = (await cds.tx(() =>
+      SELECT.one.from('ecf.Runs').columns('status', 'endReason').where({ ID: row.run_ID }),
+    )) as { status: string; endReason: string | null } | undefined;
   } catch {
     return null;
   }
   const place = (path: string | null, line: number | null) =>
     path === null ? null : line === null ? path : `${path}, line ${line}`;
+  const overall: NonNullable<FeaturePage['check']>['overall'] =
+    run?.endReason === 'cancelled'
+      ? { result: 'cancelled', by: null }
+      : run?.endReason
+        ? resultOfCheck(run.endReason === 'completed', [
+            record.outcome,
+            reviewed?.outcome,
+            compared?.outcome,
+          ])
+        : { result: run?.status === 'failed' ? 'stuck' : 'running', by: null };
   return {
     run: row.run_ID,
     at: row.createdAt,
+    overall,
     outcome: record.outcome,
     title: transportCheckTitle(record),
     system: record.system,
@@ -267,6 +301,7 @@ async function checkOf(feature: string): Promise<FeaturePage['check']> {
           })),
           criteria: (reviewed.review?.criteria ?? []).map((entry) => ({ ...entry })),
           notRead: [...reviewed.notRead],
+          notReviewed: [...(reviewed.review?.notReviewed ?? [])],
         }
       : null,
   };

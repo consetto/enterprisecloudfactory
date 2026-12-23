@@ -59,6 +59,8 @@ class FakeAgent implements AgentPort {
   readonly endpoint = 'https://api.anthropic.com';
   tasks: AgentTask[] = [];
   answer: unknown = pass;
+  /** Set: the model does not answer. */
+  failure: Error | undefined;
 
   problems(): string[] {
     return [];
@@ -66,6 +68,7 @@ class FakeAgent implements AgentPort {
 
   async run(task: AgentTask): Promise<AgentAnswer> {
     this.tasks.push(task);
+    if (this.failure) throw this.failure;
     return {
       result: this.answer,
       model: 'claude-opus-5-5',
@@ -312,6 +315,7 @@ beforeEach(() => {
   );
   agent.tasks = [];
   agent.answer = pass;
+  agent.failure = undefined;
   git.revisions = new Map([[BASE, {}]]);
   setGitProvider(git);
   setStepExecutor(
@@ -417,6 +421,8 @@ describe('the check when a feature is set to "Successfully Tested"', () => {
     );
     expect(page.check).toMatchObject({
       run: run.ID,
+      // The heading: how the whole check went, and the step that decided it.
+      overall: { result: 'failed', by: 'system' },
       outcome: 'blocked',
       title: 'Blocked: 1 object(s) of 2 transport request(s) checked in DEV, 2 error(s)',
       system: 'DEV',
@@ -716,6 +722,9 @@ describe('the AI review of what the transport requests hold', () => {
     const page = JSON.parse(
       (await GET(`${RUNS}/Features('${feature.id}')/page()`, as('viewer'))).data.value as string,
     );
+    // The checks of the system passed: it is the review that the check failed at.
+    expect(page.check.outcome).toBe('passed');
+    expect(page.check.overall).toEqual({ result: 'failed', by: 'review' });
     expect(page.check.review).toMatchObject({
       outcome: 'blocked',
       verdict: 'changes-needed',
@@ -1104,6 +1113,66 @@ describe('the comparison with git of an object that is written from values', () 
     expect(other.inGit?.outcome).toBe('blocked');
     expect(other.run.status).toBe('stopped');
     expect(git.commits).toEqual([]);
+  });
+});
+
+describe('what the reviewer of a tested feature could not review', () => {
+  const MAIN = 'METHOD total.\n  result = sum.\nENDMETHOD.';
+  const ONE = [{ id: 'DEVK900001', origin: 'assigned' as const }];
+  const pageOf = async (feature: { id: string }) =>
+    JSON.parse(
+      (await GET(`${RUNS}/Features('${feature.id}')/page()`, as('viewer'))).data.value as string,
+    );
+
+  it('tells the agent what belongs there: on real systems it listed a file the system does not have', async () => {
+    held(classOf('ZCL_ORDER', MAIN, WITH_TEST), 'DEVK900001');
+    const { run, feature } = await check(ONE);
+    const told = agent.tasks[0]?.sections.find((section) => section.title === 'What you review');
+    expect(told?.untrusted).toBe(false);
+    expect(told?.text).toContain(
+      'The files of abapGit that hold no source, such as the .xml with the attributes of a class, do not exist in the system and are not missing here.',
+    );
+    expect(told?.text).toContain('every entry there makes the whole check incomplete');
+    // A check that passed in every step says so in its heading.
+    expect(run.status).toBe('completed');
+    expect((await pageOf(feature)).check).toMatchObject({
+      overall: { result: 'passed', by: null },
+      review: { outcome: 'passed', notReviewed: [] },
+    });
+  });
+
+  it('is no pass with an entry there, and the page says which step and why', async () => {
+    held(classOf('ZCL_ORDER', MAIN, WITH_TEST), 'DEVK900001');
+    agent.answer = {
+      ...pass,
+      notReviewed: ['zcl_order.clas.testclasses.abap: I did not get to it.'],
+    };
+    const { run, review, feature } = await check(ONE);
+    expect(run.status).toBe('stopped');
+    expect(review?.outcome).toBe('incomplete');
+    const page = await pageOf(feature);
+    // The checks of the system passed; the heading does not say "passed" for that.
+    expect(page.check.outcome).toBe('passed');
+    expect(page.check.overall).toEqual({ result: 'incomplete', by: 'review' });
+    expect(page.check.review).toMatchObject({
+      outcome: 'incomplete',
+      verdict: 'pass',
+      notRead: [],
+      notReviewed: ['zcl_order.clas.testclasses.abap: I did not get to it.'],
+    });
+    // The link in Cloud ALM says the same as the heading. One sweep marks a limited number of
+    // runs, and the tests before this one left some.
+    while ((await markCheckedFeatures(ECF)) > 0);
+    expect((port.links.get(feature.id) ?? []).at(-1)?.name).toMatch(/: incomplete, /);
+  });
+
+  it('says that a check still runs, or waits for a retry, instead of a result', async () => {
+    held(classOf('ZCL_ORDER', MAIN, WITH_TEST), 'DEVK900001');
+    // The checks of the system pass, and the review cannot be made: the step fails.
+    agent.failure = new Error('The model did not answer.');
+    const { run, feature } = await check(ONE);
+    expect(run.status).toBe('failed');
+    expect((await pageOf(feature)).check.overall).toEqual({ result: 'stuck', by: null });
   });
 });
 

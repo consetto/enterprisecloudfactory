@@ -1637,8 +1637,28 @@ written (kind `transport-mark`), the audit record has an entry, and the page of 
 says which link the feature has. A template with `mark` is refused when the installation does
 not write to Cloud ALM or does not know its own address.
 
-Not tried on real systems: the Features interface had no
-transport of a feature in the test tenant, and the test system is not connected to Cloud ALM.
+**Tried on real systems on 2026-12-23**, with the test tenant of Cloud ALM, the development
+system of the tests, the test repository and a real model, for three features that runs of ECF
+had built. Setting a feature to "Successfully Tested" started the run within a minute. Two
+features passed every step: the checks of the system, the review against requirement, design
+and guidelines (about 0.12 US dollars each), the comparison with git, and the link on the
+feature. The third was blocked by the ATC of the system, with five uses of APIs that are not
+released, and its link says so. What the trial changed:
+
+- The first review counted as incomplete although it found nothing missing: the agent had
+  listed the metadata file of abapGit, which the system does not have, as not shown. ECF now
+  tells the agent what belongs under what it could not review, and the delivered role says the
+  same. An entry there still makes the check incomplete.
+- The page of the feature now shows what the agent listed there, and its heading is the result
+  of the whole check with the step that decided it, worked out as the link in Cloud ALM is.
+  The checks of the system have a line of their own. Before, the heading was the result of the
+  first step, and read "Passed" above a review that was incomplete.
+- Cloud ALM does not take a feature back from "Successfully Tested". A check after a correction
+  is started by hand for the feature (`start` of the run service).
+
+Not tried: a request the feature itself names in Cloud ALM, since the test system is not
+connected to Cloud ALM (the requests were those ECF knew); code that is not in git, with the
+pull request of ECF; documents of Cloud ALM as guidelines.
 
 ## 8. Cross-cutting concepts
 

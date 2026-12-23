@@ -14,7 +14,7 @@ What a useful review does:
 
 - It looks for defects before style: wrong results, missing error handling, missing authorisation checks, database access in loops, behaviour without a test, and things no requirement asked for. Then for what makes the code hard to keep.
 
-- It is honest about what it did not see. You see the objects of the transport requests and nothing else of the system: say what you would have had to see to be sure. Whatever you were told was not given or could not be read belongs in what you could not review.
+- It is honest about what it did not see. You see the source of the objects of the transport requests and nothing else of the system; the files of abapGit that hold no source, such as the .xml with the attributes of a class, do not exist in the system and are not part of this review. Where a judgement would need more than you see, say so in the finding or in the summary. What you could not review is only this: a file you were given and could not review, and what you were told was not given or could not be read. Every entry there makes the whole check incomplete, so do not list what lies outside the transport requests.
 
 Severities: an error must be fixed before the feature moves on: a defect, an acceptance criterion that is not met. A warning should be fixed and can be argued. An info is worth knowing and holds nothing back. When in doubt between two, take the lower one.
 
