@@ -2,8 +2,19 @@ import { describe, expect, it } from 'vitest';
 import {
   isDevelopmentSignIn,
   refusedUnderDevelopmentSignIn,
+  signOutAddress,
   unsafeSignIn,
 } from '../../srv/start-up-checks.ts';
+
+describe('where a person signs out', () => {
+  it('is the router that keeps the session, and nowhere on a developer machine', () => {
+    expect(signOutAddress('xsuaa')).toBe('/sign-out');
+    // No router and no session: nothing is offered.
+    for (const kind of ['mocked', 'basic', 'dummy', undefined]) {
+      expect(signOutAddress(kind), String(kind)).toBeNull();
+    }
+  });
+});
 
 describe('start-up check of the sign-in', () => {
   it('allows the development sign-in on a developer machine', () => {

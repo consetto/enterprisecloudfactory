@@ -5,6 +5,7 @@ import type HTML from 'sap/ui/core/HTML';
 import JSONModel from 'sap/ui/model/json/JSONModel';
 import type ResourceModel from 'sap/ui/model/resource/ResourceModel';
 import nav from '../nav';
+import session from '../session';
 import { editorOf, editorTheme } from './editor';
 import { languageOf } from './languages';
 
@@ -139,7 +140,7 @@ export default class ChangeController extends PageController {
     model.setProperty('/state', this.text('changeLoading'));
     let change: Change;
     try {
-      const answer = await fetch(`${SERVICE}Runs(${at.id})/change()`, {
+      const answer = await session.request(`${SERVICE}Runs(${at.id})/change()`, {
         headers: { accept: 'application/json' },
       });
       if (!answer.ok) throw new Error(`${answer.status} ${answer.statusText}`);

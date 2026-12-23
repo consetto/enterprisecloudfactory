@@ -1,5 +1,6 @@
 import type { WorkItem } from '@ecf/core';
-import { beforeEach, describe, expect, it } from 'vitest';
+import cds from '@sap/cds';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { readSettledPullRequests } from '../../srv/git/pull-requests.ts';
 import {
   setGitProvider,
@@ -226,6 +227,33 @@ describe('a run as the views read it', () => {
     });
   });
 
+  it('says a failed step in the log of the installation, with the reason the run shows', async () => {
+    const warned = vi.spyOn(cds.log('runs'), 'warn');
+    try {
+      const at = await run('fail');
+      const said = warned.mock.calls
+        .filter(([text]) => text === 'a step failed')
+        .map(([, detail]) => detail as Record<string, unknown>)
+        .filter((detail) => detail.run === at.run.ID);
+      // Each failure once: the step first found no pull request, then the model did not answer.
+      expect(said.map((detail) => [detail.step, detail.attempt, detail.reason])).toEqual([
+        ['look', 1, NO_PULL_REQUEST],
+        ['look', 2, 'The model did not answer.'],
+      ]);
+      // A step that passes is no warning: of this run only the missing pull request was one.
+      const fine = await run('passed');
+      expect(
+        warned.mock.calls
+          .filter(([text]) => text === 'a step failed')
+          .map(([, detail]) => detail as Record<string, unknown>)
+          .filter((detail) => detail.run === fine.run.ID)
+          .map((detail) => detail.reason),
+      ).toEqual([NO_PULL_REQUEST]);
+    } finally {
+      warned.mockRestore();
+    }
+  });
+
   it('answers an action with the run as the views need it', async () => {
     const at = await run('fail');
     const { data } = await POST(`${RUNS}/Runs(${at.run.ID})/pause`, {}, as('developer'));
@@ -248,6 +276,8 @@ describe('the frame of the UI', () => {
   it('keeps what a person chose, per person, and refuses what does not exist', async () => {
     const at = await run('passed');
     expect(await me('auditor')).toMatchObject({ id: 'auditor', theme: 'device', project: null });
+    // Under the development sign-in no router keeps a session, so no sign-out is offered.
+    expect((await me('auditor')).signOut).toBeNull();
     const { data } = await POST(
       `${RUNS}/saveSettings`,
       { theme: 'dark', project: at.item.projectId },
@@ -535,6 +565,52 @@ describe('features and pull requests as the UI shows them', () => {
   const featurePage = async (id: string, user = 'viewer') =>
     JSON.parse((await GET(`${RUNS}/Features('${id}')/page()`, as(user))).data.value);
   const path = encodeURIComponent(CLASS);
+
+  it('counts a run for the feature itself, as its check, as activity of ECF for it', async () => {
+    const at = await run('passed');
+    // A feature no run noted: nothing was done for a requirement of it.
+    const id = `${at.item.id.slice(0, 20)}cccc${at.item.id.slice(24)}`;
+    port.put({
+      kind: 'feature',
+      id,
+      projectId: at.item.projectId,
+      type: 'CALMFEAT',
+      displayId: `6-${counter}-checked`,
+      changedAt: '2026-12-09T12:00:03.000000Z',
+      fields: { title: 'Checked only', status: 'SUCCESSFULLY_TESTED', priority: 20, tags: [] },
+    });
+    await readAllProjects(port);
+    const listed = async () => (await GET(`${RUNS}/Features('${id}')`, as('viewer'))).data;
+    expect(await listed()).toMatchObject({ ecfActivity: false, run: null, ecfState: null });
+
+    // Its check: a run for the feature, of a template without a step that notes the feature.
+    const check = `${at.run.ID.slice(0, 20)}cccc${at.run.ID.slice(24)}`;
+    await sql(
+      `INSERT INTO ecf_Runs (ID, project_ID, kind, workItem, displayId, template, revision_ID, status, stage, round, state, startedBy, startedAt)
+       SELECT '${check}', project_ID, 'feature', '${id}', '6-${counter}-checked', template, revision_ID, 'completed', stage, 1, state, 'run-engine', '2026-12-09T13:00:00.000Z'
+       FROM ecf_Runs WHERE ID = '${at.run.ID}'`,
+    );
+    try {
+      expect(await listed()).toMatchObject({
+        ecfActivity: true,
+        ecfOpen: false,
+        ecfState: 'Done',
+        run: check,
+      });
+      const inProject = { ...as('viewer'), headers: { 'ECF-Project': at.item.projectId } };
+      const found = (
+        await GET(`${RUNS}/Features?$select=ID&$filter=ecfActivity eq true`, inProject)
+      ).data.value as { ID: string }[];
+      expect(found.map((row) => row.ID)).toEqual([id]);
+      // The page of the feature keeps to the runs that work for it: the check has its own place.
+      const page = JSON.parse(
+        (await GET(`${RUNS}/Features('${id}')/page()`, as('viewer'))).data.value,
+      );
+      expect(page.standing?.run ?? null).toBeNull();
+    } finally {
+      await sql(`DELETE FROM ecf_Runs WHERE ID = '${check}'`);
+    }
+  });
 
   it('lists a feature with what ECF does for it, and shows its requirements and its code', async () => {
     const at = await run('passed');

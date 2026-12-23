@@ -9,6 +9,7 @@ import type HTML from 'sap/ui/core/HTML';
 import JSONModel from 'sap/ui/model/json/JSONModel';
 import type ResourceModel from 'sap/ui/model/resource/ResourceModel';
 import nav from '../nav';
+import session from '../session';
 import { editorOf, editorTheme } from './editor';
 import { languageOf } from './languages';
 import { isMarkdown, markdownOf } from './markdown';
@@ -219,7 +220,9 @@ export default class FeatureController extends PageController {
 
   private async read<T>(path: string): Promise<T | null> {
     try {
-      const answer = await fetch(`${SERVICE}${path}`, { headers: { accept: 'application/json' } });
+      const answer = await session.request(`${SERVICE}${path}`, {
+        headers: { accept: 'application/json' },
+      });
       if (!answer.ok) return null;
       return JSON.parse(((await answer.json()) as { value: string }).value) as T;
     } catch {

@@ -3,10 +3,18 @@
   "authenticationMethod": "route",
   "routes": [
     {
+      "source": "^/index\\.html$",
+      "target": "/index.html",
+      "service": "html5-apps-repo-rt",
+      "authenticationType": "xsuaa",
+      "cacheControl": "no-cache, no-store, must-revalidate"
+    },
+    {
       "source": "^(.*)$",
       "target": "$1",
       "service": "html5-apps-repo-rt",
-      "authenticationType": "xsuaa"
+      "authenticationType": "xsuaa",
+      "cacheControl": "no-cache"
     }
   ],
   "responseHeaders": [

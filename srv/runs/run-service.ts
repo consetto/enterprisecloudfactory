@@ -22,6 +22,7 @@ import {
 import { GitError } from '../git/repositories.ts';
 import { gitProvider, workItemPort } from '../ports.ts';
 import { readRunnerJobs } from '../runner/generation.ts';
+import { signOutAddress } from '../start-up-checks.ts';
 import { queuedTask } from '../tasks.ts';
 import { templateOfRevision } from '../templates/templates.ts';
 import { changeOfRun } from '../ui/change.ts';
@@ -106,6 +107,7 @@ export class RunService extends cds.ApplicationService {
         roles: ROLE_NAMES.filter((role) => req.user.is(role)),
         ...settings,
         project: reaches(reach, settings.project) ? settings.project : null,
+        signOut: signOutAddress(cds.env.requires.auth?.kind),
       };
     });
 

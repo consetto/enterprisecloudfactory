@@ -3,6 +3,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { describe, expect, it } from 'vitest';
+import { refusalOf, saysNoAnswer } from '../src/connection.ts';
 import { Arc1Deployment, DEPLOYMENT_TOOLS } from '../src/index.ts';
 
 type Input = Record<string, unknown>;
@@ -861,6 +862,48 @@ describe('transport requests through ARC-1', () => {
       { action: 'create', description: 'Refused', package: 'ZPROMO' },
     ]);
     await session.close();
+  });
+});
+
+describe('an SAP system that gives ARC-1 no answer', () => {
+  // As ARC-1 1.11.0 on BTP answered while the Cloud Connector was switched off.
+  const HIDDEN =
+    'ADT API error: status 503. Hint: Detailed SAP error text is hidden because ARC1_MINIMAL_ERRORS=true. Use the request ID to correlate server-side audit and SAP-native logs.';
+
+  it('is said in words, with where to look, before what ARC-1 said', async () => {
+    const { system } = arc1(() => ({ text: HIDDEN, isError: true }));
+    const session = await system.open();
+    const words =
+      'The SAP system gave ARC-1 no answer: it may be stopped, or the way to it may be closed (on SAP BTP the Cloud Connector).';
+    // A read that fails, and a change that is refused.
+    await expect(session.request('A4HK900001')).rejects.toThrow(
+      `SAPTransport failed: ${words} ARC-1 said: ADT API error: status 503.`,
+    );
+    const activated = await session.activate([{ type: 'CLAS', name: 'ZCL_PROMO' }]);
+    expect(activated.ok).toBe(false);
+    expect(activated.message).toBe(`${words} ARC-1 said: ${HIDDEN}`);
+    await session.close();
+  });
+
+  it('is told from a system that answers and refuses', () => {
+    for (const gone of [
+      HIDDEN,
+      'ADT API error: status 502 at /sap/bc/adt/cts/transportrequests',
+      'Request failed with status code 504',
+      'connect ECONNREFUSED 10.0.0.5:44300',
+      'socket hang up',
+    ]) {
+      expect(saysNoAnswer(gone), gone).toBe(true);
+    }
+    for (const answered of [
+      'ADT API error: status 404: Resource does not exist.',
+      'ADT API error: status 403: No authorization for package ZECF_T1.',
+      'ADT API error: status 500: Syntax error in line 503.',
+      'The object ZCL_503 is locked by DEVELOPER.',
+    ]) {
+      expect(saysNoAnswer(answered), answered).toBe(false);
+      expect(refusalOf(answered)).toBe(answered);
+    }
   });
 });
 

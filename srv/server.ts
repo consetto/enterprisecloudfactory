@@ -4,7 +4,7 @@
 import path from 'node:path';
 import cds from '@sap/cds';
 import { BackendAgents } from './agents/backend.ts';
-import { configuredClaude, publicUrl } from './agents/claude.ts';
+import { claudeProblem, configuredClaude, publicUrl } from './agents/claude.ts';
 import { CodeReviewExecutor } from './agents/code-review.ts';
 import { DesignExecutor } from './agents/design.ts';
 import { RequirementReviewExecutor } from './agents/requirement-review.ts';
@@ -170,6 +170,10 @@ cds.once('served', async () => {
         model: claude.model,
         endpoint: claude.endpoint,
         writesToCloudAlm: workItemPort()?.writer !== undefined,
+      });
+      // A key that the interface refuses is said at the start, not by the first step that fails.
+      void claudeProblem(claude).then((problem) => {
+        if (problem) LOG.warn('the key for the model cannot be used now', { reason: problem });
       });
     } else {
       LOG.warn('no key for a model is configured: agent steps in the backend cannot run');

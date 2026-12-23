@@ -7,7 +7,7 @@ import {
   readTeams,
   setAccess,
 } from '../access/project-access.ts';
-import { configuredClaude, publicUrl } from '../agents/claude.ts';
+import { claudeProblem, configuredClaude, publicUrl } from '../agents/claude.ts';
 import { agentsStopped, setAgentsStopped } from '../agents/settings.ts';
 import { recordAuditEvent } from '../audit/audit-store.ts';
 import { configuredGitHub } from '../git/connection.ts';
@@ -76,6 +76,8 @@ export class AdminService extends cds.ApplicationService {
         // A key file that cannot be read: start-up has said so.
       }
       const names = [...new Set([...systemNames(), ...deploymentTargetNames()])].sort();
+      // A key that is configured is not yet a key that can be used: the interface is asked.
+      const modelProblem = model ? await claudeProblem() : undefined;
       return JSON.stringify({
         cloudAlm: { connected: port !== undefined, writes: port?.writer !== undefined },
         git: { connected: git !== undefined, provider: git?.label ?? null, deliveries },
@@ -85,6 +87,8 @@ export class AdminService extends cds.ApplicationService {
           product: model?.product ?? null,
           model: model?.model ?? null,
           endpoint: model?.endpoint ?? null,
+          // Why the interface refuses the key now, in its own words; nothing of the key.
+          problem: modelProblem ?? null,
         },
         systems: names.map((name) => ({
           name,

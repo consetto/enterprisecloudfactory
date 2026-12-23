@@ -251,9 +251,36 @@ view FeatureRuns as
         r.changedAt
   };
 
-/** When the latest run for each feature started. */
+/**
+ * What ECF did for a feature, for the lists of features: the runs that work for it, and the
+ * runs for the feature itself, as the check of a tested feature. Such a run notes its feature
+ * only when its template has a step for that, and it is activity of ECF for the feature either
+ * way.
+ */
+view FeatureActivity as
+    select from FeatureRuns {
+      key run,
+      key feature,
+          status,
+          stage,
+          startedAt,
+          changedAt
+    }
+  union
+    select from Runs {
+      key ID       as run,
+      key workItem as feature,
+          status,
+          stage,
+          startedAt,
+          changedAt
+    }
+    where
+      kind = 'feature';
+
+/** When the latest activity of ECF for each feature started. */
 view LatestFeatureRunStarts as
-  select from FeatureRuns {
+  select from FeatureActivity {
     key feature,
         max(startedAt) as startedAt : Timestamp
   }

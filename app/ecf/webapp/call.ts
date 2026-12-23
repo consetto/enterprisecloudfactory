@@ -6,12 +6,17 @@
  * machine has no router and asks for none. So a call is sent as it is; when the answer says
  * that a token is required, the token is fetched and the call is sent once more.
  */
+import session from './session';
+
 const TOKEN = 'X-CSRF-Token';
 let token: string | undefined;
 
 async function fetchToken(service: string): Promise<string | undefined> {
   try {
-    const answer = await fetch(service, { method: 'HEAD', headers: { [TOKEN]: 'Fetch' } });
+    const answer = await session.request(service, {
+      method: 'HEAD',
+      headers: { [TOKEN]: 'Fetch' },
+    });
     return answer.headers.get(TOKEN) ?? undefined;
   } catch {
     return undefined;
@@ -34,7 +39,7 @@ async function problemOf(answer: Response): Promise<string | undefined> {
  */
 async function post(service: string, path: string, body: unknown = {}): Promise<Response> {
   const send = () =>
-    fetch(`${service}${path}`, {
+    session.request(`${service}${path}`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',

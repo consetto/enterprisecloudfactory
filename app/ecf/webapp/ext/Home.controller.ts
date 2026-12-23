@@ -6,6 +6,7 @@ import JSONModel from 'sap/ui/model/json/JSONModel';
 import type ResourceModel from 'sap/ui/model/resource/ResourceModel';
 import nav from '../nav';
 import scope from '../scope';
+import session from '../session';
 
 const SERVICE = '/odata/v4/run/';
 /** How often the numbers are read again while the person looks at the home page. */
@@ -78,7 +79,9 @@ export default class HomeController extends PageController {
   private async loadRoles(): Promise<void> {
     const model = this.getView()?.getModel('home') as JSONModel | undefined;
     try {
-      const answer = await fetch(`${SERVICE}me()`, { headers: { accept: 'application/json' } });
+      const answer = await session.request(`${SERVICE}me()`, {
+        headers: { accept: 'application/json' },
+      });
       if (!answer.ok) return;
       const roles = ((await answer.json()) as { roles?: string[] }).roles ?? [];
       model?.setProperty('/admin', roles.includes('SystemAdmin') || roles.includes('ProcessAdmin'));
@@ -115,7 +118,9 @@ export default class HomeController extends PageController {
     const model = this.getView()?.getModel('home') as JSONModel | undefined;
     if (!model) return;
     try {
-      const answer = await fetch(`${SERVICE}overview()`, { headers: scope.fetchHeaders() });
+      const answer = await session.request(`${SERVICE}overview()`, {
+        headers: scope.fetchHeaders(),
+      });
       if (!answer.ok) return;
       const numbers = (await answer.json()) as Overview;
       model.setData({

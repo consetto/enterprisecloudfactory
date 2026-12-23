@@ -36,6 +36,20 @@ export function isDevelopmentSignIn(authKind: string | undefined): boolean {
   return authKind === undefined || DEVELOPMENT_SIGN_IN.has(authKind);
 }
 
+/**
+ * The address of the application router that ends a session (`logout` in
+ * `deploy/router/xs-app.json`).
+ */
+export const SIGN_OUT = '/sign-out';
+
+/**
+ * Where a person ends their session: at the router that keeps it. Under the development sign-in
+ * there is no router and no session, so there is nothing to offer.
+ */
+export function signOutAddress(authKind: string | undefined): string | null {
+  return isDevelopmentSignIn(authKind) ? null : SIGN_OUT;
+}
+
 /** What says that a request came through a proxy, and so from another machine. */
 const FORWARDED = ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-real-ip'] as const;
 

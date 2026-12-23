@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
+import { SIGN_OUT } from '../../srv/start-up-checks.ts';
 import { SYSTEM_TAG } from '../../srv/systems/connection.ts';
 import { UI_POLICY } from '../../srv/ui/static.ts';
 
@@ -16,8 +17,10 @@ interface Route {
   destination?: string;
   service?: string;
   target?: string;
+  localDir?: string;
   authenticationType?: string;
   csrfProtection?: boolean;
+  cacheControl?: string;
 }
 
 describe('the application router on BTP (architecture, sections 5.1 and 8.1)', () => {
@@ -25,6 +28,7 @@ describe('the application router on BTP (architecture, sections 5.1 and 8.1)', (
     authenticationMethod: string;
     responseHeaders: { name: string; value: string }[];
     routes: Route[];
+    logout: Record<string, unknown>;
   };
   const routeFor = (address: string) =>
     router.routes.find((route) => new RegExp(route.source).test(address));
@@ -61,7 +65,7 @@ describe('the application router on BTP (architecture, sections 5.1 and 8.1)', (
     });
   });
 
-  it('has one address without a sign-in: the deliveries of the git provider, which carry a signature', () => {
+  it('has two addresses without a sign-in: the deliveries of the git provider, which carry a signature, and the page for who signed out', () => {
     const open = router.routes.filter((route) => route.authenticationType !== 'xsuaa');
     expect(open).toEqual([
       {
@@ -70,16 +74,73 @@ describe('the application router on BTP (architecture, sections 5.1 and 8.1)', (
         authenticationType: 'none',
         csrfProtection: false,
       },
+      // A file of the router itself: it reaches no backend and shows nothing of ECF.
+      {
+        source: '^/signed-out\\.html$',
+        localDir: 'static',
+        authenticationType: 'none',
+        cacheControl: 'no-cache, no-store, must-revalidate',
+      },
     ]);
     expect(routeFor('/webhooks/github/other')).toBeUndefined();
+    expect(routeFor('/signed-out.html/other')).toBeUndefined();
+    const page = readFileSync(path.join(root, 'deploy/router/static/signed-out.html'), 'utf8');
+    // The policy of the pages allows no script in a page, and this one has none.
+    expect(page).not.toMatch(/<script|\son[a-z]+=|javascript:/i);
+    expect(page).toContain('href="/"');
+  });
+
+  it('ends a session only for a request with the token of that session, and says where a person lands then', () => {
+    expect(router.logout).toEqual({
+      // The address the backend tells the UI.
+      logoutEndpoint: SIGN_OUT,
+      logoutPage: '/signed-out.html',
+      logoutMethod: 'POST',
+      csrfProtection: true,
+    });
+    // The identity service sends a person only to addresses it was told: the page is one.
+    const mta = readFileSync(path.join(root, 'mta.yaml'), 'utf8');
+    expect(mta).toMatch(/- https:\/\/\$\{ecf-host\}\.\$\{default-domain\}\/signed-out\.html\n/);
+    // Neither address is looked for as an application in the HTML5 repository.
+    const own = JSON.parse(
+      /DIRECT_ROUTING_URI_PATTERNS: '(.*)'/.exec(mta)?.[1] ?? '[]',
+    ) as string[];
+    expect(own).toEqual(expect.arrayContaining(['sign-out', 'signed-out.html']));
+  });
+
+  it('lets no browser keep the page beyond the session, and none use a file without asking', () => {
+    // The page a browser kept is shown without a sign-in, and then has nothing to show.
+    const none = 'no-cache, no-store, must-revalidate';
+    expect(routeFor('/ui/index.html')).toMatchObject({
+      target: '/ecfui/index.html',
+      authenticationType: 'xsuaa',
+      cacheControl: none,
+    });
+    expect(routeFor('/ui/Component-preload.js')?.cacheControl).toBe('no-cache');
+    // The same under the application's own routes.
+    const own = json('app/ecf/webapp/xs-app.json').routes as Route[];
+    const ownFor = (address: string) => own.find((route) => new RegExp(route.source).test(address));
+    expect(ownFor('/index.html')).toMatchObject({
+      authenticationType: 'xsuaa',
+      cacheControl: none,
+    });
+    expect(ownFor('/manifest.json')).toMatchObject({
+      authenticationType: 'xsuaa',
+      cacheControl: 'no-cache',
+    });
   });
 
   it('takes the UI from the HTML5 application repository, under the address the backend links to', () => {
     const manifest = json('app/ecf/webapp/manifest.json') as { 'sap.app': { id: string } };
     const name = manifest['sap.app'].id.replaceAll('.', '');
-    expect(routeFor('/ui/index.html')).toMatchObject({
+    expect(routeFor('/ui/manifest.json')).toMatchObject({
       service: 'html5-apps-repo-rt',
       target: `/${name}/$1`,
+      authenticationType: 'xsuaa',
+    });
+    expect(routeFor('/ui/index.html')).toMatchObject({
+      service: 'html5-apps-repo-rt',
+      target: `/${name}/index.html`,
       authenticationType: 'xsuaa',
     });
     // Nothing else reaches the backend: not its health check, not what it serves in development.

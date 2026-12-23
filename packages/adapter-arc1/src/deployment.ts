@@ -40,7 +40,10 @@ import {
   type Arc1Connection,
   checkConnection,
   connect,
+  NO_ANSWER_SAID,
   reasonOf,
+  refusalOf,
+  saysNoAnswer,
   saysNotFound,
 } from './connection.ts';
 
@@ -110,6 +113,10 @@ export function jsonOf(answer: string): unknown {
 }
 
 const said = (answer: string) => answer.trim().slice(0, MESSAGE_LENGTH);
+
+/** What ARC-1 said to a call it refused: that the system gave no answer comes first, in words. */
+const refused = (answer: string) =>
+  saysNoAnswer(answer) ? `${NO_ANSWER_SAID} ARC-1 said: ${said(answer)}` : said(answer);
 
 /** The part of an object a position in ARC-1's answer points into. */
 function partOf(uri: unknown): Part | undefined {
@@ -311,7 +318,7 @@ class Arc1Session implements AbapSession {
   /** @throws When the system could not be asked. */
   private async read(tool: string, input: Record<string, unknown>): Promise<string> {
     const answer = await this.call(tool, input, READ_TIMEOUT_MS);
-    if (answer.failed) throw new Error(`${tool} failed: ${reasonOf(answer.text)}`);
+    if (answer.failed) throw new Error(`${tool} failed: ${refusalOf(answer.text)}`);
     return answer.text;
   }
 
@@ -319,7 +326,7 @@ class Arc1Session implements AbapSession {
   private async change(tool: string, input: Record<string, unknown>): Promise<Outcome> {
     try {
       const answer = await this.call(tool, input, WRITE_TIMEOUT_MS);
-      return answer.failed ? { ok: false, message: said(answer.text) } : { ok: true };
+      return answer.failed ? { ok: false, message: refused(answer.text) } : { ok: true };
     } catch (error) {
       return { ok: false, message: `The call did not return: ${reasonOf(error)}`, unknown: true };
     }
@@ -385,7 +392,9 @@ class Arc1Session implements AbapSession {
     if (answer.failed) {
       // Only a part that is not there has no source. A read that failed says nothing about it.
       if (saysNotFound(answer.text)) return null;
-      throw new Error(`Reading ${ref.type} ${ref.name} (${part}) failed: ${reasonOf(answer.text)}`);
+      throw new Error(
+        `Reading ${ref.type} ${ref.name} (${part}) failed: ${refusalOf(answer.text)}`,
+      );
     }
     const source = (jsonOf(answer.text) as Json).source;
     return typeof source === 'string' ? source : null;
@@ -505,7 +514,7 @@ class Arc1Session implements AbapSession {
     );
     if (answer.failed) {
       if (saysNotFound(answer.text)) return null;
-      throw new Error(`Reading the settings of ${table.name} failed: ${reasonOf(answer.text)}`);
+      throw new Error(`Reading the settings of ${table.name} failed: ${refusalOf(answer.text)}`);
     }
     const source = (jsonOf(answer.text) as Json).source as Json | undefined;
     const buffering = source?.buffering as Json | undefined;
@@ -573,7 +582,11 @@ class Arc1Session implements AbapSession {
         message: (match[4] ?? match[3] ?? '').slice(0, MESSAGE_LENGTH),
       });
     }
-    return { ok: !answer.failed, message: said(answer.text), objects };
+    return {
+      ok: !answer.failed,
+      message: answer.failed ? refused(answer.text) : said(answer.text),
+      objects,
+    };
   }
 
   delete(ref: ObjectRef, options: WriteOptions): Promise<Outcome> {
@@ -635,7 +648,7 @@ class Arc1Session implements AbapSession {
     const answer = await this.call('SAPTransport', { action: 'get', id }, READ_TIMEOUT_MS);
     if (answer.failed) {
       if (saysNotFound(answer.text)) return null;
-      throw new Error(`SAPTransport failed: ${reasonOf(answer.text)}`);
+      throw new Error(`SAPTransport failed: ${refusalOf(answer.text)}`);
     }
     const row = jsonOf(answer.text) as Json;
     const tasks = list(row.tasks);
@@ -694,7 +707,7 @@ class Arc1Session implements AbapSession {
     } catch (error) {
       return { ok: false, message: `The call did not return: ${reasonOf(error)}` };
     }
-    if (answer.failed) return { ok: false, message: said(answer.text) };
+    if (answer.failed) return { ok: false, message: refused(answer.text) };
     const id = /Created transport request:\s*([A-Z0-9]+)/i.exec(answer.text)?.[1];
     const created = id ? await this.request(id) : null;
     if (!created) {
@@ -763,7 +776,8 @@ class Arc1Session implements AbapSession {
       { action: 'unittest', type: ref.type, name: ref.name, resultFormat: 'structured' },
       CHECK_TIMEOUT_MS,
     );
-    if (answer.failed) throw new Error(`The unit tests could not be run: ${reasonOf(answer.text)}`);
+    if (answer.failed)
+      throw new Error(`The unit tests could not be run: ${refusalOf(answer.text)}`);
     const result = jsonOf(answer.text) as Json;
     const findings: Finding[] = [];
     const alertOf = (alert: Json, where: string): Finding => {
@@ -828,7 +842,7 @@ class Arc1Session implements AbapSession {
       },
       CHECK_TIMEOUT_MS,
     );
-    if (answer.failed) throw new Error(`The ATC could not be run: ${reasonOf(answer.text)}`);
+    if (answer.failed) throw new Error(`The ATC could not be run: ${refusalOf(answer.text)}`);
     const result = jsonOf(answer.text) as Json;
     const findings: Finding[] = list(result.findings).map((finding) => {
       const priority = number(finding, 'priority');

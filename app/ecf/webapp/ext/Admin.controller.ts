@@ -24,6 +24,7 @@ import type ResourceModel from 'sap/ui/model/resource/ResourceModel';
 import call from '../call';
 import nav from '../nav';
 import plain from '../plain';
+import session from '../session';
 
 const RUN = '/odata/v4/run/';
 const ADMIN = '/odata/v4/admin/';
@@ -86,6 +87,8 @@ interface Installation {
     product: string | null;
     model: string | null;
     endpoint: string | null;
+    /** Why the interface refuses the key now, or nothing. */
+    problem?: string | null;
   };
   systems: { name: string; reads: boolean; deploysAs: string | null }[];
   address: string | null;
@@ -180,7 +183,9 @@ export default class AdminController extends PageController {
   }
 
   private async read<T>(service: string, path: string): Promise<T> {
-    const answer = await fetch(`${service}${path}`, { headers: { accept: 'application/json' } });
+    const answer = await session.request(`${service}${path}`, {
+      headers: { accept: 'application/json' },
+    });
     if (!answer.ok) throw new Error((await call.problemOf(answer)) ?? String(answer.status));
     return (await answer.json()) as T;
   }
@@ -351,12 +356,17 @@ export default class AdminController extends PageController {
             )
           : this.text('adminGitMissing'),
       ),
+      // A key that is configured and refused is as good as none: the row says so, and why.
       row(
         this.text('adminModel'),
-        model.connected,
-        model.connected
-          ? [model.product, model.model, model.endpoint].filter((part) => part).join(', ')
-          : this.text('adminModelMissing'),
+        model.connected && !model.problem,
+        model.problem
+          ? this.text('adminModelRefused', model.problem)
+          : model.connected
+            ? [model.product, model.model, model.endpoint].filter((part) => part).join(', ')
+            : this.text('adminModelMissing'),
+        false,
+        model.problem ? ['adminConnected', 'adminNotUsable'] : undefined,
       ),
       ...systems.map((system) =>
         row(

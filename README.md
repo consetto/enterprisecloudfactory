@@ -178,8 +178,8 @@ The pages stay empty until ECF is connected to a Cloud ALM tenant. To do real wo
 [Connecting ECF to your systems](docs/setup.md) goes through them one at a time, starting with
 the smallest template. Use test systems.
 
-To run ECF for a team, see [Installing on SAP BTP](docs/installation-btp.md). That guide is
-written, but nobody has installed ECF from it yet.
+To run ECF for a team, see [Installing on SAP BTP](docs/installation-btp.md). ECF was installed
+that way once, for a test landscape; the guide says what was tried there and what was not.
 
 ## Status and roadmap
 

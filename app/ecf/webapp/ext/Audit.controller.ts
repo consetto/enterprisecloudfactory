@@ -15,6 +15,7 @@ import type ResourceModel from 'sap/ui/model/resource/ResourceModel';
 import call from '../call';
 import nav from '../nav';
 import plain from '../plain';
+import session from '../session';
 
 const RUN = '/odata/v4/run/';
 const AUDIT = '/odata/v4/audit/';
@@ -117,7 +118,9 @@ export default class AuditController extends PageController {
   }
 
   private async read<T>(service: string, path: string): Promise<T> {
-    const answer = await fetch(`${service}${path}`, { headers: { accept: 'application/json' } });
+    const answer = await session.request(`${service}${path}`, {
+      headers: { accept: 'application/json' },
+    });
     if (!answer.ok) throw new Error((await call.problemOf(answer)) ?? String(answer.status));
     return (await answer.json()) as T;
   }

@@ -60,7 +60,7 @@ describe('the backend as a platform runs it', () => {
           clientSecret: 's',
         }),
         provided('ecf-github', { appId: '42', privateKey: 'key', webhookSecret: 'w' }),
-        provided('ecf-model', { apiKey: 'k' }),
+        provided('ecf-model', { apiKey: 'k', workspaceId: 'wrkspc_1' }),
         // A service of another name is nobody's connection.
         provided('something-else', { apiKey: 'other' }),
       ],
@@ -80,7 +80,8 @@ describe('the backend as a platform runs it', () => {
       clientSecret: 's',
     });
     expect(bound.github).toEqual({ appId: '42', privateKey: 'key', webhookSecret: 'w' });
-    expect(bound.claude).toEqual({ apiKey: 'k' });
+    // The workspace of the key is beside the key.
+    expect(bound.claude).toEqual({ apiKey: 'k', workspaceId: 'wrkspc_1' });
     // Without a binding there is no connection, and none is made up.
     expect(production.connections).toEqual({ cloudAlm: null, github: null, claude: null });
   });

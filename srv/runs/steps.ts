@@ -104,7 +104,9 @@ export async function reportStepResult(
    */
   together?: () => Promise<void>,
 ): Promise<Applied & { taken: boolean }> {
-  return cds.tx(async () => {
+  /** A step that failed, for the log: said once its record is written. */
+  let failure: Record<string, unknown> | undefined;
+  const reported = await cds.tx(async (): Promise<Applied & { taken: boolean }> => {
     const { SELECT, UPDATE } = cds.ql;
     const found = (await SELECT.one.from(STEPS).columns('run_ID').where({ ID: executionId })) as
       | { run_ID: string }
@@ -147,8 +149,15 @@ export async function reportStepResult(
       event: { type: 'step-finished', ...at(row), result: final },
       actor,
     });
+    if (final.outcome === 'failed') {
+      failure = { run: row.run_ID, ...at(row), executionId, reason: final.reason.slice(0, 1000) };
+    }
     return { taken: applied.ignored === undefined, ...applied };
   });
+  // Who operates the installation reads the log, not the runs: a step that failed is said
+  // there too, with the reason the run shows.
+  if (failure) LOG.warn('a step failed', failure);
+  return reported;
 }
 
 /** Tells the run that an execution is lost or overdue, when it still is open. */

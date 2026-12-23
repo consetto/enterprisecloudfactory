@@ -118,7 +118,7 @@ modules:
     properties:
       # These first parts of an address are routes of the router itself, never the name of an
       # application in the HTML5 repository: the router does not look there for them.
-      DIRECT_ROUTING_URI_PATTERNS: '["ui", "odata", "runs", "webhooks"]'
+      DIRECT_ROUTING_URI_PATTERNS: '["ui", "odata", "runs", "webhooks", "sign-out", "signed-out.html"]'
     build-parameters:
       ignore:
         - default-env*.json
@@ -164,6 +164,8 @@ resources:
         oauth2-configuration:
           redirect-uris:
             - https://${ecf-host}.${default-domain}/login/callback
+            # Where the identity service sends a person who signed out.
+            - https://${ecf-host}.${default-domain}/signed-out.html
         role-collections:
           - name: "ECF Viewer (${space})"
             description: Sees runs, results and findings

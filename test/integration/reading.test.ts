@@ -66,7 +66,7 @@ describe('the overview of the installation, for the page of the system admin', (
       // The stand-in for Cloud ALM of this file writes; no git provider, model or system is set.
       cloudAlm: { connected: true, writes: true },
       git: { connected: false, provider: null, deliveries: false },
-      model: { connected: false, product: null, model: null, endpoint: null },
+      model: { connected: false, product: null, model: null, endpoint: null, problem: null },
       systems: [],
       address: null,
       agentsStopped: false,

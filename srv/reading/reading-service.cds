@@ -64,9 +64,9 @@ service AdminService {
 
   /**
    * What this installation is connected to, as JSON, for the page of the system admin: Cloud
-   * ALM and whether ECF writes there, the git provider, the model, the SAP systems with what ECF
-   * may do in each, the address people reach ECF at, and whether agents are stopped. No key and
-   * no address of a system is in it.
+   * ALM and whether ECF writes there, the git provider, the model and why its key cannot be used
+   * now, the SAP systems with what ECF may do in each, the address people reach ECF at, and
+   * whether agents are stopped. No key and no address of a system is in it.
    */
   function installation() returns LargeString;
 

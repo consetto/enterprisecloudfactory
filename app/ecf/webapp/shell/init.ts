@@ -25,10 +25,12 @@ import DateFormat from 'sap/ui/core/format/DateFormat';
 import Item from 'sap/ui/core/Item';
 import Theming from 'sap/ui/core/Theming';
 import type ODataModel from 'sap/ui/model/odata/v4/ODataModel';
+import type { ODataModel$DataReceivedEvent } from 'sap/ui/model/odata/v4/ODataModel';
 import call from '../call';
 import nav from '../nav';
 import plain from '../plain';
 import scope from '../scope';
+import session from '../session';
 
 /**
  * The frame of the application (requirements UI-03, UI-06, D58; architecture, section 7.17):
@@ -66,6 +68,8 @@ interface Me {
   notifyWaiting?: boolean;
   notifyFailed?: boolean;
   notifyDue?: boolean;
+  /** The address that ends the session, where the installation has one. */
+  signOut?: string | null;
 }
 
 /** A notification, as the backend returns it (`notifications()`). */
@@ -134,7 +138,9 @@ device.addEventListener('change', () => {
 
 async function json<T>(path: string): Promise<T | null> {
   try {
-    const answer = await fetch(`${SERVICE}${path}`, { headers: { accept: 'application/json' } });
+    const answer = await session.request(`${SERVICE}${path}`, {
+      headers: { accept: 'application/json' },
+    });
     return answer.ok ? ((await answer.json()) as T) : null;
   } catch {
     return null;
@@ -206,6 +212,14 @@ async function start(): Promise<void> {
     settings: { id: 'ecf.ui' },
     componentCreated: (event) => {
       component = event.getParameter('component');
+      // A list that is refused because the session has ended leads to the sign-in, as every
+      // other call does.
+      (component?.getModel() as ODataModel | undefined)?.attachDataReceived(
+        (received: ODataModel$DataReceivedEvent) => {
+          const error = received.getParameter('error') as { status?: number } | undefined;
+          if (error?.status === 401) session.signIn();
+        },
+      );
     },
   });
 
@@ -423,6 +437,11 @@ async function start(): Promise<void> {
   window.setInterval(() => {
     if (!document.hidden && !notes.isOpen()) void loadNotes();
   }, NOTES_EVERY_MS);
+  // A person who comes back to the page after their session has ended is signed in again at
+  // once, not at their first click: the notifications are read, and a refusal loads the page.
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && !notes.isOpen()) void loadNotes();
+  });
 
   // The person who is signed in: their menu holds the settings, as in Cloud ALM.
   const id = me?.id ?? '';
@@ -466,6 +485,22 @@ async function start(): Promise<void> {
               about.open();
             },
           }),
+          // Only where a router keeps the session: a developer machine has none to end.
+          ...(me?.signOut
+            ? [
+                new StandardListItem({
+                  title: text('signOut'),
+                  icon: 'sap-icon://log',
+                  type: 'Active',
+                  press: () => {
+                    menu.close();
+                    void session.signOut(me.signOut as string, SERVICE).then((left) => {
+                      if (left === false) MessageToast.show(text('signOutFailed'));
+                    });
+                  },
+                }),
+              ]
+            : []),
         ],
       }),
     ],

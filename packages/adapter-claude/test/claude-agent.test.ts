@@ -228,6 +228,28 @@ describe('the Claude agent', () => {
     ).toMatchObject({ model: 'claude-sonnet-5-5', endpoint: 'https://gateway.example' });
   });
 
+  it('says whether the interface takes its requests, with one request that costs nothing', async () => {
+    const fine = endpoint();
+    expect(await agent(fine, { workspaceId: 'wrkspc_01AbC' }).check()).toBeUndefined();
+    // One request, of the kind every task begins with, for the model of the installation.
+    expect(fine.sent.map((s) => s.path)).toEqual(['/v1/messages/count_tokens']);
+    expect(fine.sent[0]?.body.model).toBe(agent(fine).model);
+    expect(fine.sent[0]?.headers.get('anthropic-workspace-id')).toBe('wrkspc_01AbC');
+
+    // What the interface refuses is said, once: nothing is sent again, and nothing of the key.
+    const refused = endpoint({ countFaults: [{ status: 400 }, { status: 400 }] });
+    const reason = await agent(refused).check();
+    // In the words of the interface, not in the frame they came in.
+    expect(reason).toBe('The Claude API answered 400: Overloaded (request req_test_1)');
+    expect(reason).not.toContain(KEY);
+    expect(refused.sent).toHaveLength(1);
+    expect(refused.waited).toEqual([]);
+
+    // No connection is a reason too, not an error of the caller.
+    const away = endpoint({ countFaults: [{ connection: 'ECONNREFUSED' }] });
+    expect(await agent(away).check()).toMatch(/connection/i);
+  });
+
   it('names the workspace in every request when the settings give one', async () => {
     const fake = endpoint();
     await agent(fake, { workspaceId: ' wrkspc_01AbC-x ' }).run(task());

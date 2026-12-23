@@ -25,6 +25,31 @@ export function reasonOf(error: unknown): string {
   return message.replace(/\s+/g, ' ').slice(0, 300);
 }
 
+/**
+ * What ARC-1 says when the SAP system gave it no answer at all: the status of a gateway before
+ * the system, as the connectivity of a platform answers for a Cloud Connector that is not
+ * connected, or no connection.
+ */
+const NO_ANSWER =
+  /\bstatus(?: code)?:? ?(?:502|503|504)\b|\b(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EHOSTUNREACH)\b|socket hang up/i;
+
+/** Whether a failure ARC-1 reports says that the SAP system gave it no answer. */
+export const saysNoAnswer = (answer: string): boolean => NO_ANSWER.test(answer);
+
+/** That the SAP system gave no answer, in the words of ECF, with what a person can look at. */
+export const NO_ANSWER_SAID =
+  'The SAP system gave ARC-1 no answer: it may be stopped, or the way to it may be closed (on SAP BTP the Cloud Connector).';
+
+/**
+ * What ARC-1 answered to a call it could not carry out, as one line for a record. ARC-1 hides
+ * the text of the system where it is told to, and what is left then is a status: that a system
+ * gave no answer is said first in words, with what ARC-1 said after it.
+ */
+export function refusalOf(answer: string, length = 300): string {
+  const line = answer.replace(/\s+/g, ' ').trim().slice(0, length);
+  return saysNoAnswer(line) ? `${NO_ANSWER_SAID} ARC-1 said: ${line}` : line;
+}
+
 /** @throws When the connection is one ECF does not open. */
 export function checkConnection(connection: Arc1Connection): void {
   if (!/^[\w .-]{1,40}$/.test(connection.label)) {

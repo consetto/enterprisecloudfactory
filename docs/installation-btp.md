@@ -4,11 +4,13 @@ This guide installs ECF in a Cloud Foundry space of an SAP BTP subaccount, with 
 for the SAP systems. It is written for the person who operates the installation. Working on ECF
 itself, on a developer machine, is described in [Working on ECF](development.md).
 
-> **How far this guide is tried.** No step of it was carried out on BTP yet. The
-> archive builds, the backend starts from it on a developer machine under the conditions of the
-> platform's build, and the details were checked against SAP's documentation on 2026-12-11.
-> ARC-1's part follows ARC-1's own guide and was not tried by us either. Expect corrections
-> after the first installation.
+> **How far this guide is tried.** ECF was installed this way once, on 2026-12-23: in a Cloud
+> Foundry space of the region eu10, with ARC-1 1.11.0 and one on-premise ABAP system behind a
+> Cloud Connector. A requirement then ran from Cloud ALM to a transport request in that system,
+> and a tested feature was checked. Not tried there: the webhook of step 2, a system that needs
+> no Cloud Connector, the environment `ecf-agent` of step 7 (the repository of the trial holds
+> the key as a secret of the repository), and an update of a running installation. Expect
+> corrections in those places.
 
 ## 1. What gets installed
 
@@ -97,12 +99,19 @@ outside every repository and pass `-p /path/to/file.json`; delete the file after
 
 ## 5. Step 3: the model key
 
-    cf create-user-provided-service ecf-model -p '{ "apiKey": "<key>" }'
+    cf create-user-provided-service ecf-model -p '{ "apiKey": "<key>", "workspaceId": "<id>" }'
 
 This key pays for the agents that run in the backend: the requirement review, the design, the
 code review. The agent that writes code runs in a job at GitHub and takes its key from a secret
 of the repository (step 7). Without the service the backend starts, and a template with such a
 step cannot be activated.
+
+`workspaceId` is needed for a key that is scoped to the organisation and not to one workspace:
+the model provider then refuses every request that names no workspace. The id (`wrkspc_...`) is
+in the column "ID" of the page "Workspaces" of the Claude Console. Leave it out for a key of one
+workspace. A key that is there and cannot be used does not stop the start of the backend: the
+page "Administration" shows the model as "Not usable" with what the provider said, and the log
+says so at the start.
 
 ## 6. Step 4: ARC-1 for each SAP system
 
@@ -112,11 +121,17 @@ done. Install one ARC-1 per SAP system, in the same space, at the version ECF wa
 **1.11.0**. ARC-1 has its own guide for BTP (`docs_page/btp-cloud-foundry-deployment.md` in its
 repository); this step says what ECF needs of it.
 
-1. **Cloud Connector.** Map the SAP system to a virtual host, and expose the path `/sap/bc/adt`
-   with all sub-paths. Nothing else is needed.
+1. **Cloud Connector.** Connect it to the subaccount, map the SAP system to a virtual host, and
+   expose the path `/sap/bc/adt` with all sub-paths. Nothing else is needed. The region the
+   Cloud Connector asks for is that of the subaccount without a number, for example
+   `cf.eu10.hana.ondemand.com`, also where the API endpoint of Cloud Foundry has one
+   (`api.cf.eu10-005.hana.ondemand.com`); with the number the sign-in fails.
 2. **Destination.** In the subaccount, create a destination to the virtual host, with
    `ProxyType: OnPremise`, basic authentication and the technical user of the system. ARC-1's
-   example `examples/btp/single-basic/basic.destination.json` shows the fields.
+   example `examples/btp/single-basic/basic.destination.json` shows the fields. The cockpit
+   imports a destination only from a file that ends in `.json` or `.properties`. "Check
+   Connection" in the cockpit then says whether the system is reached through the Cloud
+   Connector.
 3. **Deploy ARC-1.** In a checkout of ARC-1 at the tag `v1.11.0`, copy
    `examples/btp/single-basic/profile.mtaext` to `mta-overrides.mtaext` and set in it:
 
@@ -156,6 +171,13 @@ repository); this step says what ECF needs of it.
 
 The route of ARC-1 is public, as every route of the shared domain is: it is protected by the keys.
 ARC-1 can also limit the addresses that may call it (`ARC1_ALLOWED_CLIENT_IPS`).
+
+ARC-1's deployment creates role collections of its own ("ARC-1 ..."). ECF does not need them: it
+calls ARC-1 with the keys, not as a person.
+
+When a step later says that the SAP system gave ARC-1 no answer, the system is stopped or the
+way to it is closed: look at the Cloud Connector first (is it connected to the subaccount, is
+the system mapped and reachable), then at the destination.
 
 ## 7. Step 5: build and deploy ECF
 
@@ -198,8 +220,10 @@ What the deployment sets up, for a look when something fails:
 
 ## 8. Step 6: who may do what
 
-The deployment creates one role collection per role. Assign them in the BTP cockpit (Security,
-Role Collections) to the people, or map them to groups of your identity provider.
+The deployment creates one role collection per role, with the space in its name, as
+"ECF Viewer (<space>)". Assign them in the BTP cockpit to the people, or map them to groups of
+your identity provider. They are in the subaccount (Security, Role Collections), not in the
+global account.
 
 | Role collection | For whom |
 | --- | --- |
@@ -210,6 +234,9 @@ Role Collections) to the people, or map them to groups of your identity provider
 | ECF Process Admin | Who activates process templates |
 | ECF System Admin | Who connects projects, repositories and systems, and holds the switch that stops all agents |
 | ECF Auditor | Who reads the audit record and has it verified |
+
+A session keeps the roles it began with. A person who gets a role while signed in signs out and
+in again: the menu behind their initials, at the top right, has "Sign out".
 
 A person with several tasks gets several collections: in a small team the same person can be
 requirement engineer, developer and reviewer. Every collection but the auditor's includes the
@@ -241,7 +268,9 @@ per project, on that page.
 3. **Connect the repository**: in the row of the project, the menu at the right, "Repository".
    Give the repository as `owner/name` and the branch that pull requests go to. The branch must
    be protected: a pull request and at least one approval before a merge. The page says what it
-   found.
+   found. For a private repository on GitHub's free plan GitHub refuses the question (403): the
+   protection is not part of that plan. ECF then notes that it could not verify the protection,
+   and a template can still be activated; such a repository is for a trial only.
 4. **Name the SAP systems** of the project in the same menu, "SAP systems": the development
    system and, where the project has one, the sandbox.
 5. **Say who the reviewers are at GitHub** with "Add account". ECF counts an approval in a pull
@@ -258,7 +287,22 @@ per project, on that page.
 7. **Activate a process template** as a process admin: in the row of the project, "Process
    template". Choose the template, for example `abap-feature`, and press "Check". ECF checks the
    template against the installation and says what is missing: a system, a key, a pipeline, the
-   protection of the branch. Then "Activate".
+   protection of the branch. Then "Activate". One template is active per kind of work item:
+   deactivate the one for requirements before you activate another.
+
+**A team of one or two.** The delivered templates count an approval in a pull request only from
+a reviewer who did not write a commit of it, did not start the run or the stage, and does not
+answer for it. Where the same person starts the stages and approves, no approval counts and the
+run waits. Such a team copies the template into the repository (`.ecf/templates/<name>/`) and
+adds `separation: author` to the approvals in pull requests. Then only the author of the pull
+request is left out, which for the pull requests ECF opens is ECF's App.
+
+**The check of a tested feature.** With the template `feature-check` active, ECF checks a
+feature when it is set to "Successfully Tested" in Cloud ALM. It finds the transport requests of
+the feature in Cloud ALM, and those it created itself when it delivered the feature. A feature
+that was built before ECF was there, with a transport request that Cloud ALM does not name, has
+none of both: the check then says that it has nothing to check. A developer opens the run,
+chooses "Name the transport request", and runs the step again.
 
 ## 10. Step 8: check the installation
 
@@ -266,7 +310,8 @@ per project, on that page.
    database is deployed completely.
 2. `https://<address of ECF>/` asks you to sign in and then shows the home page.
 3. The page "Administration" shows the project with a time of the last reading and no error, and
-   every connection as connected.
+   every connection as connected. For the model that means more than a key that is there: ECF
+   has asked the provider, with a request that costs nothing, whether it takes the key.
 4. In Cloud ALM, set a requirement of the project to "Ready for Approval". Within two minutes ECF
    shows a run for it, and a little later the requirement carries the review as a comment.
 5. As an auditor, open the tile **Audit record** and press "Verify now": the record is intact, and
@@ -280,7 +325,8 @@ and does not work against this installation.
 | Task | How |
 | --- | --- |
 | Update ECF | Check out the new version, `mbt build`, `cf deploy` as in step 5. The deployment stops the backend briefly, brings the database up to date, and starts it again. Runs in flight go on: they are rows in the database |
-| Read the log | `cf logs ecf-srv --recent`. One JSON object per line |
+| Read the log | `cf logs ecf-srv --recent`. One JSON object per line. A step that failed is a warning there (`a step failed`), with the run, the step and the reason the run shows |
+| A person sees an empty page, or is asked to sign in | Their session ended: after 60 minutes without a call, or when the application router was restarted. The page signs in again by itself; "Sign out" in the menu of the person ends a session on purpose |
 | Replace a key | `cf update-user-provided-service <service> -p ...`, then `cf restage ecf-srv`. For a key of ARC-1 change it at ARC-1 first, with the old and the new key side by side |
 | Stop all agents at once | The page "Administration", "Stop all agents"; "Allow agents again" lifts it. No agent step starts, and the jobs of agents that run in the pipeline are ended at GitHub. Every use is in the audit record |
 | Let a run cost more | A step says that the run has reached its cost limit. A process admin opens the run and chooses "Raise the cost limit"; whoever steers the run then runs the step again. The limit comes from the template, or from the setting `ecf.runs.costLimit` (US dollars) for a template that names none |

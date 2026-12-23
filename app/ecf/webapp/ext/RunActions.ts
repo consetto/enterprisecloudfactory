@@ -3,11 +3,14 @@ import type ExtensionAPI from 'sap/fe/templates/ObjectPage/ExtensionAPI';
 import MessageBox from 'sap/m/MessageBox';
 import type Context from 'sap/ui/model/odata/v4/Context';
 import type ResourceModel from 'sap/ui/model/resource/ResourceModel';
+import session from '../session';
 
 const SERVICE = '/odata/v4/run/';
 
 async function read<T>(path: string): Promise<T> {
-  const answer = await fetch(`${SERVICE}${path}`, { headers: { accept: 'application/json' } });
+  const answer = await session.request(`${SERVICE}${path}`, {
+    headers: { accept: 'application/json' },
+  });
   const body = (await answer.json()) as T & { error?: { message?: string } };
   if (!answer.ok) throw new Error(body.error?.message ?? String(answer.status));
   return body;

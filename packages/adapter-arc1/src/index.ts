@@ -20,6 +20,7 @@ import {
   checkConnection,
   connect,
   reasonOf,
+  refusalOf,
   saysNotFound,
 } from './connection.ts';
 
@@ -149,9 +150,7 @@ export class Arc1System implements SystemPort {
       if (result.isError === true) {
         // ARC-1 answers a read of what is not there as an error that says so.
         if (saysNotFound(answer)) return null;
-        throw new Error(
-          `Reading ${object.type} ${object.name} failed: ${answer.replace(/\s+/g, ' ').slice(0, 300)}`,
-        );
+        throw new Error(`Reading ${object.type} ${object.name} failed: ${refusalOf(answer)}`);
       }
       const read = (jsonOf(answer) as { source?: unknown } | null)?.source;
       return typeof read === 'string' ? read : null;

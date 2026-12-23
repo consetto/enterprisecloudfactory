@@ -2,6 +2,12 @@
   "welcomeFile": "/ui/index.html",
   "authenticationMethod": "route",
   "sessionTimeout": 60,
+  "logout": {
+    "logoutEndpoint": "/sign-out",
+    "logoutPage": "/signed-out.html",
+    "logoutMethod": "POST",
+    "csrfProtection": true
+  },
   "responseHeaders": [
     {
       "name": "Content-Security-Policy",
@@ -40,10 +46,24 @@
       "csrfProtection": false
     },
     {
+      "source": "^/signed-out\\.html$",
+      "localDir": "static",
+      "authenticationType": "none",
+      "cacheControl": "no-cache, no-store, must-revalidate"
+    },
+    {
+      "source": "^/ui/index\\.html$",
+      "target": "/ecfui/index.html",
+      "service": "html5-apps-repo-rt",
+      "authenticationType": "xsuaa",
+      "cacheControl": "no-cache, no-store, must-revalidate"
+    },
+    {
       "source": "^/ui/(.*)$",
       "target": "/ecfui/$1",
       "service": "html5-apps-repo-rt",
-      "authenticationType": "xsuaa"
+      "authenticationType": "xsuaa",
+      "cacheControl": "no-cache"
     }
   ]
 }

@@ -254,7 +254,10 @@ function reasonOf(error: unknown): string {
   }
   if (error instanceof Anthropic.APIError) {
     const status = error.status === undefined ? '' : ` ${error.status}`;
-    return `The Claude API answered${status}: ${error.message}`.replace(/\s+/g, ' ').slice(0, 500);
+    // What the interface said, without the frame it came in; the id finds the request there.
+    const said = error.apiMessage ?? error.message;
+    const request = error.requestID ? ` (request ${error.requestID})` : '';
+    return `The Claude API answered${status}: ${said}`.replace(/\s+/g, ' ').slice(0, 500) + request;
   }
   const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
   return message.replace(/\s+/g, ' ').slice(0, 500);
@@ -315,6 +318,25 @@ export class ClaudeAgent implements AgentPort {
         (model) =>
           `No price is known for the model "${model}", so a cost limit cannot be kept. Add its price to the settings of the installation.`,
       );
+  }
+
+  /**
+   * Whether the interface takes requests of this installation: the key, the workspace named
+   * beside it, and the model. It counts the tokens of one word, which costs nothing and is what
+   * every task begins with. Asked once: what is wrong now is said now.
+   *
+   * @returns Why a task would fail at its first request, or nothing.
+   */
+  async check(signal?: AbortSignal): Promise<string | undefined> {
+    try {
+      await this.client.messages.countTokens(
+        { model: this.model, messages: [{ role: 'user', content: 'ok' }] },
+        signal === undefined ? {} : { signal },
+      );
+      return undefined;
+    } catch (error) {
+      return reasonOf(error);
+    }
   }
 
   /**

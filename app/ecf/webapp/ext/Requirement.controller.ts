@@ -8,6 +8,7 @@ import JSONModel from 'sap/ui/model/json/JSONModel';
 import type ResourceModel from 'sap/ui/model/resource/ResourceModel';
 import call from '../call';
 import nav from '../nav';
+import session from '../session';
 
 const SERVICE = '/odata/v4/run/';
 
@@ -165,9 +166,12 @@ export default class RequirementController extends PageController {
     this.shown = id;
     let page: RequirementPage;
     try {
-      const answer = await fetch(`${SERVICE}Requirements('${encodeURIComponent(id)}')/page()`, {
-        headers: { accept: 'application/json' },
-      });
+      const answer = await session.request(
+        `${SERVICE}Requirements('${encodeURIComponent(id)}')/page()`,
+        {
+          headers: { accept: 'application/json' },
+        },
+      );
       if (!answer.ok) throw new Error(String(answer.status));
       page = JSON.parse(((await answer.json()) as { value: string }).value) as RequirementPage;
     } catch {

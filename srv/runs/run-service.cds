@@ -343,14 +343,15 @@ service RunService {
 
   /**
    * The features ECF has read from the connected projects, each with what ECF did for it last
-   * (requirements D58). A feature has the runs that work for it: those of its requirements.
+   * (requirements D58). A feature has the runs that work for it, those of its requirements,
+   * and the runs for the feature itself, as its check when it was tested.
    */
   @readonly
   entity Features as
     select from ecf.WorkItemStates as w
     left join ecf.LatestFeatureRunStarts as l
       on l.feature = w.ID
-    left join ecf.FeatureRuns as r
+    left join ecf.FeatureActivity as r
       on  r.feature   = w.ID
       and r.startedAt = l.startedAt
     {
@@ -509,6 +510,11 @@ service RunService {
     notifyWaiting : Boolean;
     notifyFailed  : Boolean;
     notifyDue     : Boolean;
+    /**
+     * The address that ends the session of the person, where the application router keeps one;
+     * nothing on a developer machine.
+     */
+    signOut       : String(40);
   };
 
   /**
