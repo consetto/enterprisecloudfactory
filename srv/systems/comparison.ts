@@ -41,9 +41,18 @@ export interface SystemComparison {
   readonly takenOver: readonly string[];
   /** Objects of types ECF does not compare, as `TYPE NAME`. */
   readonly notCompared: readonly string[];
-  /** Objects that could not be compared although they should have been, each with the reason. */
+  /**
+   * Objects that could not be compared although they should have been, each with the reason:
+   * their files in git cannot be read as source.
+   */
   readonly failed: readonly string[];
 }
+
+/**
+ * The system could not be asked for an object: it gave no answer, or refused the read. Nothing a
+ * change to the code would repair, so the comparison ends with it and is made again later.
+ */
+export class SystemNotAsked extends Error {}
 
 /**
  * Source as it is compared: line ends alike, nothing at the end of lines and of the text. A part
@@ -101,6 +110,7 @@ function cut(text: string): string {
 /**
  * @param session A connection to the system that reads.
  * @param objects The objects the change touches.
+ * @throws {SystemNotAsked} When the system could not be asked for one of the objects.
  */
 export async function compareWithSystem(
   session: SystemSession,
@@ -124,42 +134,45 @@ export async function compareWithSystem(
       failed.push(`${label}: its files could not be read as source (${base}${head})`);
       continue;
     }
-    try {
-      const parts: { part: string; difference: string }[] = [];
-      let inSystem = false;
-      let contained = false;
-      for (const part of new Set([...base.keys(), ...head.keys()])) {
-        const system = normal(await session.source(object, part));
-        if (system !== '') inSystem = true;
-        const before = normal(base.get(part));
-        const after = normal(head.get(part));
-        // As the branch started from it, or already as the change has it: nothing would be lost.
-        if (system === before || system === after) continue;
-        // The change took over what was done in the system: nothing would be lost either.
-        if (object.kind === 'change' && containsChangesOf(before, system, after)) {
-          contained = true;
-          continue;
-        }
-        parts.push({
-          part,
-          difference: cut(renderDiff(diffLines(before, system)) || '(no text)'),
-        });
+    const parts: { part: string; difference: string }[] = [];
+    let inSystem = false;
+    let contained = false;
+    for (const part of new Set([...base.keys(), ...head.keys()])) {
+      let held: string | null;
+      try {
+        held = await session.source(object, part);
+      } catch (error) {
+        // Not a part of the change that is missing: the object is not judged without the system.
+        throw new SystemNotAsked((error as Error).message);
       }
-      compared += 1;
-      if (parts.length === 0) {
-        if (contained) takenOver.push(label);
+      const system = normal(held);
+      if (system !== '') inSystem = true;
+      const before = normal(base.get(part));
+      const after = normal(head.get(part));
+      // As the branch started from it, or already as the change has it: nothing would be lost.
+      if (system === before || system === after) continue;
+      // The change took over what was done in the system: nothing would be lost either.
+      if (object.kind === 'change' && containsChangesOf(before, system, after)) {
+        contained = true;
         continue;
       }
-      const finding =
-        object.kind === 'create'
-          ? `${label} is new in the change, but the system already has an object of this name with other source.`
-          : !inSystem
-            ? `${label} is in git, but the system does not have it.`
-            : `${label} is active in the system in another version than the one in git the branch started from: it was changed in the system directly, or by another change.`;
-      differences.push({ type: object.type, name: object.name, finding, parts });
-    } catch (error) {
-      failed.push(`${label}: ${(error as Error).message}`);
+      parts.push({
+        part,
+        difference: cut(renderDiff(diffLines(before, system)) || '(no text)'),
+      });
     }
+    compared += 1;
+    if (parts.length === 0) {
+      if (contained) takenOver.push(label);
+      continue;
+    }
+    const finding =
+      object.kind === 'create'
+        ? `${label} is new in the change, but the system already has an object of this name with other source.`
+        : !inSystem
+          ? `${label} is in git, but the system does not have it.`
+          : `${label} is active in the system in another version than the one in git the branch started from: it was changed in the system directly, or by another change.`;
+    differences.push({ type: object.type, name: object.name, finding, parts });
   }
   return { compared, differences, takenOver, notCompared, failed };
 }

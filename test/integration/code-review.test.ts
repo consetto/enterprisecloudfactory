@@ -826,13 +826,37 @@ describe('a code review that may read the SAP system (TEC-06)', () => {
     expect(record.review.findings).toEqual([]);
   });
 
-  it('is incomplete when an object could not be compared', async () => {
+  it('fails without asking a model when the system cannot be asked, and is made on a retry', async () => {
     a4h.unreadable.add('ZCL_ORDER');
-    const { run } = await reviewed(changed(body), 'awaiting-change', { system: true });
-    expect((await kept(run))[0]).toMatchObject({
-      outcome: 'incomplete',
-      notRead: ['the comparison with the system of CLAS ZCL_ORDER: Connection to SAP timed out'],
-    });
+    const at = await started({ system: true });
+    git.push(at.number, commitOf(1), changed(body));
+    await attach(at.run, at.number);
+    const reasons = async () =>
+      (
+        await rows(
+          `SELECT reason FROM ecf_StepExecutions WHERE run_ID = '${at.run.ID}' ORDER BY attempt`,
+        )
+      ).map((row) => row.reason);
+    await until(
+      async () => (await reasons()).length === 2 && (await runOf(at.item, 'failed')),
+      'a review that failed for the system',
+    );
+    // The step failed: the change does not go back to who wrote it for what the code cannot
+    // repair, and no review was paid for that could not have passed.
+    expect((await reasons())[1]).toBe(
+      'The change could not be compared with the SAP system A4H, and a review that is to look at the system is not made without it. Connection to SAP timed out',
+    );
+    expect(agent.tasks).toHaveLength(0);
+    expect(await kept(at.run)).toEqual([]);
+    expect(a4h.closed).toBe(1);
+
+    // The system answers again: the same step, carried out again, makes the review.
+    a4h.unreadable.clear();
+    a4h.sources.set('CLAS ZCL_ORDER main', baseFiles[CLASS]);
+    await POST(`${RUNS}/Runs(${at.run.ID})/retry`, {}, as('developer'));
+    const run = await runOf(at.item, 'awaiting-decision');
+    expect(agent.tasks).toHaveLength(1);
+    expect((await kept(run))[0]).toMatchObject({ outcome: 'passed', notRead: [] });
   });
 });
 

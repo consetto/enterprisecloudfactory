@@ -363,6 +363,29 @@ export class ClaudeAgent implements AgentPort {
     }
   }
 
+  /**
+   * Counts the input of a request, which costs nothing. Where a request may be passed on to
+   * another model, the count is asked for as the answer is: the reply of a model a request was
+   * passed on to begins with a block that names both models, it goes back with the conversation,
+   * and the interface takes that block only from a request that names the fallback, also where
+   * it only counts.
+   */
+  private inputOf(
+    request: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<{ input_tokens: number }> {
+    return this.fallbacks.length === 0
+      ? this.client.messages.countTokens(request as unknown as Anthropic.MessageCountTokensParams, {
+          signal,
+        })
+      : this.client.beta.messages.countTokens(
+          { ...request, betas: [FALLBACK_BETA] } as unknown as Parameters<
+            typeof this.client.beta.messages.countTokens
+          >[0],
+          { signal },
+        );
+  }
+
   /** Asks for one answer of the model, streamed, and returns it whole. */
   private async answerOf(body: Record<string, unknown>, signal: AbortSignal): Promise<Reply> {
     const options = { signal };
@@ -483,11 +506,7 @@ export class ClaudeAgent implements AgentPort {
           ...(tools ? { tool_choice: { type: conclude ? 'none' : 'auto' } } : {}),
         } as unknown as Anthropic.MessageCreateParamsNonStreaming;
         const counted = await this.sending(
-          () =>
-            this.client.messages.countTokens(
-              request as unknown as Anthropic.MessageCountTokensParams,
-              { signal: task.signal },
-            ),
+          () => this.inputOf(request as unknown as Record<string, unknown>, task.signal),
           task.signal,
           true,
           () => undefined,

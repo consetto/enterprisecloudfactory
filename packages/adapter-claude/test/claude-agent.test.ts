@@ -10,6 +10,7 @@ import {
 } from '../src/index.ts';
 
 const KEY = 'sk-ant-test-0123456789';
+const FALLBACK_BETA = 'server-side-fallback-2026-07-01';
 
 interface Sent {
   path: string;
@@ -52,13 +53,18 @@ function events(message: Record<string, unknown>): string {
               { type: 'thinking_delta', thinking: block.thinking },
               { type: 'signature_delta', signature: block.signature },
             ]
-          : [{ type: 'input_json_delta', partial_json: JSON.stringify(block.input ?? {}) }];
+          : block.type === 'fallback'
+            ? []
+            : [{ type: 'input_json_delta', partial_json: JSON.stringify(block.input ?? {}) }];
     const empty =
       block.type === 'text'
         ? { type: 'text', text: '' }
         : block.type === 'thinking'
           ? { type: 'thinking', thinking: '', signature: '' }
-          : { ...block, input: {} };
+          : block.type === 'fallback'
+            ? // The block that names both models arrives whole.
+              block
+            : { ...block, input: {} };
     out.push({ type: 'content_block_start', index, content_block: empty });
     for (const part of delta) out.push({ type: 'content_block_delta', index, delta: part });
     out.push({ type: 'content_block_stop', index });
@@ -129,11 +135,27 @@ function endpoint(
   let answered = 0;
   const fetchFake: typeof fetch = async (input, init) => {
     const path = new URL(String(input instanceof Request ? input.url : input)).pathname;
-    sent.push({
+    const request: Sent = {
       path,
       headers: new Headers(init?.headers),
       body: JSON.parse(String(init?.body)) as Record<string, unknown>,
-    });
+    };
+    sent.push(request);
+    // As the interface: the block of a reply that was passed on is taken back only from a
+    // request that names the fallback, whether it asks for an answer or counts.
+    if (
+      JSON.stringify(request.body.messages).includes('"type":"fallback"') &&
+      !request.headers.get('anthropic-beta')?.includes(FALLBACK_BETA)
+    ) {
+      return reply(400, {
+        type: 'error',
+        error: {
+          type: 'invalid_request_error',
+          message:
+            "messages.1.content.0: Input tag 'fallback' found using 'type' does not match any of the expected tags",
+        },
+      });
+    }
     if (path.endsWith('/count_tokens')) {
       return (
         faulty(answers.countFaults, () => reply(500, overloaded)) ??
@@ -542,7 +564,7 @@ describe('the Claude agent', () => {
         await agent(fake, settings).run(task());
         const [create] = fake.creates() as [Sent];
         expect(create.body.fallbacks).toBeUndefined();
-        expect(create.headers.get('anthropic-beta')).toBeNull();
+        expect(fake.sent.map((s) => s.headers.get('anthropic-beta'))).toEqual([null, null]);
       }
     });
 
@@ -715,6 +737,47 @@ describe('the Claude agent', () => {
       });
       // Both requests are in the cost: (6000 × 4 + 300 × 20) + (5000 × 4 + 1200 × 20) per million.
       expect(answer.cost).toBeCloseTo(0.03 + 0.044, 10);
+    });
+
+    it('goes on with the lookups of a model the request was passed on to', async () => {
+      // The reply of a model a request was passed on to begins with a block that names both.
+      const passedOn = {
+        type: 'fallback',
+        from: { model: 'claude-opus-5-5' },
+        to: { model: 'claude-opus-4-8' },
+        trigger: { type: 'refusal', category: 'cyber' },
+      };
+      const fake = endpoint({
+        script: [
+          {
+            model: 'claude-opus-4-8',
+            stop_reason: 'tool_use',
+            content: [passedOn, lookup('t1', 'SAPSearch', { query: 'ZCL_PROMO*' })],
+            usage: { input_tokens: 6000, output_tokens: 300 },
+          },
+          { model: 'claude-opus-4-8' },
+        ],
+      });
+      const answer = await agent(fake).run(withTools(async () => ({ text: 'ok', failed: false })));
+      expect(answer).toMatchObject({
+        result: { verdict: 'ready' },
+        requests: 2,
+        model: 'claude-opus-4-8',
+      });
+      // The block goes back where it came, and the turn after it is counted and asked for as a
+      // request that may be passed on: the interface takes the block from no other.
+      const [, second] = fake.creates() as [Sent, Sent];
+      const messages = second.body.messages as { content: unknown[] }[];
+      expect(messages[1]?.content[0]).toEqual(passedOn);
+      expect(fake.sent.map((s) => s.path)).toEqual([
+        '/v1/messages/count_tokens',
+        '/v1/messages',
+        '/v1/messages/count_tokens',
+        '/v1/messages',
+      ]);
+      for (const request of fake.sent) {
+        expect(request.headers.get('anthropic-beta')).toContain(FALLBACK_BETA);
+      }
     });
 
     it('prices kept input as the price list says', async () => {

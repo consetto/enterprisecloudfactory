@@ -57,7 +57,7 @@ import cds from '@sap/cds';
 import { assembleChange, objectsOf } from '../git/change.ts';
 import { namedPullRequest } from '../git/pull-requests.ts';
 import { gitProvider, systemPort, workItemPort } from '../ports.ts';
-import { compareWithSystem, type SystemComparison } from '../systems/comparison.ts';
+import { compareWithSystem, type SystemComparison, SystemNotAsked } from '../systems/comparison.ts';
 import { NO_PULL_REQUEST } from '../systems/system-check.ts';
 import { type DocumentRead, knowledgeDocuments } from './knowledge.ts';
 import { type ReviewSettings, runUrl } from './requirement-review.ts';
@@ -347,7 +347,15 @@ export class CodeReviewExecutor implements StepExecutor {
             base: there.get(`${object.type}:${object.name}`) ?? object.base,
           }));
         }
-        compared = await compareWithSystem(session, objects);
+        try {
+          compared = await compareWithSystem(session, objects);
+        } catch (error) {
+          if (!(error instanceof SystemNotAsked)) throw error;
+          // Not an incomplete review, which would send the change back to who wrote it: the
+          // code is not what is wrong. The step fails before a model is asked, and a retry
+          // makes the review once the system answers.
+          return `The change could not be compared with the SAP system ${systemLabel}, and a review that is to look at the system is not made without it. ${error.message}`;
+        }
         notRead.push(
           ...compared.failed.map((entry) => `the comparison with the system of ${entry}`),
         );

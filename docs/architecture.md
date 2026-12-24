@@ -980,12 +980,15 @@ commit does, as the reviewed commit does, or when the reviewed commit contains w
 the system (every line the system added, none it removed). Anything else is a difference: ECF
 hands the agent the difference from git to the system and asks for a finding that says which side
 to take or how to combine them, with the code. Such a finding is an error whatever severity the
-agent gave it, and a difference the agent passed over is named by ECF itself. An object that could
-not be read makes the review incomplete. Compared are objects whose files are the source the
-system holds (classes, interfaces, CDS objects, behaviour and service definitions); objects
-written from values, such as domains and tables, are named as not compared. Until the deployment
-step records what ECF itself deployed, a revision ECF brought into the system earlier in the same
-run would show as a difference unless the next commit contains it.
+agent gave it, and a difference the agent passed over is named by ECF itself. An object whose
+files in git cannot be read as source makes the review incomplete. Where the system cannot be
+asked for an object, because it gives no answer or refuses the read, the step fails before a model
+is asked, as it does when the system cannot be reached: the change is not sent back to who wrote
+it for what the code cannot repair, and a retry makes the review. Compared are objects whose files
+are the source the system holds (classes, interfaces, CDS objects, behaviour and service
+definitions); objects written from values, such as domains and tables, are named as not compared.
+Until the deployment step records what ECF itself deployed, a revision ECF brought into the system
+earlier in the same run would show as a difference unless the next commit contains it.
 
 **The result.** A verdict; findings with file, line, severity (error, warning, info), topic and a
 suggested fix; for each acceptance criterion whether it is met, not met or cannot be told; what
