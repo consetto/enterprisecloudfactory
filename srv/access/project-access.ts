@@ -75,17 +75,45 @@ export function namesOf(user: cds.User): string[] {
   return [...new Set(names)];
 }
 
+/**
+ * Reads in a transaction of its own, which ends with the reading. A read in the transaction of
+ * the request would keep a connection of the database for as long as the request lasts, also
+ * while it waits for Cloud ALM or the git provider, and the request would need a second one for
+ * everything it reads apart: some such requests at once, and none of them gets its second.
+ */
+const apart = (read: () => PromiseLike<unknown>): Promise<unknown> =>
+  cds.tx(read) as Promise<unknown>;
+
+/**
+ * The reach read for a request of the browser, kept for as long as that request lasts: the
+ * parts of a batch are of one person and are answered from one reading.
+ */
+const reachOfRequest = new WeakMap<object, Promise<Reach>>();
+
 /** The projects a person reaches. */
 export async function reachOf(user: cds.User): Promise<Reach> {
   if (user.is('SystemAdmin') || testUsersReachAll()) return 'all';
+  const request = (cds.context as { http?: { req?: object } } | undefined)?.http?.req;
+  if (request === undefined) return readReach(user);
+  let reach = reachOfRequest.get(request);
+  if (reach === undefined) {
+    reach = readReach(user);
+    reachOfRequest.set(request, reach);
+    // A reading that failed is not kept: the next one asks again.
+    reach.catch(() => reachOfRequest.delete(request));
+  }
+  return reach;
+}
+
+async function readReach(user: cds.User): Promise<Reach> {
   const names = namesOf(user);
   if (names.length === 0) return [];
   const { SELECT } = cds.ql;
-  const [team, overrides] = (await Promise.all([
-    SELECT.from(TEAM)
+  const [team, overrides] = (await apart(async () => [
+    await SELECT.from(TEAM)
       .columns('project_ID')
       .where({ person: { in: names } }),
-    SELECT.from(OVERRIDES)
+    await SELECT.from(OVERRIDES)
       .columns('project_ID', 'access')
       .where({ person: { in: names } }),
   ])) as [{ project_ID: string }[], { project_ID: string; access: string }[]];
@@ -130,7 +158,17 @@ export type Rule =
 const ofProject = (column = 'project_ID'): Rule => ({ by: 'project', column });
 const ofRun: Rule = { by: 'run', column: 'run_ID' };
 
-/** Every entity of the run service, with the way from a row to its project. */
+/**
+ * The entities of the run service that belong to no project: fixed lists of codes and their
+ * names, in no table and the same for everyone. Whoever may call the service reads them.
+ */
+export const FIXED_LISTS: ReadonlySet<string> = new Set([
+  'WorkItemKinds',
+  'SystemRoles',
+  'RunStates',
+]);
+
+/** Every other entity of the run service, with the way from a row to its project. */
 export const READ_RULES: Readonly<Record<string, Rule>> = {
   Runs: ofProject(),
   Projects: ofProject('ID'),
@@ -234,6 +272,7 @@ export function guardProjects(service: cds.ApplicationService): void {
       : undefined;
 
     if (req.event === 'READ') {
+      if (target !== undefined && FIXED_LISTS.has(target)) return;
       const rule = target === undefined ? undefined : READ_RULES[target];
       type Select = { SELECT?: { where?: Token[] } };
       if (rule === undefined || !(req.query as Select).SELECT) {
@@ -256,12 +295,13 @@ export function guardProjects(service: cds.ApplicationService): void {
         return req.reject(403, 'ECF does not know which project this belongs to.');
       }
       const key = (req.params as unknown[])[0];
-      const row = (await cds.ql.SELECT.one
-        .from(req.target.name)
-        .columns(rule.column)
-        .where(key !== null && typeof key === 'object' ? (key as object) : { ID: key })) as
-        | Record<string, string | null>
-        | undefined;
+      const name = req.target.name;
+      const row = (await apart(() =>
+        cds.ql.SELECT.one
+          .from(name)
+          .columns(rule.column)
+          .where(key !== null && typeof key === 'object' ? (key as object) : { ID: key }),
+      )) as Record<string, string | null> | undefined;
       if (!reaches(reach, row?.[rule.column])) return req.reject(404, NOT_THERE);
       return;
     }
@@ -270,12 +310,12 @@ export function guardProjects(service: cds.ApplicationService): void {
     if (how === 'own') return;
     if (how === 'work-item') {
       const { kind, workItem } = (req.data ?? {}) as { kind?: unknown; workItem?: unknown };
-      const row = (await cds.ql.SELECT.one
-        .from(WORK_ITEMS)
-        .columns('project_ID')
-        .where({ kind: String(kind ?? ''), ID: String(workItem ?? '') })) as
-        | { project_ID: string | null }
-        | undefined;
+      const row = (await apart(() =>
+        cds.ql.SELECT.one
+          .from(WORK_ITEMS)
+          .columns('project_ID')
+          .where({ kind: String(kind ?? ''), ID: String(workItem ?? '') }),
+      )) as { project_ID: string | null } | undefined;
       if (!reaches(reach, row?.project_ID)) return req.reject(404, NOT_THERE);
       return;
     }

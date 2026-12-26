@@ -33,8 +33,9 @@ import {
   TRANSPORT_MARK,
   type TransportMarkRecord,
 } from '../workitems/check-mark.ts';
+import { webLinks } from './links.ts';
 import { workItemUrl } from './run-views.ts';
-import { countOf, scopeListsToProject } from './settings.ts';
+import { countOf, readApart, refuseFiltersBy, scopeListsToProject } from './settings.ts';
 import { runAddress } from './static.ts';
 
 const STATES = 'ecf.WorkItemStates';
@@ -155,6 +156,11 @@ export interface FeaturePage {
       criteria: { criterion: string; state: string; evidence: string }[];
       /** What ECF could not read for the review. */
       notRead: string[];
+      /**
+       * What of the specification the review was not given, and why: a picture in a
+       * requirement, a design that is missing. The reviewer was told, and the review is whole.
+       */
+      notGiven: string[];
       /** What the reviewer says it could not review: a review with an entry here is incomplete. */
       notReviewed: string[];
     } | null;
@@ -301,6 +307,8 @@ async function checkOf(feature: string): Promise<FeaturePage['check']> {
           })),
           criteria: (reviewed.review?.criteria ?? []).map((entry) => ({ ...entry })),
           notRead: [...reviewed.notRead],
+          // A record kept before the review said so has none.
+          notGiven: [...(reviewed.notGiven ?? [])],
           notReviewed: [...(reviewed.review?.notReviewed ?? [])],
         }
       : null,
@@ -454,6 +462,10 @@ async function filesOf(
     notes,
   };
   remembered.set(feature, result);
+  // What is no longer fresh is forgotten: the map does not grow with every feature looked at.
+  for (const [key, kept] of remembered) {
+    if (result.at - kept.at >= REMEMBER_MS) remembered.delete(key);
+  }
   return result;
 }
 
@@ -521,12 +533,14 @@ export async function featurePage(
       notRead.push('Cloud ALM could not be reached now, so the description is not shown.');
     }
   }
-  const listed = ((await service.run(
-    SELECT.one
-      .from('RunService.Features')
-      .columns('ID', 'statusText', 'priorityText')
-      .where({ ID: id }),
-  )) ?? {}) as Record<string, unknown>;
+  const listed =
+    (await readApart<Record<string, unknown> | undefined>(
+      service,
+      SELECT.one
+        .from('RunService.Features')
+        .columns('ID', 'statusText', 'priorityText')
+        .where({ ID: id }),
+    )) ?? {};
   const word = (name: string) =>
     typeof listed[name] === 'string' ? (listed[name] as string) : null;
 
@@ -534,20 +548,24 @@ export async function featurePage(
   const shown = new Map<string, Record<string, unknown>>();
   let requirements: FeaturePage['requirements'] = [];
   if (runs.length > 0) {
-    const rows = (await service.run(
+    const rows = await readApart<Record<string, unknown>[]>(
+      service,
       SELECT.from('RunService.Runs').where({ ID: { in: runs.map((run) => run.ID) } }),
-    )) as Record<string, unknown>[];
+    );
     for (const row of rows) shown.set(row.ID as string, row);
     const tasks = [
       ...new Set(rows.filter((row) => row.kind === 'task').map((row) => row.workItem as string)),
     ];
     if (tasks.length > 0) {
       requirements = (
-        (await service.run(
+        await readApart<
+          { ID: string; displayId: string; title: string | null; statusText: string | null }[]
+        >(
+          service,
           SELECT.from('RunService.Requirements')
             .columns('ID', 'displayId', 'title', 'statusText')
             .where({ ID: { in: tasks } }),
-        )) as { ID: string; displayId: string; title: string | null; statusText: string | null }[]
+        )
       ).map((row) => ({
         id: row.ID,
         displayId: row.displayId,
@@ -655,7 +673,7 @@ export async function featurePage(
       url: workItemUrl('feature', id),
       asOf: state.lastSeenAt,
       description: detail ? detail.description : null,
-      links: (detail?.links ?? []).map((link) => ({ name: link.name, url: link.url })),
+      links: webLinks(detail?.links),
       notRead: [...notRead, ...(detail?.notRead ?? [])],
     },
     requirements,
@@ -796,18 +814,26 @@ export async function featureNumbers(projects: readonly string[] | null): Promis
   pullRequests: number;
   pullRequestsOpen: number;
 }> {
-  const [features, featuresInWork, pullRequests, pullRequestsOpen] = await Promise.all([
-    countOf('RunService.Features', [], projects),
-    countOf('RunService.Features', [{ ref: ['ecfOpen'] }, '=', { val: true }], projects),
-    countOf('RunService.PullRequestList', [], projects),
-    countOf('RunService.PullRequestList', [{ ref: ['state'] }, '=', { val: 'open' }], projects),
-  ]);
+  const features = await countOf('RunService.Features', [], projects);
+  const featuresInWork = await countOf(
+    'RunService.Features',
+    [{ ref: ['ecfOpen'] }, '=', { val: true }],
+    projects,
+  );
+  const pullRequests = await countOf('RunService.PullRequestList', [], projects);
+  const pullRequestsOpen = await countOf(
+    'RunService.PullRequestList',
+    [{ ref: ['state'] }, '=', { val: 'open' }],
+    projects,
+  );
   return { features, featuresInWork, pullRequests, pullRequestsOpen };
 }
 
 /** Registers the reading of features and pull requests for the views on the run service. */
 export function registerFeatureViews(service: cds.ApplicationService): void {
   scopeListsToProject(service, ['Features', 'PullRequestList']);
+  refuseFiltersBy(service, 'Features', ['url']);
+  refuseFiltersBy(service, 'PullRequestList', ['runUrl']);
   service.after('READ', 'Features', (result) => {
     const rows = (Array.isArray(result) ? result : [result]) as (Record<string, unknown> | null)[];
     for (const row of rows) {
@@ -815,27 +841,10 @@ export function registerFeatureViews(service: cds.ApplicationService): void {
     }
   });
 
-  service.after('READ', 'PullRequestList', async (result) => {
-    const rows = (
-      (Array.isArray(result) ? result : [result]) as (Record<string, unknown> | null)[]
-    ).filter((row): row is Record<string, unknown> => typeof row?.run === 'string');
-    if (rows.length === 0) return;
-    // The title of the work item of each run, as the lists of runs show it.
-    const runs = (await cds.tx(() =>
-      cds.ql.SELECT.from(RUNS)
-        .columns('ID', 'kind', 'workItem')
-        .where({ ID: { in: rows.map((row) => row.run as string) } }),
-    )) as { ID: string; kind: string; workItem: string }[];
-    const states = (await cds.tx(() =>
-      cds.ql.SELECT.from(STATES)
-        .columns('kind', 'ID', 'title')
-        .where({ ID: { in: runs.map((run) => run.workItem) } }),
-    )) as { kind: string; ID: string; title: string | null }[];
-    const titles = new Map(states.map((state) => [`${state.kind}:${state.ID}`, state.title]));
-    const items = new Map(runs.map((run) => [run.ID, `${run.kind}:${run.workItem}`]));
+  service.after('READ', 'PullRequestList', (result) => {
+    const rows = (Array.isArray(result) ? result : [result]) as (Record<string, unknown> | null)[];
     for (const row of rows) {
-      row.title = titles.get(items.get(row.run as string) ?? '') ?? null;
-      row.runUrl = runAddress(row.run as string).replace(/^.*#/, '#');
+      if (typeof row?.run === 'string') row.runUrl = runAddress(row.run).replace(/^.*#/, '#');
     }
   });
 }

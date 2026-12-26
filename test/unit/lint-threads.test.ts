@@ -34,6 +34,15 @@ describe('the threads abaplint runs on', () => {
     expect(lintLoad()).toEqual({ busy: 0, waiting: 0 });
   }, 120_000);
 
+  it('gives the thread back when the thread ends in good order without a result', async () => {
+    settings.ecf = { ...settings.ecf, checks: { lintThreads: 1 } };
+    // A program that ends at once and says nothing.
+    const silent = await lintInThread(FILES, null, 60_000, new URL('data:text/javascript,'));
+    expect(silent).toMatchObject({ ran: false, reason: 'abaplint ended without a result.' });
+    expect(lintLoad()).toEqual({ busy: 0, waiting: 0 });
+    expect((await lintInThread(FILES, null)).ran).toBe(true);
+  }, 120_000);
+
   it('gives the thread back when abaplint did not finish in its time', async () => {
     settings.ecf = { ...settings.ecf, checks: { lintThreads: 1 } };
     const late = await lintInThread(FILES, null, 1);

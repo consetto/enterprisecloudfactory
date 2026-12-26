@@ -18,6 +18,15 @@ import type { Severity } from '../templates/model.ts';
 
 const MAX_FINDINGS = 30;
 const MAX_ENTRIES = 12;
+/**
+ * Longest text of a review. A git provider takes a comment and the text of a check up to a
+ * length (GitHub: 65,536 characters) and refuses a longer one whole, so that nothing of the
+ * review would be seen.
+ */
+const MAX_REVIEW_LENGTH = 60_000;
+/** What is kept of that length for what follows the findings. */
+const AFTER_FINDINGS = 6_000;
+const REST_IN_ECF = 'The review is longer than a comment may be. The whole of it is kept in ECF.';
 
 const OUTCOME_TEXT: Record<ReviewOutcome, string> = {
   passed: 'Passed',
@@ -162,10 +171,24 @@ export function renderCodeReview(review: CodeReview, context: CodeReviewContext)
 
   if (review.findings.length > 0) {
     out.push('', '**Findings**', '');
-    for (const finding of review.findings.slice(0, MAX_FINDINGS))
-      out.push(findingBlock(finding), '');
-    if (review.findings.length > MAX_FINDINGS) {
-      out.push(`${review.findings.length - MAX_FINDINGS} more findings are kept in ECF.`);
+    // As many as the comment has room for, in the order the review gave them.
+    let room =
+      MAX_REVIEW_LENGTH - AFTER_FINDINGS - out.reduce((sum, part) => sum + part.length + 1, 0);
+    let shown = 0;
+    for (const finding of review.findings.slice(0, MAX_FINDINGS)) {
+      const block = findingBlock(finding);
+      if (block.length + 2 > room) break;
+      room -= block.length + 2;
+      out.push(block, '');
+      shown += 1;
+    }
+    if (review.findings.length > shown) {
+      const more = review.findings.length - shown;
+      out.push(
+        shown === 0
+          ? `The ${more === 1 ? 'finding is' : `${more} findings are`} kept in ECF: there is no room for ${more === 1 ? 'it' : 'them'} here.`
+          : `${more} more ${more === 1 ? 'finding is' : 'findings are'} kept in ECF.`,
+      );
     }
   } else {
     out.push('', '**Findings:** none.');
@@ -191,7 +214,12 @@ export function renderCodeReview(review: CodeReview, context: CodeReviewContext)
   ];
   if (context.runUrl !== undefined) foot.push(`Run in ECF: ${context.runUrl}`);
   out.push('', foot.join(' '));
-  return out.join('\n').replace(/\n{3,}/g, '\n\n');
+  const text = out.join('\n').replace(/\n{3,}/g, '\n\n');
+  if (text.length <= MAX_REVIEW_LENGTH) return text;
+  // The findings were given their room above, so what is too long here are lines of a table or
+  // of a list: cut after a whole line, and said.
+  const kept = text.slice(0, MAX_REVIEW_LENGTH - REST_IN_ECF.length - 2);
+  return `${kept.slice(0, Math.max(kept.lastIndexOf('\n'), 0))}\n\n${REST_IN_ECF}`;
 }
 
 /** The findings with a file and a line, as the provider shows them at the line. */

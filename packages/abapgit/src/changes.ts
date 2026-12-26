@@ -82,8 +82,14 @@ export function changesBetween(base: Repository, head: Repository): ChangeSet {
     }
   }
 
+  // A package is created below its parent, so the parent comes first whatever the names are:
+  // with the folder logic FULL a package can sort before the one it is in.
+  const depth = (change: ObjectChange) =>
+    change.type !== 'DEVC' || change.object.folder === ''
+      ? 0
+      : change.object.folder.split('/').length;
   const byOrder = (a: ObjectChange, b: ObjectChange) =>
-    rank(a.type) - rank(b.type) || a.name.localeCompare(b.name);
+    rank(a.type) - rank(b.type) || depth(a) - depth(b) || a.name.localeCompare(b.name);
   const unsupported = changes.filter((change) => !change.object.supported).sort(byOrder);
   const supported = changes.filter((change) => change.object.supported);
   return {

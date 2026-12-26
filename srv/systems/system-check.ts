@@ -31,6 +31,7 @@ import {
   type Repository,
   type RepositoryObject,
   readRepository,
+  SETTINGS_FILE,
 } from '@ecf/abapgit';
 import {
   type CheckFinding,
@@ -76,6 +77,15 @@ export const lacksPullRequest = (reason: string | undefined): boolean =>
   reason?.startsWith(NO_PULL_REQUEST_START) === true;
 
 const LOG = cds.log('systems');
+
+/**
+ * How long bringing a sandbox back may take. It has a limit of its own, apart from the step's:
+ * a step that was cancelled or ran out of time still brings its sandbox back.
+ */
+const RESTORE_LIMIT_MS = 10 * 60_000;
+
+const reasonOf = (error: unknown) =>
+  (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').slice(0, 500);
 
 const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
 
@@ -398,21 +408,38 @@ export class SystemCheckExecutor implements StepExecutor {
     if (!made.ok) {
       return { reason: `The transport request could not be created in ${system}: ${made.message}` };
     }
-    await cds.tx(async () => {
-      await UPSERT.into(TRANSPORTS).entries({
-        ...key,
+    // The request exists in the system from here on. Its number is noted before anything else
+    // is done with it, and once more when the database does not answer: a number that is lost
+    // leaves a request behind, and the next attempt would create another.
+    const note = () =>
+      cds.tx(async () => {
+        await UPSERT.into(TRANSPORTS).entries({
+          ...key,
+          request: made.request.id,
+          source: 'ecf',
+          setAt: new Date().toISOString(),
+          setBy: 'run-engine',
+        });
+        await recordAuditEvent({
+          actor: { kind: 'system', id: 'run-engine' },
+          action: 'work-item.transport-created',
+          subject: { type: 'run', id: request.run.id },
+          details: { system, request: made.request.id, workItem: request.run.workItem.id },
+        });
+      });
+    try {
+      await note().catch(note);
+    } catch (error) {
+      LOG.error('a transport request was created and could not be noted', {
+        run: request.run.id,
+        system,
         request: made.request.id,
-        source: 'ecf',
-        setAt: new Date().toISOString(),
-        setBy: 'run-engine',
+        reason: reasonOf(error),
       });
-      await recordAuditEvent({
-        actor: { kind: 'system', id: 'run-engine' },
-        action: 'work-item.transport-created',
-        subject: { type: 'run', id: request.run.id },
-        details: { system, request: made.request.id, workItem: request.run.workItem.id },
-      });
-    });
+      return {
+        reason: `The transport request ${made.request.id} was created in ${system}, and ECF could not note it: ${reasonOf(error)} Name it for the run, so that no second request is created.`,
+      };
+    }
     return { request: made.request.id };
   }
 
@@ -480,7 +507,11 @@ export class SystemCheckExecutor implements StepExecutor {
       );
     }
     const target = deploymentTarget(systemName);
-    if (!target) return failed(`ECF may not deploy to the SAP system ${systemName}.`);
+    if (!target) {
+      return failed(
+        `ECF may not deploy to the SAP system ${systemName}: the installation has no key for deployments to it, or does not say whether it is a sandbox or a development system. A system admin sets both (ECF_ARC1_DEPLOY_KEY_${systemName} and ECF_SYSTEM_ROLE_${systemName}, or deployKey and role of the bound service).`,
+      );
+    }
     if (target.role !== role) {
       // D34: a revision goes where the template sends it, never to a system of another role.
       return failed(
@@ -507,7 +538,13 @@ export class SystemCheckExecutor implements StepExecutor {
     // The work item still allows the deployment (DEP-08).
     let title = '';
     if (step.workItemStatus !== undefined) {
-      const detail = await workItemPort()?.readDetail(request.run.workItem);
+      const port = workItemPort();
+      if (!port) {
+        return failed(
+          'The step asks Cloud ALM whether the work item allows the deployment, and no connection to Cloud ALM is configured.',
+        );
+      }
+      const detail = await port.readDetail(request.run.workItem);
       if (!detail)
         return failed('Cloud ALM no longer has this work item, or does not show it to ECF.');
       title = detail.title;
@@ -536,6 +573,15 @@ export class SystemCheckExecutor implements StepExecutor {
     const { manifest } = manifestRead;
     const rootPackage = rootPackageIn(manifest, role);
     const newPackages = manifest.newPackages[role];
+    // And the settings of abapGit, which say where the objects are and which package a folder
+    // stands for, from the same branch and for the same reason.
+    const settings =
+      governingHead === null ? null : await repository.file(governingHead, SETTINGS_FILE);
+    if (settings === null) {
+      return failed(
+        `The branch ${governing} of ${link.repository} has no ${SETTINGS_FILE}. It says where the objects of the repository are; a change cannot bring its own.`,
+      );
+    }
 
     // Against what: what this run deployed here before, else where its branch started.
     const before = (await cds.tx(() =>
@@ -553,6 +599,8 @@ export class SystemCheckExecutor implements StepExecutor {
     // commit is compared with what it was compared with before, so that its objects are checked
     // and judged again. Against itself it would hold nothing, and nothing would be checked.
     let base = before?.commit === commit ? (before.base ?? undefined) : before?.commit;
+    /** Whether the base is where the review of this very commit found the branch to start. */
+    let reviewedBase = false;
     if (base === undefined) {
       const reviewed = (await cds.tx(() =>
         SELECT.one
@@ -564,6 +612,7 @@ export class SystemCheckExecutor implements StepExecutor {
       const record = reviewed
         ? (JSON.parse(reviewed.content) as { commit?: string; base?: string })
         : undefined;
+      reviewedBase = record?.commit === commit && Boolean(record.base);
       base =
         record?.commit === commit && record.base
           ? record.base
@@ -583,10 +632,27 @@ export class SystemCheckExecutor implements StepExecutor {
       repository.files(base),
       repository.files(commit),
     ]);
-    const options = { rootPackage, folders: manifest.folders };
+    const options = { rootPackage, folders: manifest.folders, settings };
     const baseRepository = readRepository(baseFiles.files, options);
-    const head = readRepository(headFiles.files, options);
-    const planned = planDeployment(changesBetween(baseRepository, head), head);
+    // Only what is written is held to the packages of the project: the base is what was.
+    const head = readRepository(headFiles.files, { ...options, ownPackagesOnly: true });
+
+    // What the development system may hold of an object before the change is written over it:
+    // the version the change started from. Where the branch took in its target since, the
+    // target as it was then counts as well, or a branch that was brought up to date could
+    // never be deployed. A sandbox is not looked at this way: ECF brings it to a commit and
+    // back whatever it holds (DEP-10).
+    let earlier: Repository[] | undefined;
+    if (role !== 'sandbox') {
+      earlier = [baseRepository];
+      if (pull.state === 'open' && !reviewedBase) {
+        const joined = (await repository.compare(pull.base.branch, commit)).mergeBase;
+        if (joined !== null && joined !== base && joined !== commit) {
+          earlier.push(readRepository((await repository.files(joined)).files, options));
+        }
+      }
+    }
+    const planned = planDeployment(changesBetween(baseRepository, head), head, earlier);
 
     const startedAt = new Date().toISOString();
     const keep = async (
@@ -811,27 +877,37 @@ export class SystemCheckExecutor implements StepExecutor {
     } catch (error) {
       return failed((error as Error).message);
     }
-    let report: DeploymentReport;
+    let report: DeploymentReport | undefined;
     let transport: string | undefined;
     /** Whether code of the run is on the transport request. */
     let onRequest = false;
     let restored: { record: SandboxRestore; report: DeploymentReport | null } | undefined;
+    /** What went wrong after the deployment, before its record could be kept. */
+    let afterwards: unknown;
     try {
-      const settled = await this.transportFor(
-        request,
-        step,
-        systemName,
-        session,
-        rootPackage,
-        newPackages?.transportLayer,
-        title || request.run.workItem.displayId,
-      );
+      // A commit that changes no object of the system needs no transport request, and none
+      // is created for it.
+      const settled =
+        touched.length === 0
+          ? { request: undefined }
+          : await this.transportFor(
+              request,
+              step,
+              systemName,
+              session,
+              rootPackage,
+              newPackages?.transportLayer,
+              title || request.run.workItem.displayId,
+            );
       if ('reason' in settled) return failed(settled.reason);
       transport = settled.request;
+      // The deployment is given the signal of the step and stops where the system stays in
+      // order. The session is not ended by it: what was written is taken back on it.
       report = await deploy(plan, session, {
         ...(transport ? { transport } : {}),
         ...(newPackages ? { newPackages } : {}),
         checks,
+        signal: request.signal,
       });
       if (transport !== undefined && report.outcome === 'deployed') {
         onRequest = true;
@@ -852,64 +928,93 @@ export class SystemCheckExecutor implements StepExecutor {
       // the result is kept in the run, and the sandbox is free for the next check and holds no
       // name the delivery needs. A deployment that was refused wrote nothing.
       if (role === 'sandbox' && step.restore !== 'keep' && report.outcome !== 'refused') {
-        const first = (await cds.tx(() =>
-          SELECT.one
-            .from(DEPLOYMENTS)
-            .columns('base')
-            .where({ run_ID: request.run.id, system: systemName, restores: false })
-            .orderBy('startedAt asc'),
-        )) as { base: string } | undefined;
-        const origin = first?.base ?? base;
-        const originRepository =
-          origin === base
-            ? baseRepository
-            : readRepository((await repository.files(origin)).files, options);
-        const back = planDeployment(changesBetween(head, originRepository), originRepository);
-        if ('problems' in back) {
-          restored = {
-            record: { to: origin, outcome: 'failed', objects: [], problems: [...back.problems] },
-            report: null,
-          };
-        } else {
-          const undone = await deploy(back.plan, session, {
-            ...(transport ? { transport } : {}),
-            ...(newPackages ? { newPackages } : {}),
-            checks: { syntax: false, unitTests: false, atc: false },
-          });
-          const done = undone.outcome === 'deployed' || undone.outcome === 'unchanged';
+        let origin = base;
+        // Whatever goes wrong here, the database or git: the record of the deployment is kept
+        // all the same, and says that the sandbox was not brought back.
+        try {
+          const first = (await cds.tx(() =>
+            SELECT.one
+              .from(DEPLOYMENTS)
+              .columns('base')
+              .where({ run_ID: request.run.id, system: systemName, restores: false })
+              .orderBy('startedAt asc'),
+          )) as { base: string } | undefined;
+          origin = first?.base ?? base;
+          const originRepository =
+            origin === base
+              ? baseRepository
+              : readRepository((await repository.files(origin)).files, options);
+          const back = planDeployment(changesBetween(head, originRepository), originRepository);
+          if ('problems' in back) {
+            restored = {
+              record: { to: origin, outcome: 'failed', objects: [], problems: [...back.problems] },
+              report: null,
+            };
+          } else {
+            // Not with the signal of the step: a step that was cancelled, or whose time is
+            // over, still brings its sandbox back. The restore has a time limit of its own.
+            const undone = await deploy(back.plan, session, {
+              ...(transport ? { transport } : {}),
+              ...(newPackages ? { newPackages } : {}),
+              checks: { syntax: false, unitTests: false, atc: false },
+              signal: AbortSignal.timeout(RESTORE_LIMIT_MS),
+            });
+            const done = undone.outcome === 'deployed' || undone.outcome === 'unchanged';
+            restored = {
+              record: {
+                to: origin,
+                outcome: done ? 'restored' : 'failed',
+                objects: undone.objects.map((object) => ({
+                  object: `${object.type} ${object.name}`,
+                  package: object.package,
+                  result: object.result,
+                })),
+                problems: done ? [] : [...undone.problems],
+              },
+              report: undone,
+            };
+          }
+        } catch (error) {
           restored = {
             record: {
               to: origin,
-              outcome: done ? 'restored' : 'failed',
-              objects: undone.objects.map((object) => ({
-                object: `${object.type} ${object.name}`,
-                package: object.package,
-                result: object.result,
-              })),
-              problems: done ? [] : [...undone.problems],
+              outcome: 'failed',
+              objects: [],
+              problems: [`The sandbox could not be brought back: ${reasonOf(error)}`],
             },
-            report: undone,
+            report: null,
           };
         }
       }
+    } catch (error) {
+      // Before the deployment nothing was written, and the step fails as it did. After it the
+      // system holds what the report says: that is kept first, and the failure comes after.
+      if (report === undefined) throw error;
+      afterwards = error;
     } finally {
       await session.close().catch(() => {});
     }
+    if (report === undefined) return failed('The deployment did not begin.');
 
     const record = await keep(report, transport ?? null, restored);
-    // Stopped before anything was written, for a reason that is not in the change: the request,
-    // a lock, a package. The step fails, and runs again when that is settled.
-    if (report.outcome === 'refused') {
-      return failed(
-        `The deployment to ${systemName} was refused before anything was written: ${report.problems.join(' ')}`,
-      );
-    }
-    // Code of the run is on a transport request: its feature is in implementation from now on.
-    if (onRequest && transport !== undefined) {
-      await startImplementationOfRun(request.run.id, request.stage, transport);
-    }
-    if (report.outcome === 'deployed' || report.outcome === 'unchanged') {
-      // What the system holds of this run from now on.
+    // What the system holds of this run from now on. A deployment that failed after its
+    // activation left objects active or deleted all the same, because nothing is taken back
+    // then: those are noted as well, so that no other run deploys over them unseen (RUN-13)
+    // and the run is known to have left them there.
+    const leftThere = new Set(
+      report.outcome === 'failed'
+        ? report.objects
+            .filter((object) =>
+              ['created', 'changed', 'activated', 'deleted'].includes(object.result),
+            )
+            .map((object) => `${object.type} ${object.name}`)
+        : [],
+    );
+    const held =
+      report.outcome === 'deployed' || report.outcome === 'unchanged'
+        ? touched
+        : touched.filter((object) => leftThere.has(`${object.type} ${object.name}`));
+    if (held.length > 0) {
       const baseKeys = new Set(
         baseRepository.objects.map((object) => `${object.type} ${object.name}`),
       );
@@ -924,7 +1029,7 @@ export class SystemCheckExecutor implements StepExecutor {
       );
       const rows: Record<string, unknown>[] = [];
       const gone: { type: string; name: string }[] = [];
-      for (const object of touched) {
+      for (const object of held) {
         const key = `${object.type} ${object.name}`;
         const was = earlier.get(key);
         const deleted = !fingerprints.has(key);
@@ -947,6 +1052,28 @@ export class SystemCheckExecutor implements StepExecutor {
         for (const object of gone) await cds.ql.DELETE.from(DEPLOYED).where({ ...mine, ...object });
         if (rows.length > 0) await UPSERT.into(DEPLOYED).entries(rows);
       });
+    }
+    if (afterwards !== undefined) {
+      return failed(
+        `The deployment to ${systemName} ended as ${report.outcome}, and what came after it failed: ${reasonOf(afterwards)}`,
+      );
+    }
+    // Stopped before anything was written, for a reason that is not in the change: the request,
+    // a lock, a package. The step fails, and runs again when that is settled.
+    if (report.outcome === 'refused') {
+      // The advice of the deployer, to bring the branch up to date, does not help a commit
+      // that is merged: it is the commit people approved, and ECF deploys no other (D34).
+      const merged =
+        approved !== undefined && (report.unexpected ?? []).length > 0
+          ? ' The pull request of this run is merged, so its commit cannot be brought up to date any more: cancel the run, and bring the change into the system with a new run that starts from the target branch as it is now.'
+          : '';
+      return failed(
+        `The deployment to ${systemName} was refused before anything was written: ${report.problems.join(' ')}${merged}`,
+      );
+    }
+    // Code of the run is on a transport request: its feature is in implementation from now on.
+    if (onRequest && transport !== undefined) {
+      await startImplementationOfRun(request.run.id, request.stage, transport);
     }
     if (restored?.record.outcome === 'restored') {
       // The sandbox holds nothing of the run any more.

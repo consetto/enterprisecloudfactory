@@ -25,27 +25,46 @@ service RunService {
   entity Runs       as
     projection on ecf.Runs {
       *,
-      /** What the run waits for from a person, in words, or nothing. */
-      case status
-        when 'awaiting-start'    then 'Start the stage'
-        when 'awaiting-decision' then 'Approve'
-        when 'awaiting-change'   then 'Push a commit'
-        when 'failed'            then 'Repair the failed step'
-        when 'paused'            then 'Resume the run'
+      /**
+       * What the run waits for from a person, in words, or nothing. An approval with a pull
+       * request is given there, and the gate passes when the pull request is approved and
+       * merged: the reading of the pull request notes what it still waits for, and what is
+       * asked follows it. The same words as in the list of pull requests.
+       */
+      case
+        when status = 'awaiting-start' then 'Start the stage'
+        when status = 'awaiting-decision'
+         and (pullRequest.waitsFor = 'merge' or pullRequest.note like '%approved and not merged%')
+        then 'Merge the pull request'
+        when status = 'awaiting-decision' and pullRequest.number is not null
+        then 'Approve and merge'
+        when status = 'awaiting-decision' then 'Approve'
+        when status = 'awaiting-change'   then 'Push a commit'
+        when status = 'failed'            then 'Repair the failed step'
+        when status = 'paused'            then 'Resume the run'
       end                               as asked       : String(40),
-      /** The status in words. */
+      /** The status in words: the same words in the lists of runs, requirements and features. */
       case status
         when 'awaiting-start'    then 'Waits to be started'
-        when 'awaiting-step'     then 'Working'
-        when 'running'           then 'Working'
+        when 'awaiting-step'     then 'In work'
+        when 'running'           then 'In work'
         when 'awaiting-decision' then 'Waits for approval'
-        when 'awaiting-change'   then 'Waits for a commit'
-        when 'failed'            then 'Failed'
+        when 'awaiting-change'   then 'Waits for a change'
+        when 'failed'            then 'Needs attention'
         when 'paused'            then 'Paused'
-        when 'completed'         then 'Completed'
+        when 'completed'         then 'Done'
         when 'stopped'           then 'Stopped'
         else status
       end                               as statusText  : String(40),
+      /** The kind of the work item, and how the run ended, in words. */
+      case kind
+        when 'task'    then 'Requirement'
+        when 'feature' then 'Feature'
+        else kind
+      end                               as kindText    : String(20),
+      // `substring` counts from 0 here, as in OData: the first letter large, the rest as it is.
+      upper(substring(endReason, 0, 1)) || replace(substring(endReason, 1), '-', ' ')
+                                        as endReasonText : String(40),
       /** The role of the people who can do that, as people read it. */
       case askedOf
         when 'RequirementEngineer' then 'Requirement Engineer'
@@ -70,8 +89,9 @@ service RunService {
         when status = 'completed' then 3
         else 0
       end                               as statusColour : Integer,
+      /** The title of the work item, as ECF last read it: the lists search, filter and sort by it. */
+      item.title                        as title,
       // Filled for each read, not kept in the database.
-      virtual null                      as title       : String(600),
       virtual null                      as detail      : String(1000),
       virtual null                      as workItemUrl : String(500),
       virtual null                      as dueAt       : Timestamp,
@@ -91,7 +111,8 @@ service RunService {
     }
     excluding {
       state,
-      activeKey
+      activeKey,
+      item
     }
     actions {
       // Pause, resume, cancel and retry are for the role that steers the run where it is; the
@@ -163,7 +184,16 @@ service RunService {
 
   /** The pull request of each run, as ECF read it last, and the commit its review judged. */
   @readonly
-  entity PullRequests as projection on ecf.RunPullRequests;
+  entity PullRequests as
+    projection on ecf.RunPullRequests {
+      *,
+      case state
+        when 'open'   then 'Open'
+        when 'merged' then 'Merged'
+        when 'closed' then 'Closed'
+        else state
+      end as stateText : String(20)
+    };
 
   /** The feature of Cloud ALM each run works for. */
   @readonly
@@ -175,11 +205,30 @@ service RunService {
 
   /** The jobs agents worked in for a run, in the pipeline of the git provider. */
   @readonly
-  entity RunnerJobs as projection on ecf.RunnerJobs excluding { task };
+  entity RunnerJobs as
+    projection on ecf.RunnerJobs {
+      *,
+      // The codes of ECF in a readable form: the first letter large, the hyphens as spaces.
+      upper(substring(kind, 0, 1)) || replace(substring(kind, 1), '-', ' ') as kindText : String(60),
+      upper(substring(state, 0, 1)) || replace(substring(state, 1), '-', ' ') as stateText : String(60)
+    }
+    excluding {
+      task
+    };
 
   /** Every deployment of a run to an SAP system, with what the system checks found. */
   @readonly
-  entity Deployments as projection on ecf.Deployments;
+  entity Deployments as
+    projection on ecf.Deployments {
+      *,
+      case role
+        when 'development' then 'Development system'
+        when 'sandbox'     then 'Sandbox'
+        else role
+      end as roleText : String(40),
+      upper(substring(outcome, 0, 1)) || replace(substring(outcome, 1), '-', ' ') as outcomeText : String(60),
+      upper(substring(checks, 0, 1)) || replace(substring(checks, 1), '-', ' ') as checksText : String(60)
+    };
 
   /** What runs have deployed to which system and the system still holds from them (RUN-13). */
   @readonly
@@ -190,24 +239,55 @@ service RunService {
   entity Transports as projection on ecf.WorkItemTransports;
 
   @readonly
-  entity Stages     as projection on ecf.StageInstances;
+  entity Stages     as
+    projection on ecf.StageInstances {
+      *,
+      upper(substring(state, 0, 1)) || replace(substring(state, 1), '-', ' ') as stateText : String(60)
+    };
 
   @readonly
-  entity Steps      as projection on ecf.StepExecutions;
+  entity Steps      as
+    projection on ecf.StepExecutions {
+      *,
+      upper(substring(state, 0, 1)) || replace(substring(state, 1), '-', ' ') as stateText : String(60),
+      upper(substring(checks, 0, 1)) || replace(substring(checks, 1), '-', ' ') as checksText : String(60)
+    };
 
   @readonly
-  entity History    as projection on ecf.RunEvents;
+  entity History    as
+    projection on ecf.RunEvents {
+      *,
+      upper(substring(what, 0, 1)) || replace(substring(what, 1), '-', ' ') as whatText : String(60)
+    };
 
   @readonly
-  entity Decisions  as projection on ecf.Decisions;
+  entity Decisions  as
+    projection on ecf.Decisions {
+      *,
+      upper(substring(outcome, 0, 1)) || replace(substring(outcome, 1), '-', ' ') as outcomeText : String(60),
+      upper(substring(channel, 0, 1)) || replace(substring(channel, 1), '-', ' ') as channelText : String(60)
+    };
 
   /** Every call of an AI agent: which model, what it cost, how it ended (AI-08). */
   @readonly
-  entity AgentCalls   as projection on ecf.AgentInvocations;
+  entity AgentCalls   as
+    projection on ecf.AgentInvocations {
+      *,
+      upper(substring(outcome, 0, 1)) || replace(substring(outcome, 1), '-', ' ') as outcomeText : String(60)
+    }
+    excluding {
+      // What the agent was given is not shown here: a step that works in a pipeline keeps the
+      // whole task there, with the text of the requirement.
+      inputs
+    };
 
   /** The results that steps produced and ECF keeps, such as a requirement review. */
   @readonly
-  entity Artifacts    as projection on ecf.Artifacts;
+  entity Artifacts    as
+    projection on ecf.Artifacts {
+      *,
+      upper(substring(kind, 0, 1)) || replace(substring(kind, 1), '-', ' ') as kindText : String(60)
+    };
 
   /** What ECF wrote to work items for a run. */
   @readonly
@@ -216,6 +296,32 @@ service RunService {
   /** What the changes read from Cloud ALM meant for runs. */
   @readonly
   entity Transitions as projection on ecf.WorkItemTransitions;
+
+  /** The kinds of work item a run is started for: what the dialog of `start` offers. */
+  @readonly
+  @cds.persistence.skip
+  entity WorkItemKinds {
+    key code : String(10);
+        name : String(40);
+  }
+
+  /** The roles an SAP system has for a project: what the dialog of `nameTransport` offers. */
+  @readonly
+  @cds.persistence.skip
+  entity SystemRoles {
+    key code : String(12);
+        name : String(40);
+  }
+
+  /**
+   * The states a run has in ECF, in the words every list uses: what the filters of the lists
+   * of runs, requirements and features offer.
+   */
+  @readonly
+  @cds.persistence.skip
+  entity RunStates {
+    key name : String(40);
+  }
 
   /**
    * Starts a run for a work item by hand, with the template that is active for it: for a work
@@ -272,23 +378,37 @@ service RunService {
           w.priority,
           w.assignee,
           w.lastSeenAt,
-          /** The status in words: the finer one where Cloud ALM gives it. */
+          /**
+           * The status in words: the finer one where Cloud ALM gives it. The names are Cloud
+           * ALM's: the first five as the tenant itself returned them on 2026-12-26 (analytics,
+           * Requirements), the others as SAP's description of the Tasks API names them.
+           */
           case coalesce(w.subStatus, w.status)
-            when 'CREATED'        then 'Created'
-            when 'IN_PLANNING'    then 'In Planning'
-            when 'TO_BE_APPROVED' then 'To Be Approved'
-            when 'IN_REALIZATION' then 'In Realization'
-            when 'NOT_PLANNED'    then 'Not Planned'
-            when 'CIPREQUOPEN'    then 'Open'
-            when 'CIPREQUINP'     then 'In Progress'
-            else coalesce(w.subStatus, w.status)
+            when 'CREATED'                 then 'In Refinement'
+            when 'IN_PLANNING'             then 'In Planning'
+            when 'TO_BE_APPROVED'          then 'In Approval'
+            when 'IN_REALIZATION'          then 'In Realization'
+            when 'NOT_PLANNED'             then 'Not Planned'
+            when 'APPROVED_FOR_DEPLOYMENT' then 'To Be Tested'
+            when 'SUCCESSFULLY_TESTED'     then 'Successfully Tested'
+            when 'CONFIRMED'               then 'Confirmed'
+            when 'BLOCKED'                 then 'Blocked'
+            when 'CIPREQUOPEN'             then 'Open'
+            when 'CIPREQUINP'              then 'In Progress'
+            when 'CIPREQUBLK'              then 'Blocked'
+            when 'CIPREQUCLOSE'            then 'Done'
+            when 'CIPREQUNO'               then 'Not Relevant'
+            // A code ECF has no name for, in a readable form: `SOME_CODE` as "Some code".
+            else upper(substring(coalesce(w.subStatus, w.status), 0, 1))
+              || lower(replace(substring(coalesce(w.subStatus, w.status), 1), '_', ' '))
           end                                        as statusText   : String(60),
           case w.approvalState
             when 'READY_4_APPR' then 'Ready for Approval'
             when 'APPROVED'     then 'Approved'
             when 'REJECTED'     then 'Rejected'
             when 'NO_APPR_REQ'  then 'No Approval Required'
-            else w.approvalState
+            else upper(substring(w.approvalState, 0, 1))
+              || lower(replace(substring(w.approvalState, 1), '_', ' '))
           end                                        as approvalText : String(60),
           case w.priority
             when 10 then 'Very High'
@@ -363,10 +483,19 @@ service RunService {
           w.priority,
           w.assignee,
           w.lastSeenAt,
+          // The names are Cloud ALM's: its list of feature statuses (FeatureStatus of the
+          // Features API), read from the tenant on 2026-12-26. It has these seven.
           case w.status
-            when 'CREATED'        then 'Created'
-            when 'IN_REALIZATION' then 'In Implementation'
-            else w.status
+            when 'CREATED'                 then 'In Specification'
+            when 'NOT_PLANNED'             then 'Not Planned'
+            when 'IN_REALIZATION'          then 'In Implementation'
+            when 'IN_TESTING'              then 'In Testing'
+            when 'SUCCESSFULLY_TESTED'     then 'Successfully Tested'
+            when 'APPROVED_FOR_DEPLOYMENT' then 'Ready for Production'
+            when 'CONFIRMED'               then 'Deployed'
+            // A code ECF has no name for, in a readable form: `SOME_CODE` as "Some code".
+            else upper(substring(w.status, 0, 1))
+              || lower(replace(substring(w.status, 1), '_', ' '))
           end                                        as statusText   : String(60),
           case w.priority
             when 10 then 'Very High'
@@ -472,6 +601,10 @@ service RunService {
           /** What the run asks of a person now, for the pull request it has now. */
           case
             when p.past = true then null
+            when r.status = 'awaiting-decision'
+             and (r.pullRequest.waitsFor = 'merge'
+               or r.pullRequest.note like '%approved and not merged%')
+            then 'Merge the pull request'
             when r.status = 'awaiting-decision' then 'Approve and merge'
             when r.status = 'awaiting-change'   then 'Push a commit'
             when r.status = 'failed'            then 'Repair the failed step'
@@ -490,8 +623,9 @@ service RunService {
             when r.askedOf = 'SystemAdmin'         then 'System Admin'
             else r.askedOf
           end                                        as askedOfText : String(30),
+          /** The title of the work item of the run, as ECF last read it. */
+          r.item.title                               as title,
           // Filled for each read.
-          virtual null                               as title       : String(600),
           virtual null                               as runUrl      : String(200)
     };
 
@@ -590,6 +724,9 @@ service RunTasks {
 
   /** The scheduled sweep over everything runs wait for. */
   event sweep {}
+
+  /** The scheduled marking of the features whose check has ended, in Cloud ALM. */
+  event markFeatures {}
 
   /** The scheduled reading of the pull requests of the runs that live. */
   event readPullRequests {}

@@ -1,7 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { checkObjects, type DeploymentReport, deploy, objectsOfRequest } from '../src/index.ts';
 import { FakeSystem } from './fake-system.ts';
-import { classFiles, domainFiles, type Files, packageFiles, planOf, tableFiles } from './files.ts';
+import {
+  classFiles,
+  dataElementFiles,
+  domainFiles,
+  type Files,
+  messageClassFiles,
+  packageFiles,
+  planFrom,
+  planOf,
+  serviceBindingFiles,
+  tableFiles,
+} from './files.ts';
 
 const PACKAGE = packageFiles('src/', 'Promotions');
 
@@ -171,6 +182,74 @@ describe('a deployment', () => {
     ]);
     system.changes.length = 0;
     expect((await deploy(planOf(base, head), system)).outcome).toBe('unchanged');
+    expect(system.changes).toEqual([]);
+  });
+
+  it('creates, changes and leaves alone a data element, a message class and a service binding', async () => {
+    const files = (state: string, messages: Record<string, string>, definition: string) => [
+      ...PACKAGE,
+      ...domainFiles('ZPROMO_STATE', 'State', ['A']),
+      ...dataElementFiles('ZPROMO_STATE_E', state, 'ZPROMO_STATE'),
+      ...messageClassFiles('ZPROMO', 'Promotion messages', messages),
+      ...serviceBindingFiles('ZUI_PROMO_O4', 'Promotions, OData V4', definition),
+    ];
+    const base = files('State', { '001': 'Product &amp;1 is unknown.' }, 'ZUI_PROMO');
+    const system = systemWith(PACKAGE);
+    const first = await deploy(planOf(PACKAGE, base), system);
+    expect(first.outcome).toBe('deployed');
+    expect(results(first)).toEqual({
+      'DOMA ZPROMO_STATE': 'created',
+      'DTEL ZPROMO_STATE_E': 'created',
+      'MSAG ZPROMO': 'created',
+      'SRVB ZUI_PROMO_O4': 'created',
+    });
+    // The second time the system holds each as git has it: nothing is written.
+    system.changes.length = 0;
+    expect((await deploy(planOf(PACKAGE, base), system)).outcome).toBe('unchanged');
+    expect(system.changes).toEqual([]);
+
+    // A label, a message more and another service definition: each is seen as a change.
+    const head = files(
+      'State of a promotion',
+      { '001': 'Product &amp;1 is unknown.', '002': 'Promotion &amp;1 overlaps &amp;2.' },
+      'ZUI_PROMO_2',
+    );
+    const second = await deploy(planOf(base, head), system);
+    expect(results(second)).toEqual({
+      'DTEL ZPROMO_STATE_E': 'changed',
+      'MSAG ZPROMO': 'changed',
+      'SRVB ZUI_PROMO_O4': 'changed',
+    });
+    expect(system.changes.filter((change) => change.startsWith('values'))).toEqual([
+      'values DTEL ZPROMO_STATE_E',
+      'values MSAG ZPROMO',
+      'values SRVB ZUI_PROMO_O4',
+    ]);
+  });
+
+  it('does not take for a change what a deployment never writes: other languages, and publishing', async () => {
+    const files = (german: Record<string, string>, published: boolean) => [
+      ...PACKAGE,
+      ...messageClassFiles(
+        'ZPROMO',
+        'Promotion messages',
+        { '001': 'Product &amp;1 is unknown.' },
+        german,
+      ),
+      ...serviceBindingFiles('ZUI_PROMO_O4', 'Promotions, OData V4', 'ZUI_PROMO', published),
+    ];
+    const base = files({}, false);
+    const system = systemWith(base);
+    // The files changed, so both objects are in the plan. The system holds all that is written.
+    const report = await deploy(
+      planOf(base, files({ '001': 'Produkt &amp;1 ist unbekannt.' }, true)),
+      system,
+    );
+    expect(report.outcome).toBe('unchanged');
+    expect(results(report)).toEqual({
+      'MSAG ZPROMO': 'unchanged',
+      'SRVB ZUI_PROMO_O4': 'unchanged',
+    });
     expect(system.changes).toEqual([]);
   });
 
@@ -467,6 +546,160 @@ describe('a deployment that fails', () => {
     ]);
   });
 
+  it('activates nothing when the system did not store a source as it was written', async () => {
+    const base = [...PACKAGE, ...classFiles('ZCL_OLD', 'result = 1.')];
+    const head = [
+      ...PACKAGE,
+      ...classFiles('ZCL_NEW', 'result = 2.'),
+      ...classFiles('ZCL_OLD', 'result = 11.'),
+    ];
+    const system = systemWith(base);
+    // The system answers that it wrote, and holds something else: an empty template.
+    const create = system.create.bind(system);
+    system.create = async (object, options) => {
+      const outcome = await create(object, options);
+      system.objects.get('CLAS ZCL_NEW')?.draft?.set('main', '*"* empty');
+      return outcome;
+    };
+    const report = await deploy(planOf(base, head), system);
+    expect(report.outcome).toBe('failed');
+    expect(report.problems).toEqual([
+      'CLAS ZCL_NEW: The system did not store the part main as it was written.',
+    ]);
+    expect(results(report)).toEqual({ 'CLAS ZCL_NEW': 'failed', 'CLAS ZCL_OLD': 'restored' });
+    // Nothing of the revision was activated: the one activation puts the old class back.
+    expect(system.changes).toEqual([
+      'create CLAS ZCL_NEW',
+      'write CLAS ZCL_OLD main checked',
+      'delete CLAS ZCL_NEW',
+      'write CLAS ZCL_OLD main',
+      'activate CLAS ZCL_OLD',
+    ]);
+    expect(system.objects.get('CLAS ZCL_OLD')?.active?.get('main')).toContain('result = 1.');
+    expect(report.checks).toEqual([]);
+  });
+
+  it('activates nothing when the system did not store values as they were written', async () => {
+    const base = [...PACKAGE, ...domainFiles('ZPROMO_STATE', 'State', ['A'])];
+    const head = [...PACKAGE, ...domainFiles('ZPROMO_STATE', 'State', ['A', 'B'])];
+    const system = systemWith(base);
+    // The system answers that it wrote, and wrote nothing.
+    system.writeValues = async () => ({ ok: true });
+    const report = await deploy(planOf(base, head), system);
+    expect(report.outcome).toBe('failed');
+    expect(report.problems).toEqual([
+      'DOMA ZPROMO_STATE: The system did not store the values as they were written.',
+    ]);
+    expect(results(report)).toEqual({ 'DOMA ZPROMO_STATE': 'failed' });
+    expect(system.objects.get('DOMA ZPROMO_STATE')?.activeValues).toMatchObject({
+      value: { fixedValues: [{ low: 'A' }] },
+    });
+    expect(report.checks).toEqual([]);
+  });
+
+  it('takes back what it wrote when the connection to the system breaks while it writes', async () => {
+    const base = [...PACKAGE, ...classFiles('ZCL_OLD', 'result = 1.')];
+    const head = [
+      ...PACKAGE,
+      ...classFiles('ZCL_A', 'result = 1.'),
+      ...classFiles('ZCL_B', 'result = 2.'),
+      ...classFiles('ZCL_OLD', 'result = 11.'),
+    ];
+    const system = systemWith(base);
+    const create = system.create.bind(system);
+    system.create = async (object, options) => {
+      if (object.name === 'ZCL_B') throw new Error('The connection was closed.');
+      return create(object, options);
+    };
+    const report = await deploy(planOf(base, head), system);
+    expect(report.outcome).toBe('failed');
+    expect(report.problems).toEqual(['The deployment was interrupted: The connection was closed.']);
+    expect(results(report)).toEqual({
+      'CLAS ZCL_A': 'withdrawn',
+      'CLAS ZCL_B': 'not-written',
+      'CLAS ZCL_OLD': 'not-written',
+    });
+    expect(system.changes).toEqual(['create CLAS ZCL_A', 'delete CLAS ZCL_A']);
+    expect(report.checks).toEqual([]);
+  });
+
+  it('says what stays in the system when the connection does not come back', async () => {
+    const base = [...PACKAGE, ...classFiles('ZCL_OLD', 'result = 1.')];
+    const head = [
+      ...PACKAGE,
+      ...classFiles('ZCL_A', 'result = 1.'),
+      ...classFiles('ZCL_OLD', 'result = 11.'),
+    ];
+    const system = systemWith(base);
+    // The activation breaks, and so does every call after it.
+    let broken = false;
+    const down = async (): Promise<never> => {
+      broken = true;
+      throw new Error('The connection was closed.');
+    };
+    system.activate = down;
+    const remove = system.delete.bind(system);
+    system.delete = async (ref, options) => (broken ? down() : remove(ref, options));
+    const writePart = system.writePart.bind(system);
+    system.writePart = async (object, part, options) =>
+      broken ? down() : writePart(object, part, options);
+
+    const report = await deploy(planOf(base, head), system);
+    expect(report.outcome).toBe('failed');
+    expect(report.problems).toEqual(['The deployment was interrupted: The connection was closed.']);
+    // Neither is reported as taken back: both are in the system as this deployment wrote them.
+    expect(results(report)).toEqual({ 'CLAS ZCL_A': 'draft', 'CLAS ZCL_OLD': 'draft' });
+    expect(report.objects.find((object) => object.name === 'ZCL_A')?.messages).toEqual([
+      'It was created by this deployment and could not be removed again: The connection was closed.',
+    ]);
+    expect(report.objects.find((object) => object.name === 'ZCL_OLD')?.messages).toEqual([
+      'The system holds the version that was written. It is not active, and could not be put back: The connection was closed.',
+    ]);
+    expect(system.objects.get('CLAS ZCL_OLD')?.active?.get('main')).toContain('result = 1.');
+  });
+
+  it('says so when what it created cannot be removed again', async () => {
+    const head = [
+      ...PACKAGE,
+      ...classFiles('ZCL_A', 'result = 1.'),
+      ...classFiles('ZCL_B', 'REFUSED'),
+    ];
+    const system = systemWith(PACKAGE);
+    system.undeletable.add('CLAS ZCL_A');
+    const report = await deploy(planOf(PACKAGE, head), system);
+    expect(report.outcome).toBe('failed');
+    // Not withdrawn: the class is in the system, in a version that is not active.
+    expect(results(report)).toEqual({ 'CLAS ZCL_A': 'draft', 'CLAS ZCL_B': 'failed' });
+    expect(report.objects.find((object) => object.name === 'ZCL_A')?.messages).toEqual([
+      'It was created by this deployment and could not be removed again: The object is locked.',
+    ]);
+    expect(system.objects.has('CLAS ZCL_A')).toBe(true);
+    expect(system.objects.get('CLAS ZCL_A')?.activated).toBe(false);
+  });
+
+  it('says so when a source was put back and the system does not activate it again', async () => {
+    const base = [...PACKAGE, ...classFiles('ZCL_OLD', 'result = 1.')];
+    const head = [
+      ...PACKAGE,
+      ...classFiles('ZCL_OLD', 'result = 2.'),
+      ...classFiles('ZCL_NEW', 'SYNTAX ERROR'),
+    ];
+    const system = systemWith(base);
+    const activate = system.activate.bind(system);
+    let activations = 0;
+    system.activate = async (refs) => {
+      activations += 1;
+      return activations > 1
+        ? { ok: false, message: 'The object is  locked\nby another user.', objects: [] }
+        : activate(refs);
+    };
+    const report = await deploy(planOf(base, head), system);
+    expect(results(report)).toEqual({ 'CLAS ZCL_NEW': 'failed', 'CLAS ZCL_OLD': 'draft' });
+    expect(report.objects.find((object) => object.name === 'ZCL_OLD')?.messages).toEqual([
+      'Its source was put back as it was, but the system lists it as not active: The object is locked by another user.',
+    ]);
+  });
+
   it('does not believe an activation until the active version was read', async () => {
     const system = systemWith(PACKAGE);
     system.keptInactive.add('CLAS ZCL_A');
@@ -508,6 +741,76 @@ describe('a deployment that fails', () => {
     expect(system.objects.get('CLAS ZCL_A')?.active?.get('main')).toBe('changed by someone else');
   });
 
+  it('says what is in the system when the connection breaks after the activation', async () => {
+    const base = [...PACKAGE, ...classFiles('ZCL_OLD', 'result = 1.')];
+    const head = [
+      ...PACKAGE,
+      ...classFiles('ZCL_NEW', 'result = 2.'),
+      ...classFiles('ZCL_OLD', 'result = 11.'),
+    ];
+    const system = systemWith(base);
+    const activate = system.activate.bind(system);
+    const inactive = system.inactive.bind(system);
+    let activated = false;
+    system.activate = async (refs) => {
+      activated = true;
+      return activate(refs);
+    };
+    system.inactive = async () => {
+      if (activated) throw new Error('The connection was closed.');
+      return inactive();
+    };
+    const report = await deploy(planOf(base, head), system);
+    expect(report.outcome).toBe('failed');
+    expect(report.problems).toEqual(['The deployment was interrupted: The connection was closed.']);
+    // Activated, and nothing is taken back after that.
+    expect(system.changes).toEqual([
+      'create CLAS ZCL_NEW',
+      'write CLAS ZCL_OLD main checked',
+      'activate CLAS ZCL_NEW, CLAS ZCL_OLD',
+    ]);
+    // Not reported as not written: both are in the system, and nobody read them again.
+    expect(results(report)).toEqual({ 'CLAS ZCL_NEW': 'failed', 'CLAS ZCL_OLD': 'failed' });
+    expect(report.objects.map((object) => object.messages)).toEqual([
+      [
+        'It was written, and the system reported the activation as done. Whether the active version is the one that was written could not be read.',
+      ],
+      [
+        'It was written, and the system reported the activation as done. Whether the active version is the one that was written could not be read.',
+      ],
+    ]);
+    expect(report.checks).toEqual([]);
+  });
+
+  it('reports technical settings the system refused or did not keep', async () => {
+    const table = (dataClass: string) => [
+      ...PACKAGE,
+      ...tableFiles('ZPROMO_A', { settings: { TABKAT: '1', TABART: dataClass, BUFALLOW: 'N' } }),
+    ];
+    const system = systemWith(PACKAGE);
+    const report = await deploy(planOf(PACKAGE, table('REFUSED')), system);
+    expect(report.outcome).toBe('failed');
+    expect(report.problems).toEqual([
+      'TABL ZPROMO_A: the technical settings could not be written.',
+    ]);
+    expect(results(report)).toEqual({ 'TABL ZPROMO_A': 'failed' });
+    expect(report.objects[0]?.messages).toEqual([
+      'The technical settings could not be written: The data class is not known.',
+    ]);
+    // The table itself is active: an activation is not taken back.
+    expect(system.objects.get('TABL ZPROMO_A')?.activated).toBe(true);
+    expect(report.checks).toEqual([]);
+
+    // The system answers that it wrote them, and holds what it held.
+    const forgetful = systemWith(PACKAGE);
+    forgetful.writeSettings = async () => ({ ok: true });
+    const second = await deploy(planOf(PACKAGE, table('APPL1')), forgetful);
+    expect(second.outcome).toBe('failed');
+    expect(second.objects[0]?.messages).toEqual([
+      'The technical settings could not be written: The system did not keep them as written.',
+    ]);
+  });
+
   it('reports a deletion the system refused, after the rest was done', async () => {
     const base = [
       ...PACKAGE,
@@ -540,6 +843,62 @@ describe('deletions', () => {
       'write CLAS ZCL_USER main checked',
       'activate CLAS ZCL_USER',
       'delete CLAS ZCL_USED',
+    ]);
+  });
+
+  it('are not carried out when the list of users is cut when it is asked for again', async () => {
+    const base = [...PACKAGE, ...classFiles('ZCL_USED', 'result = 1.'), ...tableFiles('ZPROMO_A')];
+    const head = [...PACKAGE, ...tableFiles('ZPROMO_A', { field: 'KEY' })];
+    const system = systemWith(base);
+    // The list is whole before the deployment writes, and cut after its activation.
+    const activate = system.activate.bind(system);
+    system.activate = async (refs) => {
+      const outcome = await activate(refs);
+      system.cutUsers = true;
+      return outcome;
+    };
+    const report = await deploy(planOf(base, head), system);
+    expect(report.outcome).toBe('failed');
+    expect(report.problems).toEqual([
+      'CLAS ZCL_USED was not deleted: the system returned only a part of the list of objects that use it.',
+    ]);
+    expect(results(report)).toEqual({ 'TABL ZPROMO_A': 'changed', 'CLAS ZCL_USED': 'not-deleted' });
+    expect(system.changes).not.toContain('delete CLAS ZCL_USED');
+  });
+
+  it('are not carried out for what an object outside the revision uses by then', async () => {
+    const base = [...PACKAGE, ...classFiles('ZCL_USED', 'result = 1.'), ...tableFiles('ZPROMO_A')];
+    const head = [...PACKAGE, ...tableFiles('ZPROMO_A', { field: 'KEY' })];
+    const system = systemWith(base);
+    // Nobody uses the class before the deployment writes. While it writes, someone starts to.
+    const users = system.users.bind(system);
+    let asked = 0;
+    system.users = async (ref) => {
+      asked += 1;
+      return asked > 1
+        ? { users: [{ type: 'CLAS', name: 'ZCL_OTHER', package: 'ZOTHER' }], complete: true }
+        : users(ref);
+    };
+    const report = await deploy(planOf(base, head), system);
+    expect(report.outcome).toBe('failed');
+    expect(report.problems).toEqual([
+      'CLAS ZCL_USED was not deleted: CLAS ZCL_OTHER still use it.',
+    ]);
+    expect(results(report)).toEqual({ 'TABL ZPROMO_A': 'changed', 'CLAS ZCL_USED': 'not-deleted' });
+    expect(system.changes).not.toContain('delete CLAS ZCL_USED');
+  });
+
+  it('are not believed until the object is read as gone', async () => {
+    const base = [...PACKAGE, ...classFiles('ZCL_GONE', 'result = 0.')];
+    const system = systemWith(base);
+    // The system answers that it deleted, and still has the class.
+    system.delete = async () => ({ ok: true });
+    const report = await deploy(planOf(base, PACKAGE), system);
+    expect(report.outcome).toBe('failed');
+    expect(report.problems).toEqual(['CLAS ZCL_GONE is still in the system after its deletion.']);
+    expect(results(report)).toEqual({ 'CLAS ZCL_GONE': 'failed' });
+    expect(report.objects[0]?.messages).toEqual([
+      'The system reported it as deleted, and still has it.',
     ]);
   });
 
@@ -848,5 +1207,284 @@ describe('the checks of objects as the system holds them', () => {
     ]);
     expect(system.calls).toContain('atc CLAS ZCL_A STRICT');
     expect(system.changes).toEqual([]);
+  });
+});
+
+describe('a deployment that is told to stop', () => {
+  const STOPPED = 'The deployment was stopped: the step was cancelled, or its time was over.';
+
+  it('writes nothing when it is told before it wrote', async () => {
+    const base = [...PACKAGE, ...classFiles('ZCL_A', 'result = 1.')];
+    const system = systemWith(base);
+    const report = await deploy(
+      planOf(base, [...PACKAGE, ...classFiles('ZCL_A', 'result = 2.')]),
+      system,
+      { signal: AbortSignal.abort() },
+    );
+    expect(report.outcome).toBe('refused');
+    expect(report.problems).toEqual([`${STOPPED} Nothing was written.`]);
+    expect(system.calls).toEqual(['inactive']);
+  });
+
+  it('stops between two objects and takes back what it wrote, on calls that still go through', async () => {
+    const base = [...PACKAGE, ...classFiles('ZCL_B', 'result = 1.')];
+    const head = [
+      ...PACKAGE,
+      ...classFiles('ZCL_A', 'result = 1.'),
+      ...classFiles('ZCL_B', 'result = 2.'),
+      ...classFiles('ZCL_C', 'result = 3.'),
+    ];
+    const system = systemWith(base);
+    // The step is cancelled while the second object is written.
+    const stop = new AbortController();
+    const writePart = system.writePart.bind(system);
+    system.writePart = async (object, part, options) => {
+      const outcome = await writePart(object, part, options);
+      stop.abort();
+      return outcome;
+    };
+
+    const report = await deploy(planOf(base, head), system, { signal: stop.signal });
+    expect(report.outcome).toBe('failed');
+    expect(report.problems).toEqual([
+      `${STOPPED} What it had written was taken back as far as the objects say.`,
+    ]);
+    expect(results(report)).toEqual({
+      'CLAS ZCL_A': 'withdrawn',
+      'CLAS ZCL_B': 'restored',
+      'CLAS ZCL_C': 'not-written',
+    });
+    expect(system.changes).toEqual([
+      'create CLAS ZCL_A',
+      'write CLAS ZCL_B main checked',
+      // The third object is not begun. What was written is taken back.
+      'delete CLAS ZCL_A',
+      'write CLAS ZCL_B main',
+      'activate CLAS ZCL_B',
+    ]);
+    expect(system.objects.has('CLAS ZCL_A')).toBe(false);
+    expect(system.objects.get('CLAS ZCL_B')?.active?.get('main')).toContain('result = 1.');
+    expect(await system.inactive()).toEqual([]);
+    expect(report.checks).toEqual([]);
+  });
+
+  it('stops before the activation at the latest', async () => {
+    const base = [...PACKAGE, ...classFiles('ZCL_A', 'result = 1.')];
+    const system = systemWith(base);
+    const stop = new AbortController();
+    const writePart = system.writePart.bind(system);
+    system.writePart = async (object, part, options) => {
+      const outcome = await writePart(object, part, options);
+      stop.abort();
+      return outcome;
+    };
+    const report = await deploy(
+      planOf(base, [...PACKAGE, ...classFiles('ZCL_A', 'result = 2.')]),
+      system,
+      { signal: stop.signal },
+    );
+    expect(report.outcome).toBe('failed');
+    expect(results(report)).toEqual({ 'CLAS ZCL_A': 'restored' });
+    // The one activation is that of the version that was put back.
+    expect(system.changes).toEqual([
+      'write CLAS ZCL_A main checked',
+      'write CLAS ZCL_A main',
+      'activate CLAS ZCL_A',
+    ]);
+    expect(system.objects.get('CLAS ZCL_A')?.active?.get('main')).toContain('result = 1.');
+  });
+
+  it('goes on to its end once it activated, and leaves only the checks out', async () => {
+    const base = [
+      ...PACKAGE,
+      ...classFiles('ZCL_A', 'result = 1.'),
+      ...classFiles('ZCL_OLD', 'result = 0.'),
+    ];
+    const head = [...PACKAGE, ...classFiles('ZCL_A', 'result = 2.')];
+    const system = systemWith(base);
+    const stop = new AbortController();
+    const activate = system.activate.bind(system);
+    system.activate = async (refs) => {
+      const outcome = await activate(refs);
+      stop.abort();
+      return outcome;
+    };
+    const report = await deploy(planOf(base, head), system, {
+      signal: stop.signal,
+      checks: { syntax: true, unitTests: true, atc: true },
+    });
+    // The system has changed for everyone: the report says what it holds, and the deletion
+    // that belongs to the revision is carried out.
+    expect(report.outcome).toBe('deployed');
+    expect(results(report)).toEqual({ 'CLAS ZCL_A': 'changed', 'CLAS ZCL_OLD': 'deleted' });
+    expect(checks(report)).toEqual([
+      'syntax ZCL_A: not-run',
+      'unit-tests ZCL_A: not-run',
+      'atc ZCL_A: not-run',
+    ]);
+    expect(report.checks[0]?.reason).toBe('The step ended before the check ran.');
+    expect(system.calls.some((call) => /^(syntax|unit tests|atc) /.test(call))).toBe(false);
+  });
+});
+
+describe('a deployment over a version of an object the change did not start from', () => {
+  const v1 = [...PACKAGE, ...classFiles('ZCL_A', 'result = 1.')];
+  const v2 = [...PACKAGE, ...classFiles('ZCL_A', 'result = 2.')];
+  const other = [...PACKAGE, ...classFiles('ZCL_A', 'result = 99.')];
+  const REFUSED =
+    'The system holds CLAS ZCL_A in a version that is neither the one this change started from nor the one it brings, and the deployment would write over it. If another change was deployed since the branch started, update the branch from its target and have the change approved again. If the object was changed in the system directly, bring that version into git first, or take what was done there over into the change.';
+
+  it('is refused before anything is written', async () => {
+    const system = systemWith(other);
+    const report = await deploy(planFrom(v1, v2), system);
+    expect(report.outcome).toBe('refused');
+    expect(report.problems).toEqual([REFUSED]);
+    expect(results(report)).toEqual({ 'CLAS ZCL_A': 'not-written' });
+    expect(report.objects[0]?.messages).toEqual([
+      'The system holds a version of it that this change did not start from, and that the change does not contain.',
+    ]);
+    expect(system.changes).toEqual([]);
+    // A plan that does not say what the change started from is carried out as before.
+    expect((await deploy(planOf(v1, v2), systemWith(other))).outcome).toBe('deployed');
+  });
+
+  it('is carried out when the system holds what the change started from, or what it brings', async () => {
+    const started = systemWith(v1);
+    expect((await deploy(planFrom(v1, v2), started)).outcome).toBe('deployed');
+    expect((await deploy(planFrom(v1, v2), started)).outcome).toBe('unchanged');
+  });
+
+  it('is not refused for the layout of a source alone', async () => {
+    const system = systemWith(v1);
+    const stored = system.objects.get('CLAS ZCL_A')?.active as Map<string, string>;
+    // As an editor leaves it: blanks at the end of lines, and no line end after the last line.
+    stored.set(
+      'main',
+      (stored.get('main') as string)
+        .split('\n')
+        .map((line) => `${line}  `)
+        .join('\n')
+        .trimEnd(),
+    );
+    const report = await deploy(planFrom(v1, v2), system);
+    expect(report.problems).toEqual([]);
+    expect(report.outcome).toBe('deployed');
+  });
+
+  it('is carried out when the branch took in the version the system holds', async () => {
+    // Another change was deployed since the branch started, and the branch was updated from
+    // its target: the system holds what the target had then.
+    const system = systemWith(other);
+    expect((await deploy(planFrom(v1, v2), system)).outcome).toBe('refused');
+    expect((await deploy(planFrom(v1, v2, [other]), system)).outcome).toBe('deployed');
+  });
+
+  it('is carried out when the change contains what was done in the system', async () => {
+    const hotfix = classFiles('ZCL_A', 'result = 1.\n    result = result + 5. " hotfix');
+    const system = systemWith([...PACKAGE, ...hotfix]);
+    const without = await deploy(planFrom(v1, v2), system);
+    expect(without.outcome).toBe('refused');
+
+    const taken = [
+      ...PACKAGE,
+      ...classFiles(
+        'ZCL_A',
+        'result = 1.\n    result = result + 5. " hotfix\n    result = result * 2.',
+      ),
+    ];
+    const report = await deploy(planFrom(v1, taken), system);
+    expect(report.problems).toEqual([]);
+    expect(report.outcome).toBe('deployed');
+  });
+
+  it('looks at the parts it writes only, and takes a part nobody wrote for none', async () => {
+    const tested = [
+      ...PACKAGE,
+      ...classFiles('ZCL_A', 'result = 1.', {
+        testclasses: 'CLASS ltc DEFINITION FOR TESTING. ENDCLASS.',
+      }),
+    ];
+    // The system gives a part nobody wrote a line of its own; git has no file for it.
+    expect((await deploy(planFrom(v1, tested), systemWith(v1))).outcome).toBe('deployed');
+
+    // Tests someone wrote in the system, which git never had, would be lost.
+    const system = systemWith([
+      ...PACKAGE,
+      ...classFiles('ZCL_A', 'result = 1.', {
+        testclasses: 'CLASS ltc_theirs DEFINITION FOR TESTING. ENDCLASS.',
+      }),
+    ]);
+    const report = await deploy(planFrom(v1, tested), system);
+    expect(report.outcome).toBe('refused');
+    expect(system.changes).toEqual([]);
+
+    // The main source differs in the system and is not written: nothing of it is lost.
+    const elsewhere = systemWith([
+      ...PACKAGE,
+      ...classFiles('ZCL_A', 'result = 1.', { testclasses: '" tests' }),
+    ]);
+    const base = [...PACKAGE, ...classFiles('ZCL_A', 'result = 1.', { testclasses: '" tests' })];
+    const head = [...PACKAGE, ...classFiles('ZCL_A', 'result = 1.', { testclasses: '" more' })];
+    expect((await deploy(planFrom(base, head), elsewhere)).outcome).toBe('deployed');
+  });
+
+  it('is refused for an object that is written as values, and for an object that is deleted', async () => {
+    const base = [
+      ...PACKAGE,
+      ...domainFiles('ZPROMO_STATE', 'State', ['A']),
+      ...classFiles('ZCL_OLD', 'result = 1.'),
+    ];
+    const head = [...PACKAGE, ...domainFiles('ZPROMO_STATE', 'State', ['A', 'C'])];
+    // Someone added a value to the domain and changed the class that is to go.
+    const system = systemWith([
+      ...PACKAGE,
+      ...domainFiles('ZPROMO_STATE', 'State', ['A', 'B']),
+      ...classFiles('ZCL_OLD', 'result = 7.'),
+    ]);
+    const report = await deploy(planFrom(base, head), system);
+    expect(report.outcome).toBe('refused');
+    expect(report.problems).toHaveLength(1);
+    expect(report.problems[0]).toMatch(
+      /^The system holds DOMA ZPROMO_STATE, CLAS ZCL_OLD in a version/,
+    );
+    expect(results(report)).toEqual({
+      'DOMA ZPROMO_STATE': 'not-written',
+      'CLAS ZCL_OLD': 'not-deleted',
+    });
+    expect(system.changes).toEqual([]);
+
+    const asStarted = systemWith(base);
+    const done = await deploy(planFrom(base, head), asStarted);
+    expect(done.outcome).toBe('deployed');
+    expect(results(done)).toEqual({ 'DOMA ZPROMO_STATE': 'changed', 'CLAS ZCL_OLD': 'deleted' });
+  });
+
+  it('writes over an object that is new in the change and in the system already, and says so', async () => {
+    const system = systemWith(other);
+    const report = await deploy(planFrom(PACKAGE, v2), system);
+    expect(report.outcome).toBe('deployed');
+    expect(report.notes).toEqual([
+      'CLAS ZCL_A: the system holds an object of that name already, and the revisions the change started from do not have it. It is written over.',
+    ]);
+  });
+});
+
+describe('checks that are told to stop', () => {
+  it('report what did not run as that', async () => {
+    const system = systemWith([...PACKAGE, ...classFiles('ZCL_A', 'result = 1.')]);
+    system.calls.length = 0;
+    const reports = await checkObjects(
+      system,
+      [{ type: 'CLAS', name: 'ZCL_A' }],
+      { syntax: true, unitTests: true, atc: true },
+      () => true,
+      AbortSignal.abort(),
+    );
+    expect(reports.map((report) => `${report.check} ${report.status}`)).toEqual([
+      'syntax not-run',
+      'unit-tests not-run',
+      'atc not-run',
+    ]);
+    expect(system.calls).toEqual([]);
   });
 });

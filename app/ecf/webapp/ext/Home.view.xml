@@ -7,6 +7,7 @@
         <GenericTile
           id="tileWork"
           class="ecfTile"
+          state="{home>/tiles}"
           header="{i18n>navWork}"
           subheader="{i18n>tileWorkSub}"
           press=".onWork"
@@ -23,6 +24,7 @@
         <GenericTile
           id="tileRuns"
           class="ecfTile"
+          state="{home>/tiles}"
           header="{i18n>navRuns}"
           subheader="{i18n>tileRunsSub}"
           press=".onRuns"
@@ -39,6 +41,7 @@
         <GenericTile
           id="tileRequirements"
           class="ecfTile"
+          state="{home>/tiles}"
           header="{i18n>navRequirements}"
           subheader="{i18n>tileRequirementsSub}"
           press=".onRequirements"
@@ -55,6 +58,7 @@
         <GenericTile
           id="tileFeatures"
           class="ecfTile"
+          state="{home>/tiles}"
           header="{i18n>navFeatures}"
           subheader="{i18n>tileRequirementsSub}"
           press=".onFeatures"
@@ -71,6 +75,7 @@
         <GenericTile
           id="tilePulls"
           class="ecfTile"
+          state="{home>/tiles}"
           header="{i18n>navPullRequests}"
           subheader="{i18n>tilePullsSub}"
           press=".onPullRequests"

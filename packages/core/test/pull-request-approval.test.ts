@@ -50,7 +50,17 @@ const accounts = new Map<string, MappedAccount>([
 ]);
 
 const judge = (state: PullRequest['state'], reviews: Review[], count = 1) =>
-  judgePullRequest({ pull: pull(state), reviews, accounts, role: 'Reviewer', count });
+  judgePullRequest({
+    pull: pull(state),
+    reviews,
+    accounts,
+    role: 'Reviewer',
+    count,
+    target: 'main',
+  });
+
+/** The review as the provider shows it once it was dismissed: the same entry, in its place. */
+const dismissed = (given: Review): Review => ({ ...given, state: 'dismissed' });
 
 describe('a pull request at a gate', () => {
   it('passes the gate when it is merged with the approvals of mapped persons for the merged commit', () => {
@@ -66,10 +76,12 @@ describe('a pull request at a gate', () => {
       outcome: 'waiting',
       reason:
         'The pull request is open; 0 of 1 approvals for the commit b1e2d3c come from accounts mapped to a person with the role Reviewer.',
+      awaits: 'approval',
     });
     expect(judge('open', [review('1', 'approved')])).toEqual({
       outcome: 'waiting',
       reason: 'The pull request is approved and not merged yet.',
+      awaits: 'merge',
     });
   });
 
@@ -87,6 +99,7 @@ describe('a pull request at a gate', () => {
       outcome: 'waiting',
       reason:
         'The pull request is merged, but 0 of 1 approvals for the commit b1e2d3c come from accounts mapped to a person with the role Reviewer.',
+      awaits: 'approval',
     });
   });
 
@@ -103,6 +116,7 @@ describe('a pull request at a gate', () => {
       accounts,
       role: 'Reviewer',
       count: 1,
+      target: 'main',
     });
     expect(own.outcome).toBe('waiting');
   });
@@ -115,20 +129,30 @@ describe('a pull request at a gate', () => {
       accounts,
       role: 'Reviewer',
       count: 1,
+      target: 'main',
     });
     expect(own).toEqual({
       outcome: 'waiting',
       reason: `The pull request is merged, but 0 of 1 approvals for the commit ${HEAD.slice(0, 7)} come from accounts mapped to a person with the role Reviewer. The approval of anna@example.com does not count: anna@example.com opened the pull request.`,
+      awaits: 'approval',
     });
   });
 
   it('does not count the approval of a person whose own work the change is', () => {
     // ECF opened the pull request; Ben pushed a commit to it, and approves that commit.
     const own = new Map([['ben@example.com', 'wrote a commit of the pull request']]);
-    const input = { pull: pull('merged'), accounts, role: 'Reviewer', count: 1, own };
+    const input = {
+      pull: pull('merged'),
+      accounts,
+      role: 'Reviewer',
+      count: 1,
+      target: 'main',
+      own,
+    };
     expect(judgePullRequest({ ...input, reviews: [review('2', 'approved')] })).toEqual({
       outcome: 'waiting',
       reason: `The pull request is merged, but 0 of 1 approvals for the commit ${HEAD.slice(0, 7)} come from accounts mapped to a person with the role Reviewer. The approval of ben@example.com does not count: ben@example.com wrote a commit of the pull request.`,
+      awaits: 'approval',
     });
     // Another person's approval passes the gate, and Ben's is not named among those that count.
     expect(
@@ -146,6 +170,7 @@ describe('a pull request at a gate', () => {
 
   it('decides nothing when it goes into another branch than that of the project', () => {
     const input = { reviews: [review('1', 'approved')], accounts, role: 'Reviewer', count: 1 };
+    // The branch of the project is always said: without it nothing could be decided.
     const elsewhere = (state: PullRequest['state']): PullRequest => ({
       ...pull(state),
       base: { branch: 'scratch' },
@@ -166,8 +191,41 @@ describe('a pull request at a gate', () => {
     );
   });
 
+  it('compares persons without regard to case and to blanks around them', () => {
+    // The mapping was typed by hand; the sign-in writes the same address in its own case.
+    const typed = new Map<string, MappedAccount>([
+      ['1', { person: ' Anna@Example.com ', roles: ['Reviewer'] }],
+      ['4', { person: 'anna@example.com', roles: ['Reviewer'] }],
+      ['2', { person: 'Ben@Example.com', roles: ['Reviewer'] }],
+    ]);
+    const input = { pull: pull('merged'), role: 'Reviewer', target: 'main', accounts: typed };
+    // Ben started the stage: his approval is his own work, however his mapping is written.
+    const own = new Map([['ben@example.com', 'started the stage "approval" of the run']]);
+    expect(
+      judgePullRequest({ ...input, count: 1, own, reviews: [review('2', 'approved')] }).outcome,
+    ).toBe('waiting');
+    // Two accounts of Anna, written differently, are one person.
+    expect(
+      judgePullRequest({
+        ...input,
+        count: 2,
+        reviews: [review('1', 'approved'), review('4', 'approved')],
+      }).outcome,
+    ).toBe('waiting');
+    // And an author is the same person under both of them.
+    expect(
+      judgePullRequest({
+        ...input,
+        count: 1,
+        pull: { ...pull('merged'), author: { id: '4', login: 'anna', kind: 'person' } },
+        reviews: [review('1', 'approved')],
+      }).outcome,
+    ).toBe('waiting');
+  });
+
   it('takes what an account said last: an approval taken back, or given after an objection', () => {
-    expect(judge('merged', [review('1', 'approved'), review('1', 'dismissed')])).toMatchObject({
+    // A dismissed review stays one entry, where it was given: nothing is left of the approval.
+    expect(judge('merged', [dismissed(review('1', 'approved'))])).toMatchObject({
       outcome: 'waiting',
     });
     expect(
@@ -179,20 +237,126 @@ describe('a pull request at a gate', () => {
     ).toMatchObject({ outcome: 'approved' });
   });
 
+  it('lets a request for changes stand again when the later review is dismissed, and no approval', () => {
+    // Approved, then asked for changes, and that request was dismissed: no approval comes back
+    // by what another person does.
+    expect(
+      judge('merged', [review('1', 'approved'), dismissed(review('1', 'changes-requested'))]),
+    ).toMatchObject({ outcome: 'waiting', awaits: 'approval' });
+    // The account approves again: that counts.
+    expect(
+      judge('merged', [
+        review('1', 'approved'),
+        dismissed(review('1', 'changes-requested')),
+        review('1', 'approved'),
+      ]),
+    ).toEqual({ outcome: 'approved', by: ['anna@example.com'], revision: HEAD });
+    // Asked for changes, then approved, and that approval was dismissed: the request stands.
+    expect(
+      judge('open', [review('2', 'changes-requested'), dismissed(review('2', 'approved'))]),
+    ).toMatchObject({ outcome: 'rejected', by: 'ben@example.com', asks: 'changes' });
+    // What stands again holds for its commit only.
+    expect(
+      judge('open', [review('2', 'changes-requested', OLD), dismissed(review('2', 'approved'))])
+        .outcome,
+    ).toBe('waiting');
+    // The dismissed review of one account takes nothing from what another account said.
+    expect(judge('merged', [review('1', 'approved'), dismissed(review('2', 'approved'))])).toEqual({
+      outcome: 'approved',
+      by: ['anna@example.com'],
+      revision: HEAD,
+    });
+  });
+
   it('is rejected by a person with the role who asks for changes to this commit', () => {
     expect(judge('open', [review('2', 'changes-requested')])).toEqual({
       outcome: 'rejected',
       by: 'ben@example.com',
       revision: HEAD,
       reason: 'Changes were requested in the pull request.',
+      // The pull request is open: what was reviewed can be reworked, where the gate says so.
+      asks: 'changes',
     });
     // Asked for an earlier commit, or by someone without the role: the gate goes on waiting.
     expect(judge('open', [review('2', 'changes-requested', OLD)]).outcome).toBe('waiting');
     expect(judge('open', [review('3', 'changes-requested')]).outcome).toBe('waiting');
   });
 
+  it('passes the gate once it is merged with its approvals, also when another reviewer asked for changes', () => {
+    // The merge has happened: what one reviewer asked for cannot be reworked in this pull
+    // request any more, and the approvals the gate asks for are there.
+    expect(judge('merged', [review('1', 'approved'), review('2', 'changes-requested')])).toEqual({
+      outcome: 'approved',
+      by: ['anna@example.com'],
+      revision: HEAD,
+    });
+    // Open, the same reviews reject it.
+    expect(
+      judge('open', [review('1', 'approved'), review('2', 'changes-requested')]),
+    ).toMatchObject({ outcome: 'rejected', by: 'ben@example.com' });
+    // Merged without the approvals, the request for changes is not what it waits for.
+    expect(judge('merged', [review('2', 'changes-requested')])).toMatchObject({
+      outcome: 'waiting',
+      awaits: 'approval',
+    });
+  });
+
+  it('does not take a request for changes of the account that opened it for an objection', () => {
+    const byAnna = (reviews: Review[]) =>
+      judgePullRequest({
+        pull: { ...pull('open'), author: { id: '1', login: 'anna', kind: 'person' } },
+        reviews,
+        accounts,
+        role: 'Reviewer',
+        count: 1,
+        target: 'main',
+      });
+    // An author cannot review their own pull request; what the provider lists all the same
+    // stops nothing.
+    expect(byAnna([review('1', 'changes-requested')])).toMatchObject({
+      outcome: 'waiting',
+      awaits: 'approval',
+    });
+    // Whoever may not approve their own work may still say that it is not ready: the same
+    // person with another account, and a person who wrote a commit of the pull request.
+    expect(byAnna([review('4', 'changes-requested')])).toMatchObject({
+      outcome: 'rejected',
+      by: 'anna@example.com',
+    });
+    expect(
+      judgePullRequest({
+        pull: pull('open'),
+        reviews: [review('2', 'changes-requested')],
+        accounts,
+        role: 'Reviewer',
+        count: 1,
+        target: 'main',
+        own: new Map([['ben@example.com', 'wrote a commit of the pull request']]),
+      }),
+    ).toMatchObject({ outcome: 'rejected', by: 'ben@example.com' });
+  });
+
+  it('goes by the order in which the reviews are listed, not by the times they carry', () => {
+    // The provider lists reviews in the order they were given. A time on a review is when it
+    // was submitted, and is not what decides.
+    const approval = review('1', 'approved');
+    const request = review('1', 'changes-requested');
+    expect(judge('open', [approval, request])).toMatchObject({ outcome: 'rejected' });
+    expect(judge('open', [request, approval])).toMatchObject({
+      outcome: 'waiting',
+      awaits: 'merge',
+    });
+  });
+
   it('is rejected when it is closed without a merge', () => {
     expect(judge('closed', [review('1', 'approved')])).toEqual({
+      outcome: 'rejected',
+      by: CLOSED_WITHOUT_MERGE,
+      revision: HEAD,
+      reason: 'The pull request was closed without a merge.',
+    });
+    // Closed after changes were asked for: the matter is ended, nothing is reworked.
+    expect(judge('closed', [review('2', 'changes-requested')])).toEqual({
       outcome: 'rejected',
       by: CLOSED_WITHOUT_MERGE,
       revision: HEAD,

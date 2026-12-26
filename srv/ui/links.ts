@@ -15,3 +15,16 @@ export function placeOfFinding(
   const query = `path=${encodeURIComponent(path)}${line === null ? '' : `&line=${line}`}`;
   return `[${place}](${runUrl}?${query})`;
 }
+
+/**
+ * The links of a work item a page may show as links: those of the web. Cloud ALM keeps what a
+ * person typed as an address, and an address like `javascript:` would act in the page when it
+ * is followed.
+ */
+export function webLinks(
+  links: readonly { name: string; url: string }[] | undefined,
+): { name: string; url: string }[] {
+  return (links ?? [])
+    .filter((link) => /^https?:\/\//i.test(link.url.trim()))
+    .map((link) => ({ name: link.name, url: link.url.trim() }));
+}

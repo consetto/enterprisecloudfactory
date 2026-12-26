@@ -68,11 +68,29 @@ type Row = Readonly<Record<string, unknown>>;
 const field = (row: Row, name: string): string =>
   typeof row[name] === 'string' ? (row[name] as string).trim() : '';
 
-const number = (value: string) => String(Number.parseInt(value || '0', 10));
+/**
+ * A value of the files that cannot be written into a definition as it stands. The definition is
+ * text the system reads: a value that is no number, or a name that holds a quote or a line end,
+ * would be read as something else than was meant.
+ */
+class Unwritable extends Error {}
+
+const number = (value: string) => {
+  if (!/^\d*$/.test(value)) throw new Unwritable(`"${value}" stands where a number belongs`);
+  return String(Number.parseInt(value || '0', 10));
+};
+
+/** A name that goes into the definition as it is, in lower case. */
+const plain = (name: string) => {
+  if (/["'\\\s;{}@:]/.test(name)) {
+    throw new Unwritable(`"${name}" stands where a name belongs`);
+  }
+  return name.toLowerCase();
+};
 
 /** A name as the definition language writes it: plain where it can, in quotes otherwise. */
 const nameOf = (name: string) => {
-  const lower = name.toLowerCase();
+  const lower = plain(name);
   return /^[a-z_/][a-z0-9_/]*$/.test(lower) ? lower : `"${lower}"`;
 };
 
@@ -220,6 +238,15 @@ export function tableSource(
   object: RepositoryObject,
   dataElements: DataElementTypes = { dataTypeOf: () => undefined },
 ): TableTranslation {
+  try {
+    return tableSourceOf(object, dataElements);
+  } catch (error) {
+    if (!(error instanceof Unwritable)) throw error;
+    return { problems: [`${object.name}: ${error.message}, which cannot be written.`] };
+  }
+}
+
+function tableSourceOf(object: RepositoryObject, dataElements: DataElementTypes): TableTranslation {
   const problems: string[] = [];
   const header = (object.values.DD02V ?? {}) as Row;
   const name = field(header, 'TABNAME') || object.name;
@@ -257,7 +284,7 @@ export function tableSource(
       const included = field(row, 'PRECFIELD');
       const group = field(row, 'GROUPNAME');
       const suffix = field(row, 'SUFFIX');
-      const target = `include ${nameOf(included)}${suffix ? ` with suffix ${suffix.toLowerCase()}` : ''}`;
+      const target = `include ${nameOf(included)}${suffix ? ` with suffix ${plain(suffix)}` : ''}`;
       lines.push(`  ${key}${group ? `${nameOf(group)} : ` : ''}${target}${notNull};`);
       continue;
     }
@@ -297,9 +324,7 @@ export function tableSource(
         continue;
       }
       const semantics = amount ? 'amount.currencyCode' : 'quantity.unitOfMeasure';
-      lines.push(
-        `  @Semantics.${semantics} : '${referenceTable.toLowerCase()}.${referenceField.toLowerCase()}'`,
-      );
+      lines.push(`  @Semantics.${semantics} : '${plain(referenceTable)}.${plain(referenceField)}'`);
     }
     const foreignKey = foreignKeys.get(fieldName);
     foreignKeys.delete(fieldName);
@@ -319,6 +344,10 @@ export function tableSource(
       `${name} has a foreign key on ${fieldName}, which is no field of the table itself; foreign keys on included fields are not written yet.`,
     );
   }
+  const deliveryClass = field(header, 'CONTFLAG') || 'A';
+  if (!/^[A-Z]$/.test(deliveryClass)) {
+    problems.push(`${name}: the delivery class ${deliveryClass} is not known.`);
+  }
   if (problems.length > 0) return { problems };
 
   const annotations = [
@@ -328,7 +357,7 @@ export function tableSource(
   if (kind === 'TRANSP') {
     annotations.push(
       '@AbapCatalog.tableCategory : #TRANSPARENT',
-      `@AbapCatalog.deliveryClass : #${field(header, 'CONTFLAG') || 'A'}`,
+      `@AbapCatalog.deliveryClass : #${deliveryClass}`,
       `@AbapCatalog.dataMaintenance : ${MAINTENANCE[field(header, 'MAINFLAG')] ?? '#RESTRICTED'}`,
     );
   }

@@ -9,13 +9,19 @@ import cds from '@sap/cds';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { recordAuditEvent } from '../../srv/audit/audit-store.ts';
 import { setGitProvider, setTemplateSource, setWorkItemPort } from '../../srv/ports.ts';
-import { readAllProjects } from '../../srv/reading/reader.ts';
-import { stepsAtWork } from '../../srv/runs/steps.ts';
+import { persistently, releaseStepsAtWork, stepsAtWork } from '../../srv/runs/steps.ts';
 import { sweepRuns } from '../../srv/runs/sweep.ts';
 import { handleTransitions } from '../../srv/runs/transitions.ts';
 import { queuedTask } from '../../srv/tasks.ts';
 import { FakeWorkItems } from './fake-work-items.ts';
-import { FakeGit, installStandIn, MemoryTemplates, StandIn, until } from './stand-ins.ts';
+import {
+  FakeGit,
+  installStandIn,
+  MemoryTemplates,
+  readProjects,
+  StandIn,
+  until,
+} from './stand-ins.ts';
 import { as, backend } from './support.ts';
 
 const port = new FakeWorkItems();
@@ -24,7 +30,7 @@ const standIn = new StandIn();
 setWorkItemPort(port);
 setTemplateSource(templates);
 setGitProvider(new FakeGit());
-const { test, sql } = backend();
+const { test, sql, schema } = backend();
 const { POST, GET } = test;
 
 const RUNS = '/odata/v4/run';
@@ -45,7 +51,7 @@ async function requirementReady(): Promise<WorkItem> {
     { repository: FakeGit.REPOSITORY },
     as('system-admin'),
   );
-  await readAllProjects(port);
+  await readProjects(port, projectId);
   await POST(
     '/odata/v4/template/activate',
     { project: projectId, template: 'abap-feature' },
@@ -61,13 +67,13 @@ async function requirementReady(): Promise<WorkItem> {
     fields: { title: 'A requirement', status: 'OPEN', approvalState: null },
   };
   port.put(item);
-  await readAllProjects(port);
+  await readProjects(port, projectId);
   port.put({
     ...item,
     fields: { ...item.fields, approvalState: 'READY_4_APPR' },
     changedAt: `2026-12-17T11:00:${String(number).padStart(2, '0')}.000000Z`,
   });
-  await readAllProjects(port);
+  await readProjects(port, projectId);
   await handleTransitions(port);
   return item;
 }
@@ -192,6 +198,67 @@ describe('an instance that carries out as many steps as it may', () => {
   });
 });
 
+describe('an instance at its limit with several steps waiting', () => {
+  it('asks for each of them again, and none takes the place of another in the queue', async () => {
+    const runs = (cds.env as unknown as { ecf: { runs: Record<string, unknown> } }).ecf.runs;
+    runs.parallelSteps = 1;
+    runs.askAgainSeconds = 0.2;
+    const slow = held();
+    let slowItem: string | undefined;
+    standIn.answers.set('review', async (request) => {
+      if (request.run.workItem.id === slowItem) await slow.done;
+      return reviewed;
+    });
+    try {
+      const first = await requirementReady();
+      slowItem = first.id;
+      await until(async () => stepsAtWork() === 1, 'the slow step to be at work');
+      const waiting = [await requirementReady(), await requirementReady()];
+      const execution = async (item: WorkItem) =>
+        (
+          await sql(
+            `SELECT s.ID, s.state, s.dispatchedAt, s.dispatches FROM ecf_StepExecutions s
+               JOIN ecf_Runs r ON r.ID = s.run_ID WHERE r.workItem = '${item.id}'`,
+          )
+        ).rows[0] as { id: string; state: string; dispatchedat: string; dispatches: number };
+      const before = await Promise.all(
+        waiting.map((item) =>
+          until(async () => {
+            const row = await execution(item);
+            return row?.state === 'pending' && row;
+          }, 'a further step to wait'),
+        ),
+      );
+      // Each is asked for again more than once: with one place in the queue for all of them,
+      // the one asked for last would be the only one.
+      for (const round of [1, 2]) {
+        const seen = await Promise.all(waiting.map(execution));
+        await Promise.all(
+          waiting.map((item, index) =>
+            until(
+              async () =>
+                (await execution(item)).dispatchedat > (seen[index]?.dispatchedat as string),
+              `the waiting step ${index + 1} to be asked for again, round ${round}`,
+            ),
+          ),
+        );
+      }
+      expect(standIn.requests).toHaveLength(1);
+      expect(await sweepRuns()).toMatchObject({ redispatched: 0, lost: 0 });
+      for (const [index, item] of waiting.entries()) {
+        expect((await execution(item)).dispatches).toBe(before[index]?.dispatches);
+      }
+      slow.release();
+      for (const item of [first, ...waiting]) await runIs(item, 'awaiting-decision');
+      expect(stepsAtWork()).toBe(0);
+    } finally {
+      slow.release();
+      delete runs.parallelSteps;
+      delete runs.askAgainSeconds;
+    }
+  });
+});
+
 describe('a step whose execution is taken from the instance that carries it out', () => {
   it('is told to stop, and its result is not waited for', async () => {
     const runs = (cds.env as unknown as { ecf: { runs: Record<string, unknown> } }).ecf.runs;
@@ -217,6 +284,107 @@ describe('a step whose execution is taken from the instance that carries it out'
       // With its next sign of life the instance sees that the execution is not its own any more.
       await until(async () => stopped && stepsAtWork() === 0, 'the step to be stopped');
     } finally {
+      delete runs.heartbeatSeconds;
+    }
+  });
+});
+
+describe('a step whose result the database does not take at first', () => {
+  it('is not carried out again: storing is tried again, with the sign of life going on', async () => {
+    // The first result that is written fails in the database, as when it does not answer.
+    // A sequence counts also when its transaction is rolled back.
+    const counter = `"${schema}".stored_results`;
+    await sql(`CREATE SEQUENCE ${counter}`);
+    await sql(
+      `CREATE FUNCTION "${schema}".refuse_first_result() RETURNS trigger LANGUAGE plpgsql AS $$
+       BEGIN
+         IF NEW.state = 'succeeded' AND nextval('${counter}') = 1 THEN
+           RAISE EXCEPTION 'the database does not answer (says a test)';
+         END IF;
+         RETURN NEW;
+       END $$`,
+    );
+    await sql(
+      `CREATE TRIGGER refuse_first_result BEFORE UPDATE ON ecf_StepExecutions
+         FOR EACH ROW EXECUTE FUNCTION "${schema}".refuse_first_result()`,
+    );
+    try {
+      const item = await requirementReady();
+      await runIs(item, 'awaiting-decision');
+      // Stored at the second try, and the step, an agent with its cost, ran once.
+      expect((await sql(`SELECT last_value FROM ${counter}`)).rows[0]?.last_value).toBe('2');
+      expect(standIn.requests).toHaveLength(1);
+      const { rows } = await sql(
+        `SELECT s.attempt, s.state FROM ecf_StepExecutions s
+           JOIN ecf_Runs r ON r.ID = s.run_ID WHERE r.workItem = '${item.id}'`,
+      );
+      expect(rows).toEqual([{ attempt: 1, state: 'succeeded' }]);
+      expect(await sweepRuns()).toMatchObject({ redispatched: 0, lost: 0 });
+    } finally {
+      await sql('DROP TRIGGER refuse_first_result ON ecf_StepExecutions');
+      await sql(`DROP FUNCTION "${schema}".refuse_first_result()`);
+      await sql(`DROP SEQUENCE ${counter}`);
+    }
+  });
+
+  it('gives up after the last pause, with the error of the last try', async () => {
+    let tries = 0;
+    const always = persistently('a test', async () => {
+      tries += 1;
+      throw new Error(`try ${tries}`);
+    }, [1, 1]);
+    await expect(always).rejects.toThrow('try 3');
+    tries = 0;
+    const once = persistently(
+      'a test',
+      async () => (++tries < 2 ? Promise.reject(new Error('no')) : tries),
+      [1, 1],
+    );
+    await expect(once).resolves.toBe(2);
+  });
+});
+
+describe('an instance that is stopped while it carries out steps', () => {
+  it('lets go of them, so that the next sweep has them started again at once', async () => {
+    const slow = held();
+    let asked = 0;
+    let stopped = false;
+    standIn.answers.set('review', async (request) => {
+      asked += 1;
+      if (asked > 1) return reviewed;
+      // The first execution is the one of the instance that is stopped: it never answers.
+      request.signal?.addEventListener('abort', () => {
+        stopped = true;
+      });
+      await slow.done;
+      return reviewed;
+    });
+    const runs = (cds.env as unknown as { ecf: { runs: Record<string, unknown> } }).ecf.runs;
+    runs.heartbeatSeconds = 0.1;
+    try {
+      const item = await requirementReady();
+      await until(async () => stepsAtWork() === 1, 'the step to be at work');
+      // Alive, it is left alone by the sweep.
+      expect(await sweepRuns()).toMatchObject({ lost: 0 });
+
+      expect(await releaseStepsAtWork()).toBe(1);
+      // No further sign of life is written for it, and the sweep need not wait a minute.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(await sweepRuns()).toMatchObject({ lost: 1 });
+      await runIs(item, 'awaiting-decision');
+      const { rows } = await sql(
+        `SELECT s.attempt, s.state FROM ecf_StepExecutions s
+           JOIN ecf_Runs r ON r.ID = s.run_ID WHERE r.workItem = '${item.id}' ORDER BY s.attempt`,
+      );
+      expect(rows).toEqual([
+        { attempt: 1, state: 'failed' },
+        { attempt: 2, state: 'succeeded' },
+      ]);
+      // The execution that was let go is told to stop where it still runs.
+      await until(async () => stopped, 'the execution that was let go to be told to stop');
+      expect(await releaseStepsAtWork()).toBe(0);
+    } finally {
+      slow.release();
       delete runs.heartbeatSeconds;
     }
   });

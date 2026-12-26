@@ -1,5 +1,6 @@
 import type { StepResult, WorkItem } from '@ecf/core';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { AGENTS_STOPPED_REASON } from '../../srv/agents/settings.ts';
 import {
   setGitProvider,
   setPersonDirectory,
@@ -11,10 +12,18 @@ import { expectWrite } from '../../srv/reading/expected-writes.ts';
 import { readAllProjects } from '../../srv/reading/reader.ts';
 import { reportStepResult, runStep } from '../../srv/runs/steps.ts';
 import { applyRunEvent } from '../../srv/runs/store.ts';
-import { sweepRuns } from '../../srv/runs/sweep.ts';
+import { MAX_DISPATCHES, sweepRuns } from '../../srv/runs/sweep.ts';
 import { handleTransitions } from '../../srv/runs/transitions.ts';
 import { FakeWorkItems } from './fake-work-items.ts';
-import { FakeGit, installStandIn, MemoryTemplates, Persons, StandIn, until } from './stand-ins.ts';
+import {
+  FakeGit,
+  installStandIn,
+  MemoryTemplates,
+  Persons,
+  readProjects,
+  StandIn,
+  until,
+} from './stand-ins.ts';
 import { as, backend } from './support.ts';
 
 const port = new FakeWorkItems();
@@ -44,6 +53,9 @@ interface Run {
 }
 
 let projectNumber = 0;
+/** The projects the test at work has connected: the ones it reads Cloud ALM for. */
+const connected: string[] = [];
+
 /** A connected project of its own for every test, read once, with a template in use. */
 async function project(
   template: string | null = 'abap-feature',
@@ -51,6 +63,7 @@ async function project(
 ): Promise<string> {
   projectNumber += 1;
   const id = `00000000-0000-0000-0002-${String(projectNumber).padStart(12, '0')}`;
+  connected.push(id);
   port.projects.set(id, { id, name: `Project ${projectNumber}` });
   await POST('/odata/v4/admin/connectProject', { projectId: id }, as('system-admin'));
   // Templates in which a pull request decides need a repository with a protected branch.
@@ -61,7 +74,7 @@ async function project(
   );
   // What is in Cloud ALM before the first read is the baseline.
   seed(id);
-  await readAllProjects(port);
+  await readProjects(port, id);
   if (template !== null) {
     await POST('/odata/v4/template/activate', { project: id, template }, as('process-admin'));
   }
@@ -97,7 +110,7 @@ function change(item: WorkItem, fields: WorkItem['fields']): void {
 
 /** What happens every minute: read Cloud ALM, then look at what changed. */
 async function sync() {
-  await readAllProjects(port);
+  await readProjects(port, ...connected);
   return handleTransitions(port);
 }
 
@@ -180,6 +193,7 @@ async function readyRequirement(projectId: string, fields: WorkItem['fields'] = 
 }
 
 beforeEach(() => {
+  connected.length = 0;
   standIn.reset();
   installStandIn(standIn);
   setPersonDirectory(undefined);
@@ -814,12 +828,93 @@ describe('a step that goes wrong', () => {
     const item = await readyRequirement(id);
     await sync();
     const run = await runIn(item, 'failed');
-    expect((await executions(run))[0]?.reason).toBe(
-      'Nothing is installed that runs steps of the kind "agent:backend".',
-    );
+    // The reason says who can change that, and what to do then.
+    const reason =
+      'Nothing is installed that runs steps of the kind "agent:backend": this installation has no key for the model. A system admin completes the configuration. Retry the step then.';
+    expect((await executions(run))[0]?.reason).toBe(reason);
+    // A retry would fail the same way at once: it is refused, and uses up no attempt.
+    expect(await refused(steer(run, 'retry'))).toEqual({ status: 409, message: reason });
+    expect(await executions(run)).toHaveLength(1);
     installStandIn(standIn);
     await steer(run, 'retry');
     await runIn(item, 'awaiting-decision');
+  });
+
+  it('takes no retry of an agent step while agents are stopped, and starts it when they are allowed again (AI-11)', async () => {
+    const id = await project();
+    await POST('/odata/v4/admin/stopAgents', {}, as('system-admin'));
+    try {
+      const item = await readyRequirement(id);
+      await sync();
+      const run = await runIn(item, 'failed');
+      expect((await executions(run))[0]?.reason).toBe(AGENTS_STOPPED_REASON);
+      // The retry is refused with the reason, and no attempt is used up.
+      expect(await refused(steer(run, 'retry'))).toEqual({
+        status: 409,
+        message: AGENTS_STOPPED_REASON,
+      });
+      expect(await executions(run)).toHaveLength(1);
+      expect(standIn.steps).toEqual([]);
+
+      // A run that is paused is left as it is when agents are allowed again.
+      const paused = await readyRequirement(id);
+      await sync();
+      const other = await runIn(paused, 'failed');
+      await steer(other, 'pause');
+
+      await POST('/odata/v4/admin/allowAgents', {}, as('system-admin'));
+      await runIn(item, 'awaiting-decision');
+      expect(await executions(run)).toMatchObject([
+        { attempt: 1, state: 'failed' },
+        { attempt: 2, state: 'succeeded' },
+      ]);
+      const [retried] = await rows(
+        `SELECT actorKind, actorId FROM ecf_RunEvents WHERE run_ID = '${run.ID}' AND what = 'run.retried'`,
+      );
+      expect(retried).toEqual({ actorkind: 'system', actorid: 'run-engine' });
+      expect((await runsOf(paused))[0]?.status).toBe('paused');
+      expect(await executions(other)).toHaveLength(1);
+      // Resumed, it shows the failure, and a person retries it.
+      await steer(other, 'resume');
+      await steer(other, 'retry');
+      await runIn(paused, 'awaiting-decision');
+    } finally {
+      await POST('/odata/v4/admin/allowAgents', {}, as('system-admin'));
+    }
+  });
+
+  it('takes no retry of an agent step for which the run may cost no more (AI-11)', async () => {
+    const id = await project();
+    standIn.answers.set('review', { outcome: 'failed', reason: 'The model was not reached.' });
+    const item = await readyRequirement(id);
+    await sync();
+    const run = await runIn(item, 'failed');
+    // The step may cost two dollars, and the run one.
+    await rows(`UPDATE ecf_Runs SET costLimit = 1 WHERE ID = '${run.ID}'`);
+    const answer = await refused(steer(run, 'retry'));
+    expect(answer.status).toBe(409);
+    expect(answer.message).toContain('The run has cost 0.00 US dollars and may cost 1.00.');
+    expect(answer.message).toContain('A process admin can raise the limit of this run');
+    expect(await executions(run)).toHaveLength(1);
+
+    standIn.answers.delete('review');
+    await POST(`${RUNS}/Runs(${run.ID})/raiseCostLimit`, { limit: 10 }, as('process-admin'));
+    await steer(run, 'retry');
+    await runIn(item, 'awaiting-decision');
+  });
+
+  it('stores the reason of a step that was lost for good or ran too long as the run shows it', async () => {
+    templates.putFixture('abap-feature', (text) => text.replace('time: 10m', 'time: 1s'));
+    const id = await project();
+    standIn.answers.set('review', () => new Promise<StepResult>(() => {}));
+    const item = await readyRequirement(id);
+    await sync();
+    const run = await runIn(item, 'failed');
+    const [{ state }] = await rows(`SELECT state FROM ecf_Runs WHERE ID = '${run.ID}'`);
+    const reason =
+      'The step ran past its time limit of 1 second. Retry the step. If it needs longer, raise limits.time of the step in the template.';
+    expect(JSON.parse(state).failure).toEqual({ step: 'review', reason });
+    expect((await executions(run))[0]?.reason).toBe(reason);
   });
 
   it('fails when the step runs past its time limit, and takes no late result', async () => {
@@ -832,7 +927,9 @@ describe('a step that goes wrong', () => {
     const [execution] = await executions(run);
     expect(execution).toMatchObject({
       state: 'failed',
-      reason: 'The step ran past its time limit.',
+      reason: expect.stringMatching(
+        /^The step ran past its time limit of 1 second\. Retry the step\./,
+      ),
     });
     expect(standIn.requests[0]?.signal.aborted).toBe(true);
 
@@ -907,6 +1004,35 @@ describe('the sweep (architecture 7.1)', () => {
     ]);
   });
 
+  it('gives a step up that was handed to the queue five times and never taken, and starts it as a new attempt', async () => {
+    const { run, open } = await withWaitingStep();
+    const execution = await open();
+    // As if nobody had taken the message, after so many times of handing it out.
+    const untaken = (dispatches: number) =>
+      rows(
+        `UPDATE ecf_StepExecutions
+            SET state = 'pending', startedAt = NULL, heartbeatAt = NULL, dueAt = NULL,
+                dispatchedAt = now() - interval '5 minutes', dispatches = ${dispatches}
+          WHERE ID = '${execution.id}'`,
+      );
+    // Once more it is handed out: that is the fifth time.
+    await untaken(MAX_DISPATCHES - 1);
+    expect(await sweepRuns()).toMatchObject({ redispatched: 1, lost: 0 });
+    expect(await open()).toMatchObject({ id: execution.id, attempt: 1 });
+    const [handed] = await rows(
+      `SELECT dispatches FROM ecf_StepExecutions WHERE ID = '${execution.id}'`,
+    );
+    expect(handed).toEqual({ dispatches: MAX_DISPATCHES });
+    // Not a sixth time: a queue that takes nothing is not fed for ever.
+    await untaken(MAX_DISPATCHES);
+    expect(await sweepRuns()).toMatchObject({ redispatched: 0, lost: 1 });
+    expect((await open()).attempt).toBe(2);
+    expect(await executions(run)).toMatchObject([
+      { attempt: 1, state: 'failed' },
+      { attempt: 2, state: 'waiting' },
+    ]);
+  });
+
   it('carries out nothing for a second delivery of a step that is already taken', async () => {
     const { run, open } = await withWaitingStep();
     const execution = await open();
@@ -972,20 +1098,33 @@ describe('the sweep (architecture 7.1)', () => {
     }
     const failed = await runIn(item, 'failed');
     expect(await history(failed)).toContain('step.failed');
-    expect(await executions(run)).toHaveLength(3);
+    const lost = await executions(run);
+    expect(lost).toHaveLength(3);
+    // The last one says what the run says, and what a person can do.
+    expect(lost.map((execution) => execution.reason)).toEqual([
+      'The execution was lost: the instance that ran it gave no sign of life.',
+      'The execution was lost: the instance that ran it gave no sign of life.',
+      'The execution was lost 3 times: each time the instance that ran the step gave no sign of life. Retry the step. If it is lost again, a system admin looks at the log of the backend.',
+    ]);
     await steer(failed, 'retry');
     expect((await open()).attempt).toBe(4);
+    // The retry started the count afresh: the next loss is the first again.
+    await silence((await open()).id);
+    await sweepRuns();
+    expect((await open()).attempt).toBe(5);
   });
 
   it('fails work that never reported back when its time is over', async () => {
     const { item, open } = await withWaitingStep();
     const execution = await open();
     await rows(
-      `UPDATE ecf_StepExecutions SET dueAt = now() - interval '1 second' WHERE ID = '${execution.id}'`,
+      `UPDATE ecf_StepExecutions SET dueAt = now() - interval '1 minute' WHERE ID = '${execution.id}'`,
     );
     await sweepRuns();
     const run = await runIn(item, 'failed');
-    expect((await executions(run))[0]?.reason).toBe('The step ran past its time limit.');
+    expect((await executions(run))[0]?.reason).toBe(
+      'The step ran past its time limit of 10 minutes. Retry the step. If it needs longer, raise limits.time of the step in the template.',
+    );
   });
 
   it('marks a gate as overdue once, and the run keeps waiting (TPL-04)', async () => {
@@ -1044,6 +1183,92 @@ describe('those whose turn it is in a run (RUN-04, D61)', () => {
       { action: 'run.paused', actorid: 'requirement-engineer' },
       { action: 'run.resumed', actorid: 'requirement-engineer' },
     ]);
+  });
+
+  it('gives a transition up that fails every time, with the error as the reason, and handles the others', async () => {
+    const id = await project();
+    const item = await readyRequirement(id);
+    // A change whose value nobody can read: looking at it fails, every time.
+    await rows(
+      `INSERT INTO ecf_WorkItemTransitions (ID, kind, workItem, project_ID, field, fromValue, toValue, origin, changedAt, detectedAt)
+       VALUES ('00000000-0000-4000-9000-00000000dead', 'task', '${item.id}', '${id}', 'status', 'null', 'no value', 'external', '2020-01-01T00:00:00Z', '2020-01-01T00:00:00Z')`,
+    );
+    const broken = async () =>
+      (
+        await rows(
+          `SELECT attempts, handledAt, outcome, reason FROM ecf_WorkItemTransitions WHERE ID = '00000000-0000-4000-9000-00000000dead'`,
+        )
+      )[0];
+    // It holds up no other: the requirement starts its run at the first look.
+    await sync();
+    await runIn(item, 'awaiting-decision');
+    expect(await broken()).toMatchObject({ attempts: 1, handledat: null });
+    for (let attempt = 2; attempt <= 9; attempt += 1) {
+      expect(await handleTransitions(port)).toMatchObject({ failed: 1 });
+    }
+    expect(await broken()).toMatchObject({ attempts: 9, handledat: null });
+    expect(await handleTransitions(port)).toMatchObject({ failed: 1 });
+    const given = await broken();
+    expect(given).toMatchObject({ attempts: 10, outcome: 'ignored' });
+    expect(given.handledat).not.toBeNull();
+    expect(given.reason).toMatch(/^Given up after 10 attempts\. The last error: .*JSON/);
+    // It is looked at no more.
+    expect(await handleTransitions(port)).toEqual({
+      started: 0,
+      decided: 0,
+      ignored: 0,
+      failed: 0,
+    });
+  });
+
+  it('starts no stage and retries no step while a run is paused, and says so', async () => {
+    const id = await project();
+    const item = await readyRequirement(id);
+    await sync();
+    change(item, { approvalState: 'APPROVED' });
+    await sync();
+    const run = await runIn(item, 'awaiting-start', 'design');
+    await steer(run, 'pause', 'developer');
+    expect(await refused(steer(run, 'startStage'))).toEqual({
+      status: 409,
+      message: 'The run is paused. Resume it first.',
+    });
+    expect(await history(run)).not.toContain('stage.started');
+    await steer(run, 'resume', 'developer');
+    await steer(run, 'startStage');
+    expect(await history(run)).toContain('stage.started');
+
+    // The same for a step that failed.
+    standIn.answers.set('review', { outcome: 'failed', reason: 'The model was not reached.' });
+    const second = await readyRequirement(id);
+    await sync();
+    const failed = await runIn(second, 'failed');
+    await steer(failed, 'pause');
+    expect(await refused(steer(failed, 'retry'))).toEqual({
+      status: 409,
+      message: 'The run is paused. Resume it first.',
+    });
+    expect(await executions(failed)).toHaveLength(1);
+    standIn.answers.delete('review');
+    await steer(failed, 'resume');
+    await steer(failed, 'retry');
+    await runIn(second, 'awaiting-decision');
+  });
+
+  it('takes no transport request for a run that has ended', async () => {
+    const id = await project();
+    const item = await readyRequirement(id);
+    await sync();
+    const run = await runIn(item, 'awaiting-decision');
+    await steer(run, 'cancel');
+    expect(
+      await refused(
+        POST(`${RUNS}/Runs(${run.ID})/nameTransport`, { request: 'DEVK900001' }, as('developer')),
+      ),
+    ).toEqual({ status: 409, message: 'The run has ended.' });
+    expect(
+      await rows(`SELECT 1 FROM ecf_WorkItemTransports WHERE workItem = '${item.id}'`),
+    ).toEqual([]);
   });
 
   it('cancels a run: the running step no longer counts', async () => {
@@ -1110,6 +1335,47 @@ describe('those whose turn it is in a run (RUN-04, D61)', () => {
     ).toMatchObject({ status: 400 });
   });
 
+  it('does not start a run by hand for a work item that is rejected in Cloud ALM: it would stop at its approval', async () => {
+    const id = await project('abap-feature');
+    const item = requirement(id, { approvalState: 'READY_4_APPR' });
+    port.put(item);
+    await sync();
+    const [started] = await runsOf(item);
+    if (started) await steer(started, 'cancel');
+    const body = { kind: 'task', workItem: item.id };
+    // Rejected a moment ago: ECF has not read it yet, and asks Cloud ALM before it starts.
+    change(item, { approvalState: 'REJECTED' });
+    standIn.reset();
+    expect(await refused(POST(`${RUNS}/start`, body, as('developer')))).toEqual({
+      status: 409,
+      message:
+        'The work item is rejected in Cloud ALM (approvalState is REJECTED): a run would stop at the approval of its stage "requirement-review". Take the rejection back in Cloud ALM, then start the run.',
+    });
+    // No run, and no step that a model would have been paid for.
+    expect((await runsOf(item)).filter((run) => run.status !== 'stopped')).toEqual([]);
+    expect(standIn.steps).toEqual([]);
+
+    // Where Cloud ALM does not answer, what ECF read last counts: it is rejected there as well.
+    await sync();
+    const read = port.readDetail.bind(port);
+    port.readDetail = async () => {
+      throw new Error('Cloud ALM did not answer in time.');
+    };
+    try {
+      expect(await refused(POST(`${RUNS}/start`, body, as('developer')))).toMatchObject({
+        status: 409,
+        message: expect.stringContaining('is rejected in Cloud ALM'),
+      });
+    } finally {
+      port.readDetail = read;
+    }
+
+    // Taken back, the run starts; an approved work item starts one as before.
+    change(item, { approvalState: 'READY_4_APPR' });
+    const { data } = await POST(`${RUNS}/start`, body, as('developer'));
+    expect(data).toMatchObject({ stage: 'requirement-review', startedBy: 'developer' });
+  });
+
   it('are the only ones who steer; everyone with a role reads', async () => {
     const id = await project('approval-only');
     const item = await readyRequirement(id);
@@ -1149,9 +1415,35 @@ describe('those whose turn it is in a run (RUN-04, D61)', () => {
 
 describe('the queue', () => {
   it('is visible to system admins, without the content of its messages', async () => {
-    const { data } = await GET('/odata/v4/admin/QueueMessages', as('system-admin'));
-    expect(Array.isArray(data.value)).toBe(true);
-    for (const message of data.value) expect(message.msg).toBeUndefined();
+    // A message that failed and waits for its next attempt, with what it carries.
+    const id = crypto.randomUUID();
+    await rows(
+      `INSERT INTO cds_outbox_Messages (ID, timestamp, target, msg, attempts, lastError, task)
+       VALUES ('${id}', now() + interval '1 day', 'RunTasks', '{"event":"sweep","data":{"secret":"s3cret"}}', 3, 'connection refused', 'ecf-test-shown')`,
+    );
+    try {
+      const { data } = await GET(
+        `/odata/v4/admin/QueueMessages?$filter=ID eq ${id}`,
+        as('system-admin'),
+      );
+      expect(data.value).toHaveLength(1);
+      expect(data.value[0]).toMatchObject({
+        ID: id,
+        target: 'RunTasks',
+        task: 'ecf-test-shown',
+        attempts: 3,
+        lastError: 'connection refused',
+      });
+      expect(data.value[0].msg).toBeUndefined();
+      expect(JSON.stringify(data.value)).not.toContain('s3cret');
+      // Nor when a request asks for the content by name.
+      const asked = await refused(
+        GET(`/odata/v4/admin/QueueMessages?$select=ID,msg`, as('system-admin')),
+      );
+      expect(asked.status).toBe(400);
+    } finally {
+      await rows(`DELETE FROM cds_outbox_Messages WHERE ID = '${id}'`);
+    }
     expect((await refused(GET('/odata/v4/admin/QueueMessages', as('viewer')))).status).toBe(403);
   });
 });

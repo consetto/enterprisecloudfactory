@@ -12,7 +12,8 @@ export default defineConfig({
       },
       {
         test: {
-          // Reads a real Cloud ALM tenant; skipped unless one is configured.
+          // Against real services (Cloud ALM, GitHub, ARC-1); each file is skipped unless its
+          // service is configured, and fails instead with ECF_CONTRACT_REQUIRED=1.
           name: 'contract',
           include: ['packages/*/contract/**/*.test.ts'],
           environment: 'node',
@@ -27,6 +28,12 @@ export default defineConfig({
           environment: 'node',
           testTimeout: 30_000,
           hookTimeout: 60_000,
+          // Every file starts a backend with its own connections to the one database, which
+          // takes a hundred: four files at a time, however many cores the machine has.
+          maxWorkers: 4,
+          // Projects with different numbers of workers run one after the other: this one after
+          // those that need no database.
+          sequence: { groupOrder: 1 },
         },
       },
       {

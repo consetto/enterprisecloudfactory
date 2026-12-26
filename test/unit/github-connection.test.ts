@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -12,21 +12,26 @@ describe('configured connection to GitHub', () => {
       appId: 'Iv23li',
       privateKey: KEY,
     });
-    const file = join(mkdtempSync(join(tmpdir(), 'ecf-')), 'app.pem');
-    writeFileSync(file, KEY);
-    expect(
-      configuredGitHub({
-        ECF_GITHUB_APP_ID: '12345',
-        ECF_GITHUB_APP_KEY_FILE: file,
-        ECF_GITHUB_WEBHOOK_SECRET: 'secret',
-        ECF_GITHUB_API_URL: 'https://github.example.com/api/v3',
-      }),
-    ).toEqual({
-      appId: '12345',
-      privateKey: KEY,
-      webhookSecret: 'secret',
-      apiUrl: 'https://github.example.com/api/v3',
-    });
+    const folder = mkdtempSync(join(tmpdir(), 'ecf-'));
+    try {
+      const file = join(folder, 'app.pem');
+      writeFileSync(file, KEY);
+      expect(
+        configuredGitHub({
+          ECF_GITHUB_APP_ID: '12345',
+          ECF_GITHUB_APP_KEY_FILE: file,
+          ECF_GITHUB_WEBHOOK_SECRET: 'secret',
+          ECF_GITHUB_API_URL: 'https://github.example.com/api/v3',
+        }),
+      ).toEqual({
+        appId: '12345',
+        privateKey: KEY,
+        webhookSecret: 'secret',
+        apiUrl: 'https://github.example.com/api/v3',
+      });
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 
   it('is absent unless id and key are there, so that the backend starts without GitHub', () => {

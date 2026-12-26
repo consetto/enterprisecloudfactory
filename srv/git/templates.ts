@@ -145,5 +145,11 @@ export async function repositoryFindings(
       `${where} asks for ${protection.approvals} approvals of a pull request, and the template for ${needed}.`,
     );
   }
-  return { problems, note: null };
+  // ECF knows who wrote a commit, not who pushed it. Where the provider asks that someone
+  // other than the last pusher approves, a pull request ECF counts as approved can still be
+  // held there: said, so that nobody looks for the reason in ECF.
+  const note = protection.approvalOfLastPush
+    ? `${where} asks that the last push is approved by someone other than who pushed it. ${provider.label} checks that itself: a pull request can wait there for it although ECF counts its approvals.`
+    : null;
+  return { problems, note };
 }

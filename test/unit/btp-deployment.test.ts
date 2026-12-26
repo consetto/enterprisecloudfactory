@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -251,37 +251,41 @@ describe('the packages of the repository where the platform builds the backend',
   it('are found from their sources, with no link in node_modules at all', () => {
     // A backend as the build of Cloud Foundry leaves it: its sources, and no link to a package.
     const folder = mkdtempSync(path.join(tmpdir(), 'ecf-packages-'));
-    mkdirSync(path.join(folder, 'srv'));
-    mkdirSync(path.join(folder, 'packages/demo/src'), { recursive: true });
-    cpSync(path.join(root, 'srv/packages.ts'), path.join(folder, 'srv/packages.ts'));
-    writeFileSync(path.join(folder, 'package.json'), '{"type":"module"}');
-    writeFileSync(
-      path.join(folder, 'packages/demo/package.json'),
-      JSON.stringify({
-        name: '@ecf/demo',
-        type: 'module',
-        exports: { '.': './src/index.ts', './data.json': './data.json' },
-      }),
-    );
-    writeFileSync(
-      path.join(folder, 'packages/demo/src/index.ts'),
-      'export const value: string = "from the sources";',
-    );
-    writeFileSync(path.join(folder, 'packages/demo/data.json'), '{"a":1}');
-    const script =
-      "const m = await import('@ecf/demo');" +
-      "const d = await import('@ecf/demo/data.json', { with: { type: 'json' } });" +
-      'console.log(m.value, d.default.a);';
-    const run = (...flags: string[]) =>
-      execFileSync(process.execPath, [...flags, '--input-type=module', '-e', script], {
-        cwd: folder,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      })
-        .toString()
-        .trim();
-    expect(run('--import', './srv/packages.ts')).toBe('from the sources 1');
-    // Without it the package is not found: that is what the resolver is for.
-    expect(() => run()).toThrow(/ERR_MODULE_NOT_FOUND/);
+    try {
+      mkdirSync(path.join(folder, 'srv'));
+      mkdirSync(path.join(folder, 'packages/demo/src'), { recursive: true });
+      cpSync(path.join(root, 'srv/packages.ts'), path.join(folder, 'srv/packages.ts'));
+      writeFileSync(path.join(folder, 'package.json'), '{"type":"module"}');
+      writeFileSync(
+        path.join(folder, 'packages/demo/package.json'),
+        JSON.stringify({
+          name: '@ecf/demo',
+          type: 'module',
+          exports: { '.': './src/index.ts', './data.json': './data.json' },
+        }),
+      );
+      writeFileSync(
+        path.join(folder, 'packages/demo/src/index.ts'),
+        'export const value: string = "from the sources";',
+      );
+      writeFileSync(path.join(folder, 'packages/demo/data.json'), '{"a":1}');
+      const script =
+        "const m = await import('@ecf/demo');" +
+        "const d = await import('@ecf/demo/data.json', { with: { type: 'json' } });" +
+        'console.log(m.value, d.default.a);';
+      const run = (...flags: string[]) =>
+        execFileSync(process.execPath, [...flags, '--input-type=module', '-e', script], {
+          cwd: folder,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        })
+          .toString()
+          .trim();
+      expect(run('--import', './srv/packages.ts')).toBe('from the sources 1');
+      // Without it the package is not found: that is what the resolver is for.
+      expect(() => run()).toThrow(/ERR_MODULE_NOT_FOUND/);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 
   it('are all named by what they export, so that the resolver finds each', () => {

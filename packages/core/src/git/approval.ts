@@ -27,8 +27,21 @@ export type PullRequestVerdict =
       readonly by: string;
       readonly revision: string;
       readonly reason: string;
+      /**
+       * A reviewer asked for changes, and the pull request is open: what was reviewed can be
+       * reworked. A pull request that was closed, or merged elsewhere, has ended the matter.
+       */
+      readonly asks?: 'changes';
     }
-  | { readonly outcome: 'waiting'; readonly reason: string };
+  | {
+      readonly outcome: 'waiting';
+      readonly reason: string;
+      /**
+       * What it waits for, where that is one thing: approvals that count, or, with those given,
+       * the merge. Nothing for a pull request that goes into another branch.
+       */
+      readonly awaits?: 'approval' | 'merge';
+    };
 
 /** How a pull request that was closed without a merge is attributed: the provider is not asked who closed it. */
 export const CLOSED_WITHOUT_MERGE = 'closed without a merge';
@@ -37,14 +50,23 @@ export const CLOSED_WITHOUT_MERGE = 'closed without a merge';
 export const MERGED_ELSEWHERE = 'merged into another branch';
 
 /**
+ * A person as ECF compares persons: a mapping is typed by a system admin and a sign-in writes
+ * the same address in its own case, so case and blanks around it say nothing about who it is.
+ */
+export const personKey = (person: string): string => person.trim().toLowerCase();
+
+/**
  * @param input.accounts The mapped accounts by the id the provider gives them.
  * @param input.role The role a reviewer must hold.
  * @param input.count The number of approvals the gate asks for.
+ * @param input.reviews The reviews as the provider lists them: one entry per review, in the
+ *   order they were given, a dismissed one with the state `dismissed` at its place. The order
+ *   decides what an account said last.
  * @param input.target The branch the changes of the project go into. A pull request that goes
  *   into another one decides nothing, whoever approved it.
  * @param input.own The persons whose approval does not count because the change is their own
  *   work, each with what they did, as the end of a sentence: "wrote a commit of the pull
- *   request" (GOV-02).
+ *   request" (GOV-02). Persons are compared without regard to case.
  */
 export function judgePullRequest(input: {
   readonly pull: PullRequest;
@@ -52,13 +74,13 @@ export function judgePullRequest(input: {
   readonly accounts: ReadonlyMap<string, MappedAccount>;
   readonly role: string;
   readonly count: number;
-  readonly target?: string;
+  readonly target: string;
   readonly own?: ReadonlyMap<string, string>;
 }): PullRequestVerdict {
   const { pull, role, count } = input;
   const head = pull.head.commit;
 
-  if (input.target !== undefined && pull.base.branch !== input.target) {
+  if (pull.base.branch !== input.target) {
     const where = `into ${pull.base.branch}, not into ${input.target}, the branch of the project`;
     // Merged there, it will never be merged here: the gate cannot pass any more.
     return pull.state === 'merged'
@@ -71,16 +93,26 @@ export function judgePullRequest(input: {
       : { outcome: 'waiting', reason: `The pull request goes ${where}.` };
   }
   // The author by person: an approval from another account of the same person is their own too.
-  const author = input.accounts.get(pull.author.id)?.person;
+  const authorPerson = input.accounts.get(pull.author.id)?.person;
+  const author = authorPerson === undefined ? undefined : personKey(authorPerson);
+  const own = new Map([...(input.own ?? [])].map(([person, did]) => [personKey(person), did]));
 
-  // What each account said last. A comment says nothing about approval; a dismissed review is
-  // taken back.
+  // What each account said last and has not taken back. A comment says nothing about approval.
+  // A dismissed review is taken back, and the provider keeps it where it was given, without
+  // what it said. A request for changes the account made before it stands again. An approval
+  // from before it does not: the account may have asked for changes in the review that
+  // another person dismissed, and no approval comes back by what another person does.
   const last = new Map<string, Review>();
   for (const review of input.reviews) {
     if (review.state === 'commented') continue;
+    if (review.state === 'dismissed') {
+      if (last.get(review.by.id)?.state === 'approved') last.delete(review.by.id);
+      continue;
+    }
     last.set(review.by.id, review);
   }
-  const approvers = new Set<string>();
+  // By person, however the mapping writes them; shown as the mapping writes them.
+  const approvers = new Map<string, string>();
   const setAside = new Map<string, string>();
   let objection: { person: string } | undefined;
   for (const review of last.values()) {
@@ -88,20 +120,21 @@ export function judgePullRequest(input: {
     if (review.by.kind !== 'person' || !mapped?.roles.includes(role)) continue;
     // What was said about an earlier commit does not hold for this one.
     if (review.commit !== head) continue;
+    const person = personKey(mapped.person);
     const theirOwn =
-      review.by.id === pull.author.id || mapped.person === author
+      review.by.id === pull.author.id || person === author
         ? 'opened the pull request'
-        : input.own?.get(mapped.person);
+        : own.get(person);
     if (review.state === 'changes-requested') {
       // Whoever may not approve their own work may still say that it is not ready.
       if (review.by.id !== pull.author.id) objection ??= { person: mapped.person };
       continue;
     }
     if (review.state !== 'approved') continue;
-    if (theirOwn === undefined) approvers.add(mapped.person);
+    if (theirOwn === undefined) approvers.set(person, mapped.person);
     else setAside.set(mapped.person, theirOwn);
   }
-  const by = [...approvers].sort();
+  const by = [...approvers.values()].sort();
   const notCounted = [...setAside]
     .sort(([one], [other]) => one.localeCompare(other, 'en'))
     .map(([person, did]) => ` The approval of ${person} does not count: ${person} ${did}.`)
@@ -111,7 +144,11 @@ export function judgePullRequest(input: {
   if (pull.state === 'merged') {
     return by.length >= count
       ? { outcome: 'approved', by, revision: head }
-      : { outcome: 'waiting', reason: `The pull request is merged, but ${have}.${notCounted}` };
+      : {
+          outcome: 'waiting',
+          reason: `The pull request is merged, but ${have}.${notCounted}`,
+          awaits: 'approval',
+        };
   }
   if (pull.state === 'closed') {
     return {
@@ -127,13 +164,18 @@ export function judgePullRequest(input: {
       by: objection.person,
       revision: head,
       reason: 'Changes were requested in the pull request.',
+      asks: 'changes',
     };
   }
-  return {
-    outcome: 'waiting',
-    reason:
-      by.length >= count
-        ? 'The pull request is approved and not merged yet.'
-        : `The pull request is open; ${have}.${notCounted}`,
-  };
+  return by.length >= count
+    ? {
+        outcome: 'waiting',
+        reason: 'The pull request is approved and not merged yet.',
+        awaits: 'merge',
+      }
+    : {
+        outcome: 'waiting',
+        reason: `The pull request is open; ${have}.${notCounted}`,
+        awaits: 'approval',
+      };
 }

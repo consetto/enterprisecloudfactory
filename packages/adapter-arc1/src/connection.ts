@@ -5,6 +5,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 
 export interface Arc1Connection {
   /** The address of ARC-1's MCP endpoint, for example `https://arc1.example.com/mcp`. */
@@ -19,10 +20,49 @@ export interface Arc1Connection {
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
 
-/** A reason for a record: one line, and never what a key or a header said. */
+/**
+ * A reason for a record: one line, and never what a key or a header said. Node says "fetch
+ * failed" for every request that did not get through and keeps why in the cause: no such host,
+ * a refused connection, a certificate. That is what a person has to read, so it is added.
+ */
 export function reasonOf(error: unknown): string {
-  const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+  let message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+  const cause = error instanceof Error ? (error.cause as unknown) : undefined;
+  if (cause instanceof Error) {
+    const code = (cause as { code?: unknown }).code;
+    const why = typeof code === 'string' && !cause.message.includes(code) ? `${code} ` : '';
+    message += ` (${why}${cause.message})`;
+  }
   return message.replace(/\s+/g, ' ').slice(0, 300);
+}
+
+/**
+ * What a person can do about a connection to ARC-1 that failed, by what the failure said. Empty
+ * when it does not tell.
+ */
+export function adviceOn(reason: string): string {
+  if (/\b(?:401|403)\b|unauthori[sz]ed|forbidden/i.test(reason)) {
+    return ' Check the key of ECF at ARC-1 and the profile of that key.';
+  }
+  if (
+    /\b(?:ENOTFOUND|ECONNREFUSED|EHOSTUNREACH|ETIMEDOUT|ECONNRESET)\b|fetch failed/i.test(reason)
+  ) {
+    return ' Check the address of ARC-1 and whether it runs; on SAP BTP, the destination.';
+  }
+  return '';
+}
+
+/**
+ * Whether a call failed because the connection to ARC-1 is gone: it was closed, or the request
+ * never got an answer. An answer of ARC-1 that says no is none of that, and neither is a call
+ * that ran out of time: the system may still be working on it.
+ */
+export function lostConnection(error: unknown): boolean {
+  if (error instanceof McpError) return error.code === ErrorCode.ConnectionClosed;
+  return !(
+    error instanceof Error &&
+    (error.name === 'AbortError' || error.name === 'TimeoutError')
+  );
 }
 
 /**
@@ -89,8 +129,9 @@ export async function connect(
     return { client, tools: listed.tools };
   } catch (error) {
     await client.close().catch(() => {});
+    const reason = reasonOf(error);
     throw new Error(
-      `The SAP system ${connection.label} could not be reached through ARC-1: ${reasonOf(error)}`,
+      `The SAP system ${connection.label} could not be reached through ARC-1: ${reason}${adviceOn(reason)}`,
     );
   }
 }
@@ -99,6 +140,13 @@ export async function connect(
  * Whether ARC-1 answered that what was asked for is not there. Every other failure, a lock, a
  * missing authorisation, a system that does not answer, is no such answer: who takes it for one
  * writes what is there already, or cannot put back what it changed.
+ *
+ * Where the answer names a status, the status decides, and it has to stand as a status: the
+ * digits 404 inside the number of a transport request or the name of an object say nothing.
+ * Without a status the words decide, as whole words.
  */
-export const saysNotFound = (answer: string): boolean =>
-  /not found|does not exist|404|no such/i.test(answer);
+export function saysNotFound(answer: string): boolean {
+  const status = /\bstatus(?: code)?:? ?(\d{3})\b/i.exec(answer)?.[1];
+  if (status !== undefined) return status === '404';
+  return /\b(?:not found|does not exist|no such)\b/i.test(answer);
+}

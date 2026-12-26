@@ -345,6 +345,13 @@
       </VBox>
       <VBox id="wait" visible="{page>/loading}" class="sapUiMediumMargin">
         <Text id="waitText" text="{page>/state}" />
+        <Button
+          id="again"
+          text="{i18n>tryAgain}"
+          press=".onRefresh"
+          visible="{= ${page>/again} === true }"
+          class="sapUiSmallMarginTop"
+        />
       </VBox>
     </content>
   </Page>

@@ -23,6 +23,7 @@ import {
   CODE_REVIEW_SCHEMA,
   type CodeReview,
   canonicalJson,
+  cutNote,
   type JsonValue,
   linesOf,
   numbered,
@@ -43,6 +44,7 @@ import cds from '@sap/cds';
 import { deploymentTarget, gitProvider, workItemPort } from '../ports.ts';
 import { TRANSPORT_CHECK, type TransportCheckRecord } from '../systems/transport-check.ts';
 import { type DocumentRead, knowledgeDocuments } from './knowledge.ts';
+import { isPlainName, parseKept } from './material.ts';
 
 const PROJECTS = 'ecf.Projects';
 const ARTIFACTS = 'ecf.Artifacts';
@@ -61,6 +63,13 @@ export const MAX_SOURCE_CHARACTERS = 400_000;
 export const MAX_REQUIREMENTS = 10;
 /** How long the answer may get: findings with their places and reasons. */
 const REVIEW_ANSWER_TOKENS = 8000;
+
+/**
+ * What a person can do when no model would review the code of a feature. The review is a step
+ * of the check: nothing lets a feature pass it unreviewed.
+ */
+const AFTER_DECLINED =
+  'Asking again may be answered, and costs again. No feature passes this check without its review: otherwise a developer cancels the run, and people review what the transport requests hold without ECF.';
 
 const LOG = cds.log('agents');
 const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -82,9 +91,16 @@ export interface TransportReviewRecord {
   readonly documents: readonly DocumentRead[];
   /** The files the agent was given: a part of the source of an object each. */
   readonly files: readonly { path: string; object: string; lines: number }[];
-  /** What should have been read and was not: the review is incomplete with it. */
+  /**
+   * What of the code should have been read and was not: the review is incomplete with it. Also
+   * that there was no specification at all, or no code.
+   */
   readonly notRead: readonly string[];
-  /** What was not given to the agent, and why. */
+  /**
+   * What was not given to the agent, and why. A part of the specification that is missing, such
+   * as a picture in a requirement, stands here: the agent is told, and judges what depends on
+   * it as not shown. It does not make the review incomplete.
+   */
   readonly notGiven: readonly string[];
 }
 
@@ -127,11 +143,18 @@ export class TransportReviewExecutor implements StepExecutor {
     return problems;
   }
 
-  /** The requirements of a feature: those Cloud ALM links to it, and those ECF worked on for it. */
+  /**
+   * The requirements of a feature: those Cloud ALM links to it, and those ECF worked on for it.
+   *
+   * @param notGiven Gets what of the specification could not be read: a requirement, a picture
+   *   in one, a document. The code is reviewed against what there is, and the agent is told
+   *   what there is not. Only a feature without any requirement has nothing to be checked
+   *   against, which the caller sees by the empty result.
+   */
   private async requirementsOf(
     port: WorkItemPort,
     feature: WorkItemRef,
-    notRead: string[],
+    notGiven: string[],
   ): Promise<Requirement[]> {
     const { SELECT } = cds.ql;
     const refs = new Map<string, WorkItemRef>();
@@ -140,7 +163,7 @@ export class TransportReviewExecutor implements StepExecutor {
         if (port.objectOf('task', task.type) === 'requirement') refs.set(task.ref.id, task.ref);
       }
     } catch (error) {
-      notRead.push(
+      notGiven.push(
         `the requirements of the feature: Cloud ALM did not give them (${oneLine((error as Error).message)})`,
       );
     }
@@ -158,7 +181,7 @@ export class TransportReviewExecutor implements StepExecutor {
     const requirements: Requirement[] = [];
     const all = [...refs.values()];
     if (all.length > MAX_REQUIREMENTS) {
-      notRead.push(
+      notGiven.push(
         `${all.length - MAX_REQUIREMENTS} of the ${all.length} requirements of the feature`,
       );
     }
@@ -166,14 +189,14 @@ export class TransportReviewExecutor implements StepExecutor {
       try {
         const detail = await port.readDetail(ref);
         if (!detail) {
-          notRead.push(`a requirement of the feature that Cloud ALM no longer has (${ref.id})`);
+          notGiven.push(`a requirement of the feature that Cloud ALM no longer has (${ref.id})`);
           continue;
         }
         const documents = detail.documents.map(
           (document) => `Document ${document.displayId}, ${document.title}:\n${document.text}`,
         );
         for (const missing of detail.notRead) {
-          notRead.push(`of requirement ${detail.item.displayId}: ${missing}`);
+          notGiven.push(`of requirement ${detail.item.displayId}: ${missing}`);
         }
         requirements.push({
           ref,
@@ -184,7 +207,7 @@ export class TransportReviewExecutor implements StepExecutor {
           ),
         });
       } catch (error) {
-        notRead.push(
+        notGiven.push(
           `a requirement of the feature: Cloud ALM did not give it (${oneLine((error as Error).message)})`,
         );
       }
@@ -261,6 +284,32 @@ export class TransportReviewExecutor implements StepExecutor {
       step: step.id,
     };
     const blocking: readonly Severity[] = step.blocking ?? ['error'];
+    const resultOf = (record: TransportReviewRecord): StepResult => {
+      const findings = record.review?.findings.length ?? 0;
+      return {
+        outcome: 'succeeded',
+        checks: record.outcome,
+        summary:
+          record.review === null
+            ? 'The code of the feature was not reviewed: there was nothing to review it against, or nothing to review.'
+            : `Review of ${record.files.length} file(s) against ${record.requirements.length} requirement(s): ${record.review.verdict}, ${findings} finding(s).`,
+      };
+    };
+
+    // A review that was made for this round of this stage is not made, and not paid for, twice:
+    // the step is carried out again when the instance died before its result was taken.
+    const kept = (await cds.tx(() =>
+      SELECT.one
+        .from(ARTIFACTS)
+        .columns('content')
+        .where({ ...at, kind: TRANSPORT_REVIEW })
+        .orderBy('createdAt desc'),
+    )) as { content: string } | undefined;
+    if (kept) {
+      return resultOf(
+        parseKept<TransportReviewRecord>(kept.content, 'the review of the code of the feature'),
+      );
+    }
 
     // What to review: the objects the check of this run found in the transport requests.
     const checked = (await cds.tx(() =>
@@ -275,7 +324,10 @@ export class TransportReviewExecutor implements StepExecutor {
         `Step "${step.id}" reviews what a check of the transport requests found: the template needs a check step with the target transports before it.`,
       );
     }
-    const check = JSON.parse(checked.content) as TransportCheckRecord;
+    const check = parseKept<TransportCheckRecord>(
+      checked.content,
+      'the check of the transport requests',
+    );
     const objects = check.objects
       .filter((object) => object.state === 'checked')
       .map((object) => object.object);
@@ -306,7 +358,10 @@ export class TransportReviewExecutor implements StepExecutor {
     guidelines.push(...knowledge.sections);
     notGiven.push(...knowledge.notGiven);
 
-    const requirements = await this.requirementsOf(port, feature, notRead);
+    const lost = notGiven.length;
+    const requirements = await this.requirementsOf(port, feature, notGiven);
+    /** What of the specification could not be read, where none of it could. */
+    const specificationLost = notGiven.slice(lost);
 
     let files = new Map<string, { object: string; content: string }>();
     if (objects.length > 0) {
@@ -352,39 +407,36 @@ export class TransportReviewExecutor implements StepExecutor {
             } else designs.set(path, design);
           }
         } catch (error) {
-          notRead.push(
+          notGiven.push(
             `the approved designs: the repository did not give them (${oneLine((error as Error).message)})`,
           );
         }
       }
     }
 
+    /**
+     * Keeps the record, with the call of the agent where there was one: both or neither, so
+     * that no call is on record whose review is not, and a repetition finds what was paid for.
+     */
     const keep = async (
       record: TransportReviewRecord,
-      invocation?: string,
+      call?: Record<string, unknown> & { ID: string },
     ): Promise<StepResult> => {
       const content = canonicalJson(record as unknown as JsonValue);
-      await cds.tx(() =>
-        INSERT.into(ARTIFACTS).entries({
+      await cds.tx(async () => {
+        if (call) await INSERT.into(INVOCATIONS).entries(call);
+        await INSERT.into(ARTIFACTS).entries({
           ID: cds.utils.uuid(),
           ...at,
           kind: TRANSPORT_REVIEW,
           content,
           hash: sha256(content),
           aiGenerated: record.review !== null,
-          ...(invocation === undefined ? {} : { invocation_ID: invocation }),
+          ...(call === undefined ? {} : { invocation_ID: call.ID }),
           createdAt: new Date().toISOString(),
-        }),
-      );
-      const findings = record.review?.findings.length ?? 0;
-      return {
-        outcome: 'succeeded',
-        checks: record.outcome,
-        summary:
-          record.review === null
-            ? 'The code of the feature was not reviewed: there was nothing to review it against, or nothing to review.'
-            : `Review of ${record.files.length} file(s) against ${record.requirements.length} requirement(s): ${record.review.verdict}, ${findings} finding(s).`,
-      };
+        });
+      });
+      return resultOf(record);
     };
     const base = {
       blocking,
@@ -410,7 +462,9 @@ export class TransportReviewExecutor implements StepExecutor {
     if (requirements.length === 0 || files.size === 0) {
       if (requirements.length === 0) {
         notRead.push(
-          'the specification: the feature is linked to no requirement, so there is nothing to check the code against',
+          specificationLost.length === 0
+            ? 'the specification: the feature is linked to no requirement, so there is nothing to check the code against'
+            : `the specification: no requirement of the feature could be read, so there is nothing to check the code against (${specificationLost.join('; ').slice(0, 600)})`,
         );
       }
       if (files.size === 0) {
@@ -436,15 +490,19 @@ export class TransportReviewExecutor implements StepExecutor {
           'Name a finding by its file and by the line as numbered in what you are shown.',
           // Tried on real systems on 2026-12-23: the agent listed the metadata file of abapGit
           // as not shown, and a sound feature counted as not checked.
-          'These files are all this review covers. The files of abapGit that hold no source, such as the .xml with the attributes of a class, do not exist in the system and are not missing here. Under what you could not review, list only a file you were given and could not review, and what you are told below was not given or could not be read: every entry there makes the whole check incomplete. What lies outside the transport requests is not part of this review; where a judgement would need it, say so in the finding or in the summary.',
+          // Tried again on 2026-12-24: a picture in a requirement, which nobody can give an
+          // agent, was listed there too, and every feature with one counted as not checked.
+          'These files are all this review covers. The files of abapGit that hold no source, such as the .xml with the attributes of a class, do not exist in the system and are not missing here. Under what you could not review, list only a file you were given and could not review. What you are told below was not given or could not be read is known to ECF, which says so itself: do not list it. Where an acceptance criterion depends on something you were not given, such as a picture or a document of a requirement, give it the state cannot-tell and say in an assumption what was missing. What lies outside the transport requests is not part of this review; where a judgement would need it, say so in the finding or in the summary.',
           ...(notGiven.length > 0 ? [`Not given to you: ${notGiven.join('; ')}.`] : []),
           ...(notRead.length > 0 ? [`Could not be read: ${notRead.join('; ')}.`] : []),
         ].join('\n'),
         untrusted: false,
       },
+      // The title of a requirement is written by whoever may write in Cloud ALM: it stands
+      // inside the fence with the text, not in the heading (AI-09).
       ...requirements.map((requirement) => ({
-        title: `The requirement ${requirement.displayId}: ${oneLine(requirement.title)}`,
-        text: requirement.text,
+        title: `The requirement ${requirement.displayId}`,
+        text: `Title: ${oneLine(requirement.title)}\n\n${requirement.text}`,
         untrusted: true,
       })),
       ...[...designs].map(([path, text]) => ({
@@ -465,11 +523,18 @@ export class TransportReviewExecutor implements StepExecutor {
                 .join('\n'),
         untrusted: true,
       },
-      ...[...files].map(([path, file]) => ({
-        title: `File ${path} (${file.object})`,
-        text: numbered(linesOf(file.content)),
-        untrusted: true,
-      })),
+      ...[...files].map(([path, file]) => {
+        // Names of the system. One that is more than a name is said inside the fence.
+        const plain = isPlainName(path) && file.object.split(' ').every(isPlainName);
+        const text = numbered(linesOf(file.content));
+        return {
+          title: plain
+            ? `File ${path} (${file.object})`
+            : 'A file, named in the first line of its text',
+          text: plain ? text : `File: ${path} (${file.object})\n\n${text}`,
+          untrusted: true,
+        };
+      }),
     ];
 
     const invocationId = cds.utils.uuid();
@@ -508,6 +573,12 @@ export class TransportReviewExecutor implements StepExecutor {
         costLimit,
         signal: request.signal,
         answerTokens: REVIEW_ANSWER_TOKENS,
+        // A part that is missing or empty: the agent is told and asked once more, in the same
+        // conversation, before the paid answer is given up.
+        check: (result) => {
+          const checked = readCodeReview(result);
+          return 'fault' in checked ? checked.fault : undefined;
+        },
       });
     } catch (error) {
       if (!(error instanceof AgentFailure)) throw error;
@@ -523,7 +594,9 @@ export class TransportReviewExecutor implements StepExecutor {
           }),
         ),
       );
-      return failed(error.message);
+      return failed(
+        error.kind === 'declined' ? `${error.message} ${AFTER_DECLINED}` : error.message,
+      );
     }
     const spent = {
       requests: answer.requests,
@@ -562,19 +635,19 @@ export class TransportReviewExecutor implements StepExecutor {
       notRead,
       ...base,
     };
-    await cds.tx(() =>
-      INSERT.into(INVOCATIONS).entries(
-        invocation('answered', {
-          ...spent,
-          reason: (answer.notes ?? []).join(' ').slice(0, 1000) || null,
-        }),
-      ),
-    );
     LOG.info('transport review made', {
       run: request.run.id,
       files: files.size,
       outcome: record.outcome,
     });
-    return keep(record, invocationId);
+    return keep(
+      record,
+      invocation('answered', {
+        ...spent,
+        reason:
+          [...(answer.notes ?? []), cutNote(read.cut) ?? ''].join(' ').trim().slice(0, 1000) ||
+          null,
+      }),
+    );
   }
 }

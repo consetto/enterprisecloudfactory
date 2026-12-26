@@ -7,8 +7,9 @@
 import type { Template, WorkItemDetail, WorkItemPort } from '@ecf/core';
 import cds from '@sap/cds';
 import { templateOfRevision } from '../templates/templates.ts';
+import { webLinks } from './links.ts';
 import { workItemUrl } from './run-views.ts';
-import { countOf, scopeListsToProject } from './settings.ts';
+import { countOf, readApart, refuseFiltersBy, scopeListsToProject } from './settings.ts';
 
 const STATES = 'ecf.WorkItemStates';
 const RUNS = 'ecf.Runs';
@@ -218,9 +219,10 @@ export async function requirementPage(
   )) as RunRow[];
   const shown = new Map<string, Record<string, unknown>>();
   if (runs.length > 0) {
-    const rows = (await service.run(
+    const rows = await readApart<Record<string, unknown>[]>(
+      service,
       SELECT.from('RunService.Runs').where({ ID: { in: runs.map((run) => run.ID) } }),
-    )) as Record<string, unknown>[];
+    );
     for (const row of rows) shown.set(row.ID as string, row);
   }
 
@@ -305,12 +307,14 @@ export async function requirementPage(
 
   const tags = Array.isArray(fields.tags) ? (fields.tags as unknown[]).map(String) : [];
   // The names of Cloud ALM's codes are kept in one place: the list.
-  const row = ((await service.run(
-    SELECT.one
-      .from('RunService.Requirements')
-      .columns('ID', 'statusText', 'approvalText', 'priorityText')
-      .where({ ID: id }),
-  )) ?? {}) as Record<string, unknown>;
+  const row =
+    (await readApart<Record<string, unknown> | undefined>(
+      service,
+      SELECT.one
+        .from('RunService.Requirements')
+        .columns('ID', 'statusText', 'approvalText', 'priorityText')
+        .where({ ID: id }),
+    )) ?? {};
   const listed = (name: string) => (typeof row[name] === 'string' ? (row[name] as string) : null);
   return {
     requirement: {
@@ -335,7 +339,7 @@ export async function requirementPage(
         displayId: document.displayId,
         title: document.title,
       })),
-      links: (detail?.links ?? []).map((link) => ({ name: link.name, url: link.url })),
+      links: webLinks(detail?.links),
       notRead: [...notRead, ...(detail?.notRead ?? [])],
     },
     progress,
@@ -357,16 +361,19 @@ export async function requirementPage(
 export async function requirementNumbers(
   projects: readonly string[] | null,
 ): Promise<{ requirements: number; requirementsInWork: number }> {
-  const [requirements, requirementsInWork] = await Promise.all([
-    countOf('RunService.Requirements', [], projects),
-    countOf('RunService.Requirements', [{ ref: ['ecfOpen'] }, '=', { val: true }], projects),
-  ]);
+  const requirements = await countOf('RunService.Requirements', [], projects);
+  const requirementsInWork = await countOf(
+    'RunService.Requirements',
+    [{ ref: ['ecfOpen'] }, '=', { val: true }],
+    projects,
+  );
   return { requirements, requirementsInWork };
 }
 
 /** Registers the reading of requirements for the views on the run service. */
 export function registerRequirementViews(service: cds.ApplicationService): void {
   scopeListsToProject(service, ['Requirements']);
+  refuseFiltersBy(service, 'Requirements', ['url']);
   service.after('READ', 'Requirements', (result) => {
     const rows = (Array.isArray(result) ? result : [result]) as (Record<string, unknown> | null)[];
     for (const row of rows) {

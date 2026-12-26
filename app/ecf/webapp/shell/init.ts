@@ -7,6 +7,8 @@ import Dialog from 'sap/m/Dialog';
 import HBox from 'sap/m/HBox';
 import IconTabFilter from 'sap/m/IconTabFilter';
 import IconTabHeader from 'sap/m/IconTabHeader';
+import IllustratedMessage from 'sap/m/IllustratedMessage';
+import IllustratedMessageType from 'sap/m/IllustratedMessageType';
 import Image from 'sap/m/Image';
 import Link from 'sap/m/Link';
 import List from 'sap/m/List';
@@ -27,7 +29,9 @@ import Theming from 'sap/ui/core/Theming';
 import type ODataModel from 'sap/ui/model/odata/v4/ODataModel';
 import type { ODataModel$DataReceivedEvent } from 'sap/ui/model/odata/v4/ODataModel';
 import call from '../call';
+import idle from '../idle';
 import nav from '../nav';
+import person, { type Person } from '../person';
 import plain from '../plain';
 import scope from '../scope';
 import session from '../session';
@@ -41,7 +45,7 @@ import session from '../session';
 const SERVICE = '/odata/v4/run/';
 const VERSION = '0.1.0';
 /** Where ECF is presented: the last line of "About". */
-const WEBSITE = 'http://enterprisecloudfactory.com/';
+const WEBSITE = 'https://enterprisecloudfactory.com/';
 
 /** The themes a person can choose, in the order of the settings. */
 const THEMES = ['device', 'light', 'dark', 'contrast-black', 'contrast-white'] as const;
@@ -59,18 +63,6 @@ const THEME_TEXT: Record<Theme, string> = {
   'contrast-black': 'themeContrastBlack',
   'contrast-white': 'themeContrastWhite',
 };
-
-interface Me {
-  id?: string;
-  roles?: string[];
-  theme?: string;
-  project?: string | null;
-  notifyWaiting?: boolean;
-  notifyFailed?: boolean;
-  notifyDue?: boolean;
-  /** The address that ends the session, where the installation has one. */
-  signOut?: string | null;
-}
 
 /** A notification, as the backend returns it (`notifications()`). */
 interface Note {
@@ -90,15 +82,22 @@ const NOTE_KINDS = ['waiting', 'failed', 'due'] as const;
 /** How often the bell asks whether there is something new. */
 const NOTES_EVERY_MS = 60_000;
 
-/** The entry the address belongs to. */
-const ENTRIES: readonly (readonly [key: string, hash: string, text: string])[] = [
+/**
+ * The entries, each with the roles it is shown to (none named: to everyone). The pages of the
+ * administration and of the audit record have an entry for who can use them, so that the frame
+ * says where the person is there too.
+ */
+const ENTRIES: readonly (readonly [key: string, hash: string, text: string, roles?: string[]])[] = [
   ['home', '', 'navHome'],
   ['work', '/Work', 'navWork'],
   ['requirements', '/Requirements', 'navRequirements'],
   ['features', '/Features', 'navFeatures'],
   ['pulls', '/PullRequests', 'navPullRequests'],
   ['runs', '/Runs', 'navRuns'],
+  ['admin', '/Administration', 'navAdmin', ['SystemAdmin', 'ProcessAdmin']],
+  ['audit', '/Audit', 'navAudit', ['Auditor']],
 ];
+/** The entry the address belongs to. */
 const entryOf = (hash: string) =>
   ENTRIES.find(
     ([, start]) => start !== '' && new RegExp(`^#/?${start.slice(1)}`).test(hash),
@@ -136,12 +135,10 @@ device.addEventListener('change', () => {
   if (theme === 'device') applyTheme('device');
 });
 
+/** Reads from the run service; nothing when it did not answer or refused. */
 async function json<T>(path: string): Promise<T | null> {
   try {
-    const answer = await session.request(`${SERVICE}${path}`, {
-      headers: { accept: 'application/json' },
-    });
-    return answer.ok ? ((await answer.json()) as T) : null;
+    return await call.read<T>(`${SERVICE}${path}`);
   } catch {
     return null;
   }
@@ -158,20 +155,69 @@ async function start(): Promise<void> {
 
   // Who is signed in and what they chose, before the first page reads: the pages start in the
   // project the person left, and in their theme.
-  const [me, projects] = await Promise.all([
-    json<Me>('me()'),
+  const [asked, projects] = await Promise.all([
+    person.read(),
     json<{ value: { ID: string; name: string }[] }>('Projects?$select=ID,name&$orderby=name'),
   ]);
-  const known = (projects?.value ?? []).some((project) => project.ID === me?.project);
-  scope.setProject(known ? me?.project : '');
-  const chosen = THEMES.find((name) => name === me?.theme) ?? 'device';
-  if (me) applyTheme(chosen);
+
+  /** The mark and the name of ECF, as the first row of the frame shows them. */
+  const brand = () => [
+    new Image({
+      src: sap.ui.require.toUrl('ecf/ui/images/ecf-mark.svg'),
+      alt: text('appTitle'),
+      decorative: false,
+      press: () => nav.to(''),
+    }).addStyleClass('ecfLogo'),
+    new Title({ text: text('appTitle'), level: 'H1' }).addStyleClass('ecfName'),
+  ];
+
+  if ('problem' in asked) {
+    // No page of ECF can be shown: the person has no role of it, or the backend does not
+    // answer. Said in the frame, in place of pages that would stay empty.
+    const none = asked.problem === 'no-role';
+    const message = new IllustratedMessage({
+      illustrationType: none
+        ? IllustratedMessageType.UnableToLoad
+        : IllustratedMessageType.Connection,
+      title: text(none ? 'startNoRoleTitle' : 'startNoAnswerTitle'),
+      description: text(none ? 'startNoRoleText' : 'startNoAnswerText'),
+      enableVerticalResponsiveness: true,
+      additionalContent: none
+        ? []
+        : [
+            new Button({
+              text: text('startAgain'),
+              type: 'Emphasized',
+              press: () => window.location.reload(),
+            }),
+          ],
+    });
+    new VBox({
+      renderType: 'Bare',
+      height: '100%',
+      items: [
+        new HBox({ renderType: 'Bare', alignItems: 'Center', items: brand() }).addStyleClass(
+          'ecfShell',
+        ),
+        new VBox({ renderType: 'Bare', items: [message] }).addStyleClass('ecfPages'),
+      ],
+    })
+      .addStyleClass('ecfFrame')
+      .placeAt('content');
+    return;
+  }
+  const me: Person = asked.person;
+  const roles = me.roles ?? [];
+  const known = (projects?.value ?? []).some((project) => project.ID === me.project);
+  scope.setProject(known ? me.project : '');
+  const chosen = THEMES.find((name) => name === me.theme) ?? 'device';
+  applyTheme(chosen);
 
   // Which notifications the person wants: all of them without a choice.
   const notify = {
-    waiting: me?.notifyWaiting !== false,
-    failed: me?.notifyFailed !== false,
-    due: me?.notifyDue !== false,
+    waiting: me.notifyWaiting !== false,
+    failed: me.notifyFailed !== false,
+    due: me.notifyDue !== false,
   };
 
   /** Keeps the choice of the person in ECF, and says so when that did not work. */
@@ -193,7 +239,9 @@ async function start(): Promise<void> {
   const entries = new IconTabHeader({
     mode: 'Inline',
     selectedKey: entryOf(window.location.hash),
-    items: ENTRIES.map(([key, , name]) => new IconTabFilter({ key, text: text(name) })),
+    items: ENTRIES.filter(
+      ([, , , forRoles]) => !forRoles || forRoles.some((role) => roles.includes(role)),
+    ).map(([key, , name]) => new IconTabFilter({ key, text: text(name) })),
     select: (event) => {
       nav.to(HASH_OF[event.getParameter('key') as string] ?? '');
     },
@@ -434,8 +482,10 @@ async function start(): Promise<void> {
     }
   }
   void loadNotes();
+  // Only while the person is at the page: a page left open asks nothing, so that the session
+  // ends when the person has gone.
   window.setInterval(() => {
-    if (!document.hidden && !notes.isOpen()) void loadNotes();
+    if (idle.attended() && !notes.isOpen()) void loadNotes();
   }, NOTES_EVERY_MS);
   // A person who comes back to the page after their session has ended is signed in again at
   // once, not at their first click: the notifications are read, and a refusal loads the page.
@@ -444,7 +494,7 @@ async function start(): Promise<void> {
   });
 
   // The person who is signed in: their menu holds the settings, as in Cloud ALM.
-  const id = me?.id ?? '';
+  const id = me.id ?? '';
   const menu = new Popover({
     showHeader: false,
     placement: 'Bottom',
@@ -455,7 +505,7 @@ async function start(): Promise<void> {
           new Title({ text: id === '' ? text('userUnknown') : plain(id), wrapping: true }),
           new Text({
             text: plain(
-              (me?.roles ?? [])
+              roles
                 .map((role) => {
                   const found = text(`ecfRole.${role}`);
                   return found === `ecfRole.${role}` ? role : found;
@@ -486,7 +536,7 @@ async function start(): Promise<void> {
             },
           }),
           // Only where a router keeps the session: a developer machine has none to end.
-          ...(me?.signOut
+          ...(me.signOut
             ? [
                 new StandardListItem({
                   title: text('signOut'),
@@ -520,13 +570,7 @@ async function start(): Promise<void> {
     renderType: 'Bare',
     alignItems: 'Center',
     items: [
-      new Image({
-        src: sap.ui.require.toUrl('ecf/ui/images/ecf-mark.svg'),
-        alt: text('appTitle'),
-        decorative: false,
-        press: () => nav.to(''),
-      }).addStyleClass('ecfLogo'),
-      new Title({ text: text('appTitle'), level: 'H1' }).addStyleClass('ecfName'),
+      ...brand(),
       new HBox({
         renderType: 'Bare',
         alignItems: 'Center',

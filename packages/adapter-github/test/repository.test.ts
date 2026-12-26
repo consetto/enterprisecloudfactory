@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { Api } from '../src/api.ts';
 import { GitHubError } from '../src/index.ts';
 import { archiveOf, fakeGitHub, ROOT, type Route } from './fake-github.ts';
 
@@ -548,13 +549,22 @@ describe('pull requests at GitHub', () => {
   });
 
   it('finds the comment that carries a mark, the newest of several, and none without', async () => {
+    const app = { id: 4711, login: 'ecf[bot]', type: 'Bot' };
+    const person = { id: 99, login: 'someone', type: 'User' };
     const { repository } = fakeGitHub({
       [`GET ${ROOT}/issues/12/comments`]: () => ({
         json: [
-          { id: 70, body: 'A comment of a person.' },
-          { id: 71, body: '<!-- ecf:code-review:r1 -->\nThe first review.' },
-          { id: 72, body: '<!-- ecf:code-review:r1 -->\nWritten again.' },
-          { id: 73, body: null },
+          { id: 70, user: person, body: 'A comment of a person.' },
+          { id: 71, user: app, body: '<!-- ecf:code-review:r1 -->\nThe first review.' },
+          { id: 72, user: app, body: '<!-- ecf:code-review:r1 -->\nWritten again.' },
+          { id: 73, user: app, body: null },
+          // A person copied the mark into a comment of their own: that is not ECF's comment.
+          { id: 74, user: person, body: '<!-- ecf:code-review:r1 -->\nNot from ECF.' },
+          {
+            id: 75,
+            user: null,
+            body: '<!-- ecf:code-review:r1 -->\nFrom an account that is gone.',
+          },
         ],
       }),
       [`GET ${ROOT}/issues/13/comments`]: () => ({ json: [] }),
@@ -562,6 +572,34 @@ describe('pull requests at GitHub', () => {
     expect(await repository.findComment(12, '<!-- ecf:code-review:r1 -->')).toBe('72');
     expect(await repository.findComment(12, '<!-- ecf:code-review:r2 -->')).toBeUndefined();
     expect(await repository.findComment(13, '<!-- ecf:code-review:r1 -->')).toBeUndefined();
+  });
+
+  it('looks for a comment from the newest back, however many the pull request has', async () => {
+    const app = { id: 4711, login: 'ecf[bot]', type: 'Bot' };
+    const mark = '<!-- ecf:code-review:r1 -->';
+    const address = (page: number) =>
+      `https://api.github.com${ROOT}/issues/12/comments?per_page=100&page=${page}`;
+    // Fourteen pages, oldest first as GitHub lists them. ECF's comment is on the thirteenth.
+    const { repository, work } = fakeGitHub({
+      [`GET ${ROOT}/issues/12/comments`]: (seen) => {
+        const page = Number(seen.query.page ?? '1');
+        return {
+          json: [
+            { id: page * 10, user: app, body: page === 13 || page === 2 ? `${mark}\nReview` : 'x' },
+          ],
+          link: [
+            ...(page < 14 ? [`<${address(page + 1)}>; rel="next"`] : []),
+            `<${address(14)}>; rel="last"`,
+          ].join(', '),
+        };
+      },
+    });
+    expect(await repository.findComment(12, mark)).toBe('130');
+    // The first page, the last, and the one before it: not the fourteen there are.
+    expect(work().map((call) => call.query.page ?? '1')).toEqual(['1', '14', '13']);
+    // What lies further back than ECF reads is not found, and nothing is read twice for it.
+    expect(await repository.findComment(12, 'a mark nobody wrote')).toBeUndefined();
+    expect(work().length).toBeLessThanOrEqual(3 + 11);
   });
 
   it('changes a comment of its own in place, and says when it is gone', async () => {
@@ -577,6 +615,91 @@ describe('pull requests at GitHub', () => {
       { body: 'The review of the next commit.' },
       { body: 'Too late.' },
     ]);
+  });
+
+  it('reads what reviewers wrote: the text of a review, and what stands at lines', async () => {
+    const reviewer = { id: 99, login: 'reviewer-one', type: 'User' };
+    const { repository } = fakeGitHub({
+      [`GET ${ROOT}/pulls/12/reviews`]: () => ({
+        json: [
+          {
+            id: 1,
+            user: reviewer,
+            state: 'CHANGES_REQUESTED',
+            body: '  The design misses the authorisation check.\n',
+            commit_id: HEAD,
+          },
+          // Approved without a word, not submitted yet, and one whose author no longer exists.
+          { id: 2, user: reviewer, state: 'APPROVED', body: '', commit_id: HEAD },
+          { id: 3, user: reviewer, state: 'PENDING', body: 'A draft.', commit_id: HEAD },
+          { id: 4, user: null, state: 'COMMENTED', body: 'From nobody.', commit_id: HEAD },
+        ],
+      }),
+      [`GET ${ROOT}/pulls/12/comments`]: () => ({
+        json: [
+          {
+            id: 21,
+            pull_request_review_id: 1,
+            user: reviewer,
+            path: 'docs/design/7-1.md',
+            line: 14,
+            original_line: 14,
+            body: 'Use the released interface here.',
+          },
+          // The line is gone from the newest commit: it is named as the reviewed commit had it.
+          {
+            id: 22,
+            pull_request_review_id: 1,
+            user: reviewer,
+            path: 'docs/design/7-1.md',
+            line: null,
+            original_line: 30,
+            body: 'This table is not needed.',
+          },
+          // About the file as a whole, and one that belongs to no review.
+          {
+            id: 23,
+            pull_request_review_id: 5,
+            user: reviewer,
+            path: 'docs/design/7-1.md',
+            line: null,
+            original_line: null,
+            subject_type: 'file',
+            body: 'Shorter, please.',
+          },
+          { id: 24, pull_request_review_id: null, user: reviewer, path: 'a.md', body: 'Lost.' },
+          { id: 25, pull_request_review_id: 1, user: reviewer, path: 'a.md', line: 1, body: ' ' },
+        ],
+      }),
+    });
+    const by = { id: '99', login: 'reviewer-one', kind: 'person' };
+    expect(await repository.remarks(12)).toEqual({
+      complete: true,
+      remarks: [
+        {
+          review: '1',
+          by,
+          path: null,
+          line: null,
+          text: 'The design misses the authorisation check.',
+        },
+        {
+          review: '1',
+          by,
+          path: 'docs/design/7-1.md',
+          line: 14,
+          text: 'Use the released interface here.',
+        },
+        {
+          review: '1',
+          by,
+          path: 'docs/design/7-1.md',
+          line: 30,
+          text: 'This table is not needed.',
+        },
+        { review: '5', by, path: 'docs/design/7-1.md', line: null, text: 'Shorter, please.' },
+      ],
+    });
   });
 
   it('lists the reviews over all pages, each with the commit it was given for', async () => {
@@ -653,6 +776,288 @@ describe('pull requests at GitHub', () => {
       },
     ]);
     expect(work()).toHaveLength(2);
+    // The same, with the word that these are all.
+    expect(await repository.reviewsOf(12)).toMatchObject({ complete: true });
+    expect((await repository.reviewsOf(12)).reviews).toHaveLength(3);
+  });
+
+  it('says when a pull request has more reviews than it reads', async () => {
+    const address = (page: number) =>
+      `https://api.github.com${ROOT}/pulls/12/reviews?per_page=100&page=${page}`;
+    const { repository, work } = fakeGitHub({
+      [`GET ${ROOT}/pulls/12/reviews`]: (seen) => {
+        const page = Number(seen.query.page ?? '1');
+        return {
+          json: Array.from({ length: 100 }, (_, index) => ({
+            id: page * 1000 + index,
+            user: { id: 99, login: 'reviewer', type: 'User' },
+            state: 'COMMENTED',
+            commit_id: HEAD,
+            submitted_at: '2026-12-04T11:00:00Z',
+          })),
+          link: `<${address(page + 1)}>; rel="next"`,
+        };
+      },
+    });
+    const read = await repository.reviewsOf(12);
+    expect(read.complete).toBe(false);
+    expect(read.reviews).toHaveLength(1000);
+    expect(work()).toHaveLength(10);
+  });
+
+  it('names who wrote the commits, and counts the commits that name no account', async () => {
+    const anna = { id: 101, login: 'anna', type: 'User' };
+    const app = { id: 4711, login: 'ecf[bot]', type: 'Bot' };
+    const webFlow = { id: 19864447, login: 'web-flow', type: 'User' };
+    const { repository } = fakeGitHub({
+      [`GET ${ROOT}/pulls/12/commits`]: () => ({
+        json: [
+          { sha: OLD, author: app, committer: webFlow },
+          { sha: HEAD, author: anna, committer: anna },
+          // Written under an address no account of GitHub has: nobody is named.
+          { sha: NEXT, author: null, committer: null },
+          // Written by a known account, brought in by someone GitHub cannot name.
+          { sha: NEXT, author: anna, committer: null },
+        ],
+      }),
+      [`GET ${ROOT}/pulls/13/commits`]: () => ({
+        json: [{ sha: HEAD, author: anna, committer: anna }],
+      }),
+    });
+    expect(await repository.writers(12)).toEqual({
+      accounts: [
+        { id: '4711', login: 'ecf[bot]', kind: 'program' },
+        { id: '19864447', login: 'web-flow', kind: 'person' },
+        { id: '101', login: 'anna', kind: 'person' },
+      ],
+      complete: true,
+      unattributed: 2,
+    });
+    expect(await repository.writers(13)).toMatchObject({ complete: true, unattributed: 0 });
+  });
+
+  it('does not take the writers for all of them when GitHub lists no more commits', async () => {
+    // GitHub lists 250 commits of a pull request, however many it has.
+    const anna = { id: 101, login: 'anna', type: 'User' };
+    const commits = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        sha: index.toString(16).padStart(40, '0'),
+        author: anna,
+        committer: anna,
+      }));
+    const paged =
+      (all: ReturnType<typeof commits>): Route =>
+      (seen) => {
+        const page = Number(seen.query.page ?? 1);
+        const address = `https://api.github.com${seen.path}?per_page=100&page=${page + 1}`;
+        const entries = all.slice((page - 1) * 100, page * 100);
+        return page * 100 < all.length
+          ? { json: entries, link: `<${address}>; rel="next"` }
+          : { json: entries };
+      };
+    const { repository } = fakeGitHub({
+      [`GET ${ROOT}/pulls/12/commits`]: paged(commits(250)),
+      [`GET ${ROOT}/pulls/13/commits`]: paged(commits(249)),
+    });
+    expect(await repository.writers(12)).toEqual({
+      accounts: [{ id: '101', login: 'anna', kind: 'person' }],
+      complete: false,
+      unattributed: 0,
+    });
+    expect(await repository.writers(13)).toMatchObject({ complete: true });
+  });
+
+  it('keeps a comment within the length GitHub takes, and says that it was cut', async () => {
+    const { repository, work } = fakeGitHub({
+      [`POST ${ROOT}/issues/12/comments`]: () => ({ status: 201, json: { id: 99 } }),
+      [`PATCH ${ROOT}/issues/comments/99`]: () => ({ json: { id: 99 } }),
+    });
+    const long = `<!-- mark -->\n${'A finding. '.repeat(10_000)}`;
+    await repository.comment(12, long);
+    await repository.updateComment('99', long);
+    await repository.comment(12, 'A short one.');
+    const [created, changed, short] = work().map((call) => (call.body as { body: string }).body);
+    for (const body of [created, changed]) {
+      expect(body?.length).toBeLessThanOrEqual(65_000);
+      expect(body?.startsWith('<!-- mark -->\nA finding.')).toBe(true);
+      expect(body?.endsWith('The rest is left out here: GitHub takes no longer comment.')).toBe(
+        true,
+      );
+    }
+    expect(short).toBe('A short one.');
+  });
+});
+
+describe('what a person chooses from at GitHub', () => {
+  it('lists the branches of a repository, with what each points to and whether it is protected', async () => {
+    const page2 = `https://api.github.com${ROOT}/branches?per_page=100&page=2`;
+    const { repository, work } = fakeGitHub({
+      [`GET ${ROOT}/branches`]: (seen) =>
+        seen.query.page === '2'
+          ? { json: [{ name: 'release/1.0', commit: { sha: OLD }, protected: true }] }
+          : {
+              link: `<${page2}>; rel="next"`,
+              json: [
+                { name: 'main', commit: { sha: HEAD }, protected: true },
+                { name: 'ecf/3-106-net-amount', commit: { sha: NEXT }, protected: false },
+              ],
+            },
+    });
+    expect(await repository.branches()).toEqual({
+      branches: [
+        { name: 'main', commit: HEAD, protected: true },
+        { name: 'ecf/3-106-net-amount', commit: NEXT, protected: false },
+        { name: 'release/1.0', commit: OLD, protected: true },
+      ],
+      complete: true,
+    });
+    expect(work().every((call) => call.token.startsWith('ghs_contents+'))).toBe(true);
+  });
+
+  it('searches the branches by the start of their name at GitHub', async () => {
+    const { repository, work } = fakeGitHub({
+      [`GET ${ROOT}/git/matching-refs/heads/release/`]: () => ({
+        json: [
+          { ref: 'refs/heads/release/1.0', object: { sha: OLD } },
+          { ref: 'refs/heads/release/2.0', object: { sha: HEAD } },
+        ],
+      }),
+      [`GET ${ROOT}/branches`]: () => ({
+        json: [
+          { name: 'main', commit: { sha: HEAD }, protected: true },
+          { name: 'release/1.0', commit: { sha: OLD }, protected: true },
+        ],
+      }),
+    });
+    expect(await repository.branches({ prefix: ' release/ ' })).toEqual({
+      branches: [
+        { name: 'release/1.0', commit: OLD, protected: true },
+        { name: 'release/2.0', commit: HEAD, protected: false },
+      ],
+      complete: true,
+    });
+    expect(work().find((call) => call.path.endsWith('/branches'))?.query).toMatchObject({
+      protected: 'true',
+    });
+    // What is no start of a name of a branch asks GitHub nothing.
+    const before = work().length;
+    expect(await repository.branches({ prefix: '../../pulls' })).toEqual({
+      branches: [],
+      complete: true,
+    });
+    expect(work()).toHaveLength(before);
+  });
+
+  it('says when a repository has more branches than the list holds', async () => {
+    const address = (page: number) =>
+      `https://api.github.com${ROOT}/branches?per_page=100&page=${page}`;
+    const { repository } = fakeGitHub({
+      [`GET ${ROOT}/branches`]: (seen) => {
+        const page = Number(seen.query.page ?? '1');
+        return {
+          json: Array.from({ length: 100 }, (_, index) => ({
+            name: `branch-${page}-${index}`,
+            commit: { sha: HEAD },
+            protected: false,
+          })),
+          link: `<${address(page + 1)}>; rel="next"`,
+        };
+      },
+    });
+    const listed = await repository.branches();
+    expect(listed.complete).toBe(false);
+    expect(listed.branches).toHaveLength(300);
+  });
+
+  it('lists the repositories the App is installed on, over all its installations', async () => {
+    const page2 = 'https://api.github.com/installation/repositories?per_page=100&page=2';
+    const repositoryOf = (id: number, name: string) => ({
+      id,
+      full_name: name,
+      default_branch: 'main',
+      private: true,
+      html_url: `https://github.com/${name}`,
+    });
+    const { github, calls } = fakeGitHub({
+      'GET /app/installations': () => ({ json: [{ id: 77 }, { id: 78 }] }),
+      'POST /app/installations/78/access_tokens': () => ({
+        status: 201,
+        json: { token: 'ghs_other', expires_at: '2026-12-04T11:00:00Z' },
+      }),
+      'GET /installation/repositories': (seen) =>
+        seen.token === 'ghs_other'
+          ? { json: { total_count: 1, repositories: [repositoryOf(3, 'another/orders')] } }
+          : seen.query.page === '2'
+            ? { json: { total_count: 2, repositories: [repositoryOf(1, 'consetto/test-repo')] } }
+            : {
+                link: `<${page2}>; rel="next"`,
+                json: { total_count: 2, repositories: [repositoryOf(2, 'consetto/zeta')] },
+              },
+    });
+    expect(await github.repositories()).toEqual({
+      repositories: [
+        {
+          id: '3',
+          name: 'another/orders',
+          defaultBranch: 'main',
+          private: true,
+          url: 'https://github.com/another/orders',
+        },
+        {
+          id: '1',
+          name: 'consetto/test-repo',
+          defaultBranch: 'main',
+          private: true,
+          url: 'https://github.com/consetto/test-repo',
+        },
+        {
+          id: '2',
+          name: 'consetto/zeta',
+          defaultBranch: 'main',
+          private: true,
+          url: 'https://github.com/consetto/zeta',
+        },
+      ],
+      complete: true,
+    });
+    // The token for the list is of the whole installation and reads nothing but what it holds.
+    const asked = calls.filter((call) => call.path.endsWith('/access_tokens'));
+    expect(asked.map((call) => call.body)).toEqual([
+      { permissions: { metadata: 'read' } },
+      { permissions: { metadata: 'read' } },
+    ]);
+    // Asked again, the tokens are the ones it has.
+    await github.repositories();
+    expect(calls.filter((call) => call.path.endsWith('/access_tokens'))).toHaveLength(2);
+  });
+
+  it('lists nothing where the App is installed nowhere', async () => {
+    const { github } = fakeGitHub({}, { installed: false });
+    expect(await github.repositories()).toEqual({ repositories: [], complete: true });
+  });
+
+  it('says who an account is by its id: its name at GitHub, and whether it is a person', async () => {
+    const { github, calls } = fakeGitHub({
+      'GET /user/101': () => ({ json: { id: 101, login: 'anna-at-github', type: 'User' } }),
+      'GET /user/4711': () => ({ json: { id: 4711, login: 'ecf[bot]', type: 'Bot' } }),
+      'GET /user/5': () => ({ status: 404, json: { message: 'Not Found' } }),
+    });
+    expect(await github.account('101')).toEqual({
+      id: '101',
+      login: 'anna-at-github',
+      kind: 'person',
+    });
+    expect(await github.account('4711')).toMatchObject({ kind: 'program' });
+    expect(await github.account('5')).toBeNull();
+    // What is no id of an account never becomes part of an address.
+    const before = calls.length;
+    expect(await github.account('../repos/x')).toBeNull();
+    expect(calls).toHaveLength(before);
+    // Without an installation GitHub cannot be asked, which is not the same as "no such account".
+    const nowhere = fakeGitHub({}, { installed: false });
+    await expect(nowhere.github.account('101')).rejects.toThrow(
+      'The GitHub App of ECF is installed nowhere, so GitHub cannot be asked about an account.',
+    );
   });
 });
 
@@ -728,6 +1133,83 @@ describe('checks and statuses of a commit at GitHub', () => {
     });
     expect(work()[3]?.body).toMatchObject({ status: 'in_progress' });
     expect(work()[3]?.body).not.toHaveProperty('conclusion');
+  });
+
+  it('leaves a finding out at its line when the line is none, and says so in the check', async () => {
+    const { repository, work } = fakeGitHub({
+      [`POST ${ROOT}/check-runs`]: () => ({ status: 201, json: { id: 900 } }),
+    });
+    const finding = (line: number, endLine?: number) => ({
+      path: 'src/zcl_promo.clas.abap',
+      line,
+      ...(endLine === undefined ? {} : { endLine }),
+      severity: 'error' as const,
+      message: `At ${line}`,
+    });
+    await repository.reportCheck({
+      commit: HEAD,
+      name: 'ECF system check',
+      state: 'failed',
+      title: 'Blocked',
+      summary: 'Three findings.',
+      // GitHub refuses the whole report for a line 0, and for an end before the start.
+      findings: [finding(0), finding(7), finding(9, 3), finding(2.5)],
+    });
+    const output = (
+      work()[0]?.body as { output: { summary: string; annotations: unknown[] } } | undefined
+    )?.output;
+    expect(output?.annotations).toEqual([
+      {
+        path: 'src/zcl_promo.clas.abap',
+        start_line: 7,
+        end_line: 7,
+        annotation_level: 'failure',
+        message: 'At 7',
+      },
+    ]);
+    expect(output?.summary).toBe(
+      'Three findings.\n\n3 findings are not shown at the lines of the files: they name no line of a file.',
+    );
+  });
+
+  it('keeps the check when GitHub does not take a portion of its findings, and says so', async () => {
+    let portions = 0;
+    const { repository, work } = fakeGitHub({
+      [`POST ${ROOT}/check-runs`]: () => ({ status: 201, json: { id: 900 } }),
+      [`PATCH ${ROOT}/check-runs/900`]: (seen) => {
+        const annotations = (seen.body as { output: { annotations?: unknown[] } }).output
+          .annotations;
+        if (annotations === undefined) return { json: { id: 900 } };
+        portions += 1;
+        return portions === 1
+          ? { status: 422, json: { message: 'Invalid request.' } }
+          : { json: { id: 900 } };
+      },
+    });
+    const findings = Array.from({ length: 120 }, (_, index) => ({
+      path: 'src/zcl_promo.clas.abap',
+      line: index + 1,
+      severity: 'info' as const,
+      message: `Finding ${index + 1}`,
+    }));
+    // The report does not fail: the check is there, with what GitHub took.
+    await repository.reportCheck({
+      commit: HEAD,
+      name: 'ECF code review',
+      state: 'passed',
+      title: 'Passed',
+      summary: 'All of it.',
+      findings,
+    });
+    // The second portion was refused, the third taken, and the check says what is missing.
+    expect(work()).toHaveLength(4);
+    expect(work()[3]?.body).toEqual({
+      output: {
+        title: 'Passed',
+        summary:
+          'All of it.\n\n50 findings are not shown at the lines of the files: GitHub did not take them, or they name no line of a file.',
+      },
+    });
   });
 
   it('sets a status and reads the newest of each context', async () => {
@@ -818,6 +1300,7 @@ describe('how a branch is protected at GitHub', () => {
       pullRequestRequired: true,
       approvals: 2,
       dismissesStaleApprovals: true,
+      approvalOfLastPush: false,
       requiredChecks: ['ECF code review', 'ci/build', 'ecf/deployment'],
     });
     // The protection of the branch is read with a token for settings.
@@ -834,7 +1317,42 @@ describe('how a branch is protected at GitHub', () => {
       pullRequestRequired: false,
       approvals: 0,
       dismissesStaleApprovals: false,
+      approvalOfLastPush: false,
       requiredChecks: [],
+    });
+  });
+
+  it('says whether the last push needs the approval of another, from either place', async () => {
+    // Only GitHub knows who pushed a commit: ECF sees who wrote it.
+    const inRules = fakeGitHub({
+      [rules]: () => ({
+        json: [
+          {
+            type: 'pull_request',
+            parameters: { required_approving_review_count: 1, require_last_push_approval: true },
+          },
+        ],
+      }),
+      [classic]: () => ({ status: 404, json: { message: 'Branch not protected' } }),
+    });
+    expect(await inRules.repository.protection('main')).toMatchObject({
+      known: true,
+      approvalOfLastPush: true,
+    });
+    const inProtection = fakeGitHub({
+      [rules]: () => ({ json: [] }),
+      [classic]: () => ({
+        json: {
+          required_pull_request_reviews: {
+            required_approving_review_count: 1,
+            require_last_push_approval: true,
+          },
+        },
+      }),
+    });
+    expect(await inProtection.repository.protection('main')).toMatchObject({
+      known: true,
+      approvalOfLastPush: true,
     });
   });
 
@@ -881,6 +1399,7 @@ describe('how a branch is protected at GitHub', () => {
       pullRequestRequired: true,
       approvals: 1,
       dismissesStaleApprovals: true,
+      approvalOfLastPush: false,
       requiredChecks: [],
     });
   });
@@ -980,7 +1499,8 @@ describe('a call that GitHub does not answer well', () => {
   });
 
   it('waits as long as GitHub asks when a rate limit is reached, for reads and for writes', async () => {
-    const now = Date.parse('2026-12-04T10:00:00Z');
+    // The time passes while ECF waits, as it does outside a test.
+    let now = Date.parse('2026-12-04T10:00:00Z');
     let reads = 0;
     let writes = 0;
     let searches = 0;
@@ -1015,7 +1535,12 @@ describe('a call that GitHub does not answer well', () => {
             : { json: pull({ number: 13 }) };
         },
       },
-      { now: () => now },
+      {
+        now: () => now,
+        onPause: (ms) => {
+          now += ms;
+        },
+      },
     );
     expect(await repository.pullRequest(12)).toMatchObject({ number: 12 });
     expect(paused).toContain(7000);
@@ -1025,6 +1550,29 @@ describe('a call that GitHub does not answer well', () => {
     expect(paused).toContain(21_000);
     expect(await repository.pullRequest(13)).toMatchObject({ number: 13 });
     expect(paused).toContain(60_000);
+  });
+
+  it('says when the limit of the hour starts anew, by the clock it was given', async () => {
+    // The clock of the test, not the one of the machine: the two are weeks apart.
+    const now = Date.parse('2026-12-04T10:00:00Z');
+    const { repository, paused } = fakeGitHub(
+      {
+        [`GET ${ROOT}/pulls/12`]: () => ({
+          status: 403,
+          json: { message: 'API rate limit exceeded for installation.' },
+          headers: {
+            'x-ratelimit-remaining': '0',
+            'x-ratelimit-reset': String(now / 1000 + 7200),
+          },
+        }),
+      },
+      { now: () => now },
+    );
+    const error = await repository.pullRequest(12).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(GitHubError);
+    expect(error).toMatchObject({ status: 403, retryAfter: 7200 });
+    // Two hours are not waited for.
+    expect(paused.filter((ms) => ms > 1000)).toEqual([]);
   });
 
   it('does not wait for a rate limit longer than a minute, and takes no refusal for a rate limit', async () => {
@@ -1043,9 +1591,102 @@ describe('a call that GitHub does not answer well', () => {
     const error = await repository.pullRequest(12).catch((caught: unknown) => caught);
     expect(error).toMatchObject({ status: 403, retryAfter: 1800 });
     expect(limited).toBe(1);
-    await expect(repository.pullRequest(13)).rejects.toMatchObject({ status: 403 });
-    expect(refused).toBe(1);
     expect(paused.filter((ms) => ms > 1000)).toEqual([]);
+    // A refusal is an answer: nothing is waited for, and nothing is held back after it.
+    const other = fakeGitHub({
+      [`GET ${ROOT}/pulls/13`]: () => {
+        refused += 1;
+        return { status: 403, json: { message: 'Resource not accessible by integration' } };
+      },
+    });
+    await expect(other.repository.pullRequest(13)).rejects.toMatchObject({ status: 403 });
+    await expect(other.repository.pullRequest(13)).rejects.toMatchObject({ status: 403 });
+    expect(refused).toBe(2);
+    expect(other.paused.filter((ms) => ms > 1000)).toEqual([]);
+  });
+
+  it('makes no call while GitHub asks to wait, and calls again when the time has come', async () => {
+    let now = Date.parse('2026-12-04T10:00:00Z');
+    let limited = true;
+    const { repository, work } = fakeGitHub(
+      {
+        [`GET ${ROOT}/pulls/12`]: () =>
+          limited
+            ? { status: 403, text: 'API rate limit exceeded.', retryAfter: 1800 }
+            : { json: pull() },
+        [`GET ${ROOT}/pulls/13`]: () => ({ json: pull({ number: 13 }) }),
+        [`POST ${ROOT}/issues/12/comments`]: () => ({ status: 201, json: { id: 99 } }),
+      },
+      { now: () => now },
+    );
+    await expect(repository.pullRequest(12)).rejects.toMatchObject({ status: 403 });
+    expect(work()).toHaveLength(1);
+    // GitHub blocks a client that keeps calling: no reading call goes out, whatever it asks.
+    const held = await repository.pullRequest(13).catch((caught: unknown) => caught);
+    expect(held).toBeInstanceOf(GitHubError);
+    expect(held).toMatchObject({ status: 429, retryAfter: 1800 });
+    expect((held as Error).message).toBe(
+      'GitHub asked ECF to wait: its rate limit is reached. ECF calls again in 1800 seconds.',
+    );
+    await expect(repository.pullRequest(12)).rejects.toMatchObject({ status: 429 });
+    expect(work()).toHaveLength(1);
+    // What was said to one token holds for that token: a write has another one.
+    expect(await repository.comment(12, 'Still taken')).toBe('99');
+    // Half an hour later the calls go out again.
+    now += 1_800_000;
+    limited = false;
+    expect(await repository.pullRequest(13)).toMatchObject({ number: 13 });
+    expect(await repository.pullRequest(12)).toMatchObject({ number: 12 });
+  });
+
+  it('follows the pages of a list at GitHub only, and takes no page for JSON that is none', async () => {
+    const { repository, work } = fakeGitHub({
+      [`GET ${ROOT}/pulls/12/reviews`]: () => ({
+        json: [],
+        link: '<https://elsewhere.example.com/reviews?page=2>; rel="next"',
+      }),
+      // A page of something in between, answered as if all were well.
+      [`GET ${ROOT}/pulls/13`]: () => ({ status: 200, text: '<!DOCTYPE html><p>ghs_secret</p>' }),
+    });
+    // The token travels with every call: it is sent nowhere else.
+    await expect(repository.reviews(12)).rejects.toThrow(
+      'GitHub named an address that is not its own, https://elsewhere.example.com. ECF does not call it.',
+    );
+    expect(work()).toHaveLength(1);
+    const error = await repository.pullRequest(13).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(GitHubError);
+    expect(error).toMatchObject({
+      status: 502,
+      message: 'GitHub answered 200 with what is no JSON.',
+    });
+  });
+
+  it('asks for a new token once when GitHub no longer takes the one it has', async () => {
+    // The App was removed and installed anew: the token ECF kept died with the installation.
+    let dead: string | undefined;
+    const { repository, calls } = fakeGitHub({
+      [`GET ${ROOT}/pulls/12`]: (seen) => {
+        dead ??= seen.token;
+        return seen.token === dead
+          ? { status: 401, json: { message: 'Bad credentials' } }
+          : { json: pull() };
+      },
+      [`GET ${ROOT}/pulls/13`]: () => ({ status: 401, json: { message: 'Bad credentials' } }),
+    });
+    expect(await repository.pullRequest(12)).toMatchObject({ number: 12 });
+    // Asked again for the installation and for a token, and the call made once more.
+    expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual([
+      `GET ${ROOT}/installation`,
+      'POST /app/installations/77/access_tokens',
+      `GET ${ROOT}/pulls/12`,
+      `GET ${ROOT}/installation`,
+      'POST /app/installations/77/access_tokens',
+      `GET ${ROOT}/pulls/12`,
+    ]);
+    // A token that is refused again is not asked for a third time.
+    const before = calls.length;
+    await expect(repository.pullRequest(13)).rejects.toMatchObject({ status: 401 });
+    expect(calls.slice(before).filter((call) => call.path.endsWith('/pulls/13'))).toHaveLength(2);
   });
 
   it('is repeated when GitHub is unwell and the call only reads, also after an error 500', async () => {
@@ -1095,6 +1736,112 @@ describe('a reading call for something that was read before', () => {
         .filter((call) => call.path.endsWith('/pulls/13'))
         .every((call) => call.headers['if-none-match'] === undefined),
     ).toBe(true);
+  });
+});
+
+describe('the answers that are kept for asking whether something changed', () => {
+  it('are a thousand at most: the one read longest ago is dropped', async () => {
+    const marks = new Map<number, string | undefined>();
+    const routes: Record<string, Route> = {};
+    for (let number = 1; number <= 1001; number += 1) {
+      routes[`GET ${ROOT}/pulls/${number}`] = (seen) => {
+        marks.set(number, seen.headers['if-none-match']);
+        return seen.headers['if-none-match'] === `"v${number}"`
+          ? { status: 304, text: '' }
+          : { json: pull({ number }), headers: { etag: `"v${number}"` } };
+      };
+    }
+    const { repository } = fakeGitHub(routes);
+    for (let number = 1; number <= 1001; number += 1) await repository.pullRequest(number);
+    // The first answer made room for the last: it is asked for in full again.
+    expect((await repository.pullRequest(1))?.number).toBe(1);
+    expect(marks.get(1)).toBeUndefined();
+    // That in turn dropped the second. The others are still kept.
+    expect((await repository.pullRequest(3))?.number).toBe(3);
+    expect(marks.get(3)).toBe('"v3"');
+    expect((await repository.pullRequest(1001))?.number).toBe(1001);
+    expect(marks.get(1001)).toBe('"v1001"');
+    await repository.pullRequest(2);
+    expect(marks.get(2)).toBeUndefined();
+  });
+});
+
+describe('a page of a list that was read before', () => {
+  const review = (id: number) => ({
+    id,
+    user: { id: 99, login: 'reviewer', type: 'User' },
+    state: 'COMMENTED',
+    commit_id: HEAD,
+    submitted_at: '2026-12-04T11:00:00Z',
+  });
+  const page2 = `https://api.github.com${ROOT}/pulls/12/reviews?per_page=100&page=2`;
+
+  it('is asked for anew when it is full and the last: the next entry opens a page after it', async () => {
+    // A hundred reviews, and then one more. The first page itself stays as it was.
+    let reviews = 100;
+    const marks: (string | undefined)[] = [];
+    const { repository } = fakeGitHub({
+      [`GET ${ROOT}/pulls/12/reviews`]: (seen) => {
+        if (seen.query.page === '2') return { json: [review(101)] };
+        marks.push(seen.headers['if-none-match']);
+        // As a provider that marks the entries of the page and nothing else.
+        if (seen.headers['if-none-match'] === '"page-1"') return { status: 304, text: '' };
+        return {
+          json: Array.from({ length: 100 }, (_, index) => review(index + 1)),
+          headers: { etag: '"page-1"' },
+          ...(reviews > 100 ? { link: `<${page2}>; rel="next"` } : {}),
+        };
+      },
+    });
+    expect(await repository.reviews(12)).toHaveLength(100);
+    reviews = 101;
+    expect(await repository.reviews(12)).toHaveLength(101);
+    // The full last page was not asked "has it changed": that would have hidden the next one.
+    expect(marks).toEqual([undefined, undefined]);
+    // A page that has a next one is asked whether it changed, and its next page is read.
+    expect(await repository.reviews(12)).toHaveLength(101);
+    expect(marks).toEqual([undefined, undefined, '"page-1"']);
+  });
+
+  it('takes where the pages go on from an answer "not changed" that says so', async () => {
+    let more = false;
+    const { repository } = fakeGitHub({
+      [`GET ${ROOT}/pulls/13/reviews`]: (seen) => {
+        if (seen.query.page === '2') return { json: [review(3)] };
+        const link: Record<string, string> = more
+          ? { link: `<${page2.replace('/12/', '/13/')}>; rel="next"` }
+          : {};
+        return seen.headers['if-none-match'] === '"p1"'
+          ? { status: 304, text: '', headers: link }
+          : { json: [review(1), review(2)], headers: { etag: '"p1"', ...link } };
+      },
+    });
+    expect(await repository.reviews(13)).toHaveLength(2);
+    more = true;
+    expect(await repository.reviews(13)).toHaveLength(3);
+  });
+});
+
+describe('a reading that holds much in memory', () => {
+  it('waits for the one before it, also for one that failed', async () => {
+    // Two archives of a repository at once are more than a small instance holds.
+    const api = new Api('https://api.github.com', () => {
+      throw new Error('No call is made here.');
+    });
+    let active = 0;
+    let most = 0;
+    const read = (fails = false) =>
+      api.oneAtATime(async () => {
+        active += 1;
+        most = Math.max(most, active);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        active -= 1;
+        if (fails) throw new Error('The archive could not be read.');
+        return 'read';
+      });
+    const results = await Promise.allSettled([read(), read(true), read()]);
+    expect(most).toBe(1);
+    expect(results.map((result) => result.status)).toEqual(['fulfilled', 'rejected', 'fulfilled']);
   });
 });
 

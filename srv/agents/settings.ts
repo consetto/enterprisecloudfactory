@@ -8,6 +8,20 @@ import { recordAuditEvent } from '../audit/audit-store.ts';
 const SETTINGS = 'ecf.Settings';
 const AGENTS_STOPPED = 'agents.stopped';
 
+/** How the reason begins with which an agent step fails that the switch kept from starting. */
+const STOPPED = 'A system admin has stopped all agent steps.';
+
+/**
+ * Why an agent step did not start while the switch is set, as the run shows it. The step is
+ * started again when agent steps are allowed (`retryStoppedSteps` in `srv/runs/steps.ts`).
+ */
+export const AGENTS_STOPPED_REASON = `${STOPPED} The step starts again by itself when a system admin allows agent steps.`;
+
+/** Whether a step failed because the switch was set, also one that failed before the reason said more. */
+export function stoppedForAgents(reason: string | undefined): boolean {
+  return reason?.startsWith(STOPPED) === true;
+}
+
 /** Whether a system admin has stopped all agent steps. */
 export async function agentsStopped(): Promise<boolean> {
   const row = (await cds.tx(() =>

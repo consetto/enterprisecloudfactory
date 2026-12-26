@@ -15,10 +15,16 @@ export const isMarkdown = (path: string): boolean => /\.(md|markdown)$/i.test(pa
  * removes.
  */
 export function markdownOf(): Promise<(text: string) => string> {
-  loaded ??= (async () => {
+  if (loaded) return loaded;
+  const loading = (async () => {
     const folder = new URL(sap.ui.require.toUrl('ecf/ui/editor'), document.baseURI).href;
     const { render } = await loadEditor<MarkdownModule>(`${folder}/markdown.js`);
     return render;
   })();
-  return loaded;
+  loaded = loading;
+  // A load that failed is not kept: the next file tries again.
+  loading.catch(() => {
+    if (loaded === loading) loaded = undefined;
+  });
+  return loading;
 }

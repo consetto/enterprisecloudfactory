@@ -98,6 +98,19 @@ const field = (row: Row | undefined, name: string): string =>
 
 const number = (value: string) => Number.parseInt(value || '0', 10);
 
+/** Notes the fields of a row that stand where a number belongs and hold none. */
+function checkNumbers(
+  name: string,
+  row: Row | undefined,
+  fields: readonly string[],
+  problems: string[],
+): void {
+  for (const each of fields) {
+    const value = field(row, each);
+    if (!/^\d*$/.test(value)) problems.push(`${name}: ${each} is "${value}", which is no number.`);
+  }
+}
+
 function rows(values: Readonly<Record<string, unknown>>, list: string, row: string): Row[] {
   const container = values[list] as Record<string, unknown> | undefined;
   const content = container?.[row];
@@ -131,6 +144,12 @@ export function dataElement(object: RepositoryObject): Translation<DataElement> 
       decimals: number(field(header, 'DECIMALS')),
     };
   }
+  checkNumbers(
+    name,
+    header,
+    ['LENG', 'DECIMALS', 'SCRLEN1', 'SCRLEN2', 'SCRLEN3', 'HEADLEN'],
+    problems,
+  );
   const labels: Labels = {
     short: field(header, 'SCRTEXT_S'),
     shortLength: number(field(header, 'SCRLEN1')),
@@ -181,6 +200,7 @@ export function domain(object: RepositoryObject): Translation<Domain> {
   const problems: string[] = [];
   const dataType = field(header, 'DATATYPE');
   if (dataType === '') problems.push(`${name} has no data type.`);
+  checkNumbers(name, header, ['LENG', 'DECIMALS', 'OUTPUTLEN'], problems);
   const values = rows(object.values, 'DD07V_TAB', 'DD07V')
     .slice()
     .sort((a, b) => number(field(a, 'VALPOS')) - number(field(b, 'VALPOS')));

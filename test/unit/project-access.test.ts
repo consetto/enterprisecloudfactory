@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import cds from '@sap/cds';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
+  FIXED_LISTS,
   namesOf,
   projectsOf,
   READ_RULES,
@@ -36,7 +37,7 @@ beforeAll(async () => {
  */
 describe('the way from what the run service shows to a project', () => {
   it('is known for every entity, by a column the entity has', () => {
-    const entities = inService('entity');
+    const entities = inService('entity').filter(([name]) => !FIXED_LISTS.has(name));
     expect(entities.length).toBeGreaterThan(20);
     for (const [name, definition] of entities) {
       const rule = READ_RULES[name];
@@ -45,6 +46,19 @@ describe('the way from what the run service shows to a project', () => {
     }
     // And no rule is for an entity that is gone.
     expect(Object.keys(READ_RULES).sort()).toEqual(entities.map(([name]) => name).sort());
+  });
+
+  it('is not asked for a fixed list of codes, which is in no table and names no project', () => {
+    const entities = new Map(inService('entity'));
+    expect(FIXED_LISTS.size).toBeGreaterThan(0);
+    for (const name of FIXED_LISTS) {
+      const definition = entities.get(name) as Record<string, unknown> | undefined;
+      expect(definition, name).toBeDefined();
+      // Not stored: its rows are written in the code, so it can hold nothing of a project.
+      expect(definition?.['@cds.persistence.skip'], name).toBe(true);
+      expect(definition?.['@readonly'], name).toBe(true);
+      expect(READ_RULES[name], name).toBeUndefined();
+    }
   });
 
   it('is known for every operation that belongs to no row', () => {

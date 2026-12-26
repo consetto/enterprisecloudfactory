@@ -16,7 +16,13 @@ interface Instant {
 function parse(timestamp: string): Instant {
   const match = TIMESTAMP.exec(timestamp);
   const seconds = match ? Date.parse(`${match[1]}Z`) / 1000 : Number.NaN;
-  if (!match || Number.isNaN(seconds)) {
+  // A day no month has, the 30th of February, is read by the platform as a day of the next
+  // month: a time is one only when it is written back as it came.
+  if (
+    !match ||
+    Number.isNaN(seconds) ||
+    new Date(seconds * 1000).toISOString().slice(0, 19) !== match[1]
+  ) {
     throw new TypeError(`not a UTC timestamp as Cloud ALM writes it: "${timestamp}"`);
   }
   return { seconds, nanos: Number((match[2] ?? '').padEnd(9, '0')) };

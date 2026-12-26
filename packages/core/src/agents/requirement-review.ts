@@ -4,6 +4,16 @@
  * The form is fixed: the agent answers in it, ECF checks the answer against it, and everything ECF
  * shows or writes about a review is built from it. Every text in it is plain text.
  */
+import {
+  atMost,
+  choiceFault,
+  copyOf,
+  entriesFault,
+  FormReading,
+  keysFault,
+  listPart,
+  textPart,
+} from './form.ts';
 
 export const VERDICTS = ['ready', 'needs-clarification', 'not-feasible'] as const;
 export type Verdict = (typeof VERDICTS)[number];
@@ -64,12 +74,12 @@ export interface RequirementReview {
   readonly assumptions: readonly string[];
 }
 
-const text = (description: string) => ({ type: 'string', description });
-const list = (description: string) => ({
-  type: 'array',
-  description,
-  items: { type: 'string' },
-});
+/** The limits of the form. The schema tells them to the agent, and the reader holds them. */
+const MAX_TEXT = 4000;
+const MAX_ITEMS = 40;
+
+const text = (description: string) => textPart(description, MAX_TEXT);
+const list = (description: string) => listPart(description, MAX_ITEMS, MAX_TEXT);
 const choice = (values: readonly string[], description: string) => ({
   type: 'string',
   enum: [...values],
@@ -110,8 +120,7 @@ export const REQUIREMENT_REVIEW_SCHEMA: Readonly<Record<string, unknown>> = {
         reasons: text('Why this approach, and why not an earlier one.'),
         standardFunction: {
           anyOf: [{ type: 'string' }, { type: 'null' }],
-          description:
-            'The name of the standard function or configuration area meant, in one line, for standard, configuration and extension. Otherwise null. Details belong to the reasons.',
+          description: `The name of the standard function or configuration area meant, in one line, for standard, configuration and extension. Otherwise null. Details belong to the reasons. ${atMost(MAX_TEXT)}`,
         },
         toConfirm: list('What a person has to confirm before the approach is relied on.'),
       },
@@ -132,7 +141,7 @@ export const REQUIREMENT_REVIEW_SCHEMA: Readonly<Record<string, unknown>> = {
     },
     findings: {
       type: 'array',
-      description: 'What is wrong with or missing in the requirement, most severe first.',
+      description: `What is wrong with or missing in the requirement, most severe first. At most ${MAX_ITEMS} entries.`,
       items: {
         type: 'object',
         additionalProperties: false,
@@ -153,69 +162,33 @@ export const REQUIREMENT_REVIEW_SCHEMA: Readonly<Record<string, unknown>> = {
   },
 };
 
-/** Texts longer than this are not a review but something else. */
-const MAX_TEXT = 4000;
-const MAX_ITEMS = 40;
-
-type Fault = string | undefined;
-
-function textFault(value: unknown, where: string): Fault {
-  if (typeof value !== 'string') return `${where} is not a text`;
-  if (value.trim() === '') return `${where} is empty`;
-  if (value.length > MAX_TEXT) return `${where} is longer than ${MAX_TEXT} characters`;
-  return undefined;
-}
-
-function listFault(value: unknown, where: string): Fault {
-  if (!Array.isArray(value)) return `${where} is not a list`;
-  if (value.length > MAX_ITEMS) return `${where} has more than ${MAX_ITEMS} entries`;
-  for (const [index, entry] of value.entries()) {
-    const fault = textFault(entry, `${where}[${index}]`);
-    if (fault) return fault;
-  }
-  return undefined;
-}
-
-function choiceFault(value: unknown, values: readonly string[], where: string): Fault {
-  return typeof value === 'string' && values.includes(value)
-    ? undefined
-    : `${where} is none of ${values.join(', ')}`;
-}
-
-function keysFault(value: unknown, keys: readonly string[], where: string): Fault {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return `${where} is not an object`;
-  }
-  const unknown = Object.keys(value).find((key) => !keys.includes(key));
-  if (unknown !== undefined) return `${where} has an unknown part "${unknown}"`;
-  const missing = keys.find((key) => !Object.hasOwn(value, key));
-  return missing === undefined ? undefined : `${where} lacks "${missing}"`;
-}
-
 /**
  * Checks an answer against the form (AI-02).
  *
- * @returns The review, or what is wrong with the answer.
+ * @returns The review, with what was cut of texts longer than their part allows, or what is
+ *   wrong with the answer. The answer itself is left as it is.
  */
 export function readRequirementReview(
   answer: unknown,
-): { review: RequirementReview } | { fault: string } {
-  const review = answer as RequirementReview;
+): { review: RequirementReview; cut: readonly string[] } | { fault: string } {
+  const review = copyOf(answer) as RequirementReview;
+  const form = new FormReading();
+  const texts = { items: MAX_ITEMS, length: MAX_TEXT };
   const fault =
     keysFault(
-      answer,
+      review,
       ['verdict', 'summary', 'approach', 'feasibility', 'findings', 'questions', 'assumptions'],
       'The answer',
     ) ??
     choiceFault(review.verdict, VERDICTS, 'verdict') ??
-    textFault(review.summary, 'summary') ??
+    form.text(review, 'summary', 'summary', MAX_TEXT) ??
     keysFault(review.approach, ['kind', 'reasons', 'standardFunction', 'toConfirm'], 'approach') ??
     choiceFault(review.approach.kind, APPROACHES, 'approach.kind') ??
-    textFault(review.approach.reasons, 'approach.reasons') ??
+    form.text(review.approach, 'reasons', 'approach.reasons', MAX_TEXT) ??
     (review.approach.standardFunction === null
       ? undefined
-      : textFault(review.approach.standardFunction, 'approach.standardFunction')) ??
-    listFault(review.approach.toConfirm, 'approach.toConfirm') ??
+      : form.text(review.approach, 'standardFunction', 'approach.standardFunction', MAX_TEXT)) ??
+    form.list(review.approach, 'toConfirm', 'approach.toConfirm', texts) ??
     keysFault(
       review.feasibility,
       ['cleanCoreLevel', 'effort', 'affected', 'risks'],
@@ -227,23 +200,20 @@ export function readRequirementReview(
       'feasibility.cleanCoreLevel',
     ) ??
     choiceFault(review.feasibility.effort, EFFORT_CLASSES, 'feasibility.effort') ??
-    listFault(review.feasibility.affected, 'feasibility.affected') ??
-    listFault(review.feasibility.risks, 'feasibility.risks') ??
-    (Array.isArray(review.findings) ? undefined : 'findings is not a list') ??
-    (review.findings.length > MAX_ITEMS
-      ? `findings has more than ${MAX_ITEMS} entries`
-      : undefined) ??
+    form.list(review.feasibility, 'affected', 'feasibility.affected', texts) ??
+    form.list(review.feasibility, 'risks', 'feasibility.risks', texts) ??
+    entriesFault(review.findings, 'findings', MAX_ITEMS) ??
     review.findings
       .map(
         (finding, index) =>
           keysFault(finding, ['severity', 'topic', 'title', 'detail'], `findings[${index}]`) ??
           choiceFault(finding.severity, FINDING_SEVERITIES, `findings[${index}].severity`) ??
           choiceFault(finding.topic, FINDING_TOPICS, `findings[${index}].topic`) ??
-          textFault(finding.title, `findings[${index}].title`) ??
-          textFault(finding.detail, `findings[${index}].detail`),
+          form.text(finding, 'title', `findings[${index}].title`, MAX_TEXT) ??
+          form.text(finding, 'detail', `findings[${index}].detail`, MAX_TEXT),
       )
       .find((found) => found !== undefined) ??
-    listFault(review.questions, 'questions') ??
-    listFault(review.assumptions, 'assumptions');
-  return fault === undefined ? { review } : { fault: `${fault}.` };
+    form.list(review, 'questions', 'questions', texts) ??
+    form.list(review, 'assumptions', 'assumptions', texts);
+  return fault === undefined ? { review, cut: form.cut } : { fault: `${fault}.` };
 }

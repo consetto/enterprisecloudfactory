@@ -36,6 +36,7 @@ export {
   readDesign,
   renderDesign,
 } from './agents/design.ts';
+export { cutNote } from './agents/form.ts';
 export {
   type AgentAnswer,
   AgentFailure,
@@ -85,6 +86,7 @@ export {
   type MappedAccount,
   MERGED_ELSEWHERE,
   type PullRequestVerdict,
+  personKey,
 } from './git/approval.ts';
 export {
   type ChangeLimits,
@@ -94,6 +96,7 @@ export {
   judgeChange,
 } from './git/change-rules.ts';
 export type {
+  Branch,
   BranchProtection,
   ChangedFile,
   CheckFinding,
@@ -116,6 +119,7 @@ export type {
   PullRequest,
   RepositoryInfo,
   Review,
+  ReviewRemark,
   RevisionFiles,
 } from './git/port.ts';
 export {
@@ -217,7 +221,13 @@ export {
   numbered,
   renderDiff,
 } from './text/diff.ts';
-export { cutText, escapeHtml, type PlainText, textOfHtml } from './text/html.ts';
+export {
+  cutText,
+  escapeHtml,
+  MAX_HTML_CHARACTERS,
+  type PlainText,
+  textOfHtml,
+} from './text/html.ts';
 export {
   type CodeReviewContext,
   checkFindingsOf,
@@ -229,8 +239,10 @@ export {
   reviewTitle,
 } from './visibility/code-review.ts';
 export {
+  AFTER_DECLINED,
   entryMark,
   type ReviewEntryContext,
+  renderDeclinedEntry,
   renderReviewEntry,
 } from './visibility/requirement-review.ts';
 export type {
@@ -240,6 +252,7 @@ export type {
   LinkedDocument,
   LinkedFeature,
   NewFeature,
+  PortFailure,
   RelatedWorkItem,
   WebLink,
   WorkItemDetail,
@@ -259,6 +272,7 @@ export {
   attributeTransitions,
   detectTransitions,
   type ExpectedWrite,
+  TAG_ADDED,
   type Transition,
   type TransitionOrigin,
 } from './workitems/transitions.ts';

@@ -26,7 +26,7 @@ import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { describe as say, scenario, type Told } from './scenario.ts';
+import { dropLeftOver, describe as say, scenario, type Told } from './scenario.ts';
 import type { Point } from './world.ts';
 
 type At = Pick<Point, 'kind' | 'phase' | 'nth'>;
@@ -130,6 +130,7 @@ const repeated = new Map<string, number>();
 async function killAt(points: At[], standby = false): Promise<number> {
   let kills = 0;
   let next = 0;
+  const notReached: string[] = [];
   const worker = async () => {
     for (;;) {
       const at = points[next];
@@ -143,7 +144,10 @@ async function killAt(points: At[], standby = false): Promise<number> {
             point.kind === at.kind && point.phase === at.phase && point.nth === at.nth,
         });
         // A run that made fewer transactions than the first never comes to its last ones.
-        if (!told.killedAt) continue;
+        if (!told.killedAt) {
+          notReached.push(nameOf(at));
+          continue;
+        }
         kills += 1;
         const differing = [
           ...differences(reference.outcome, told.outcome),
@@ -167,6 +171,12 @@ async function killAt(points: At[], standby = false): Promise<number> {
     }
   };
   await Promise.all(Array.from({ length: parallel }, worker));
+  // Said by name: a point that is never reached in any run of the test is never tried.
+  if (notReached.length > 0) {
+    console.info(
+      `Not reached, so not killed there (${notReached.length} of ${points.length}): ${notReached.join(', ')}`,
+    );
+  }
   return kills;
 }
 
@@ -185,6 +195,9 @@ const pointsOf = (kinds: Point['kind'][], step = 1): At[] => {
 
 describe('a run of the delivered template, from the requirement to the code in the system', () => {
   beforeAll(async () => {
+    const dropped = await dropLeftOver();
+    if (dropped > 0)
+      console.info(`Dropped ${dropped} schemas that earlier kill tests left behind.`);
     reference = await scenario();
   });
 

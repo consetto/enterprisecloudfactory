@@ -16,6 +16,12 @@ export interface ChangedWorkItems {
    * what it got and asks again from the same point.
    */
   readonly complete: boolean;
+  /**
+   * Work items the system returned in a form that cannot be read, each as one line with its
+   * key and the reason, without anything the work item says. They are not among the items.
+   * The reader stores the others, asks again from the same point, and names these.
+   */
+  readonly unreadable?: readonly string[];
 }
 
 /** A document linked to a work item, as far as its text can be read. */
@@ -125,11 +131,28 @@ export interface WorkItemWriter {
   startImplementation(featureId: string): Promise<'set' | 'already' | { refused: string }>;
 
   /**
+   * The status `startImplementation` sets, as a read of the feature gives it in the field
+   * `status`. ECF notes it before the write, so that the reader takes the change for ECF's own.
+   */
+  readonly implementationStatus?: string;
+
+  /**
    * Adds a tag and keeps all others.
    *
    * @returns Whether the work item has the tag afterwards. The system may drop a tag silently.
    */
   ensureTag(ref: WorkItemRef, tag: string): Promise<boolean>;
+}
+
+/** Why a request to the work item system failed, for the people who run the installation. */
+export interface PortFailure {
+  /** What happened and what to do about it, in one line, without anything a work item says. */
+  readonly text: string;
+  /**
+   * Whether the failure is about the connection as a whole: the address, the sign-in, the
+   * system not answering. Another project would meet it as well.
+   */
+  readonly general: boolean;
 }
 
 /** A transport request of an SAP system that a feature names. */
@@ -152,6 +175,14 @@ export interface WorkItemPort {
   findProject(projectId: string): Promise<WorkItemProject | undefined>;
 
   /**
+   * The projects the system shows to ECF, by name: what a person chooses from when a project
+   * is connected. None when it shows none.
+   *
+   * @throws When the system does not answer: no project is not the answer then.
+   */
+  listProjects(): Promise<readonly WorkItemProject[]>;
+
+  /**
    * The people of the team of a project, whatever their role in it: their email addresses in
    * lower case, each once. ECF lets these people see the project (NFR-01, D30).
    *
@@ -165,6 +196,12 @@ export interface WorkItemPort {
    * @param since A change time as the system writes it. Without it, all work items of the kind.
    */
   readChanged(kind: WorkItemKind, projectId: string, since?: string): Promise<ChangedWorkItems>;
+
+  /**
+   * What an error of this port means, where the adapter knows more than the error says by
+   * itself. Without it, an error is shown by its name and its message.
+   */
+  failureOf?(error: unknown): PortFailure | undefined;
 
   /**
    * What a work item is in the words of process templates: a requirement, a feature. Nothing for

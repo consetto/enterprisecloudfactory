@@ -7,7 +7,7 @@ export function languageOf(path: string): string {
   if (/\.(asddls|asdcls|asbdef|acds)$/.test(name)) return 'cds';
   if (name.endsWith('.xml')) return 'xml';
   if (/\.ya?ml$/.test(name)) return 'yaml';
-  if (name.endsWith('.md')) return 'markdown';
+  if (/\.(md|markdown)$/.test(name)) return 'markdown';
   return 'plaintext';
 }
 

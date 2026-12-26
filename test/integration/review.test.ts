@@ -22,7 +22,7 @@ import { readAllProjects } from '../../srv/reading/reader.ts';
 import { handleTransitions } from '../../srv/runs/transitions.ts';
 import { FolderTemplates } from '../../srv/templates/source.ts';
 import { FakeWorkItems } from './fake-work-items.ts';
-import { MemoryTemplates, until } from './stand-ins.ts';
+import { MemoryTemplates, readProjects, until } from './stand-ins.ts';
 import { as, backend } from './support.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..');
@@ -57,6 +57,10 @@ class FakeAgent implements AgentPort {
   readonly endpoint = 'https://api.anthropic.com';
   tasks: AgentTask[] = [];
   answer: unknown = good;
+  /** What the agent answers when it is asked once more, for a fault in its first answer. */
+  corrected: unknown;
+  /** The faults the check of a task named in a first answer. */
+  faults: string[] = [];
   failure: AgentFailure | undefined;
   unknownPrice = false;
   /** The lookups the agent makes when it is given tools, before it answers or fails. */
@@ -78,8 +82,11 @@ class FakeAgent implements AgentPort {
       }
     }
     if (this.failure) throw this.failure;
+    // As the adapter does: an answer the check of the task refuses is asked for once more.
+    const fault = task.check?.(this.answer);
+    if (fault !== undefined) this.faults.push(fault);
     return {
-      result: this.answer,
+      result: fault !== undefined && this.corrected !== undefined ? this.corrected : this.answer,
       model: 'claude-opus-5-5',
       usage: { inputTokens: 5000, outputTokens: 1200 },
       cost: 0.044,
@@ -140,12 +147,16 @@ const { POST, GET } = test;
 const rows = async (query: string) => (await sql(query)).rows;
 
 let projectNumber = 0;
+/** The projects the test at work has connected: the ones it reads Cloud ALM for. */
+const connected: string[] = [];
+
 async function project(): Promise<string> {
   projectNumber += 1;
   const id = `00000000-0000-0000-0003-${String(projectNumber).padStart(12, '0')}`;
+  connected.push(id);
   port.projects.set(id, { id, name: `Project ${projectNumber}` });
   await POST('/odata/v4/admin/connectProject', { projectId: id }, as('system-admin'));
-  await readAllProjects(port);
+  await readProjects(port, id);
   await POST(
     '/odata/v4/template/activate',
     { project: id, template: 'requirement-review' },
@@ -183,7 +194,7 @@ function change(item: WorkItem, fields: WorkItem['fields']): void {
 }
 
 async function sync() {
-  await readAllProjects(port);
+  await readProjects(port, ...connected);
   return handleTransitions(port);
 }
 
@@ -242,8 +253,11 @@ async function refused(request: Promise<unknown>) {
 }
 
 beforeEach(() => {
+  connected.length = 0;
   agent.tasks = [];
   agent.answer = good;
+  agent.corrected = undefined;
+  agent.faults = [];
   agent.failure = undefined;
   agent.unknownPrice = false;
   agent.lookups = [];
@@ -409,10 +423,16 @@ describe('a requirement review', () => {
     expect(call).toMatchObject({ requests: 1, sapSystem: null, lookups: null });
     expect(call.instructionsHash).toMatch(/^[0-9a-f]{64}$/);
     expect(call.inputsHash).toMatch(/^[0-9a-f]{64}$/);
-    // The record says what the agent was given, not what it said (AI-08, VIS-17).
-    const inputs = JSON.parse(call.inputs) as { title: string; characters: number }[];
+    // The record says what the agent was given, not what it said (AI-08, VIS-17). The service
+    // does not show it; it is kept with the call.
+    expect(call.inputs).toBeUndefined();
+    const [kept] = await rows(`SELECT inputs FROM ecf_AgentInvocations WHERE run_ID = '${run.ID}'`);
+    const inputs = JSON.parse(kept.inputs as string) as { title: string; characters: number }[];
     expect(inputs.map((input) => input.title)).toContain('Review criteria');
-    expect(call.inputs).not.toContain('requirement reviewer');
+    // What the agent was not given is said last, once.
+    expect(inputs.map((input) => input.title).at(-1)).toBe('What you were not given');
+    expect(inputs.filter((input) => input.title === 'What you were not given')).toHaveLength(1);
+    expect(kept.inputs).not.toContain('requirement reviewer');
 
     const [artifact] = (
       await GET(`/odata/v4/run/Artifacts?$filter=run_ID eq ${run.ID}`, as('viewer'))
@@ -450,7 +470,7 @@ describe('a requirement review', () => {
     expect(comment.value).toContain('<strong>Verdict: Needs clarification.</strong>');
     expect(comment.value).toContain('the code repository: a requirement review does not read it');
     expect(comment.value).toContain(
-      `<a href="${PUBLIC_URL}/runs/${run.ID}">Open the run in ECF</a> · ECF run ${run.ID}, stage requirement-review`,
+      `<a href="${PUBLIC_URL}/runs/${run.ID}">Open the run in ECF</a> · ECF run ${run.ID}, stage requirement-review.`,
     );
     expect(link.value).toBe(`ECF run ${PUBLIC_URL}/runs/${run.ID}`);
     expect(tag.value).toBe('ECF');
@@ -568,7 +588,7 @@ describe('a requirement review', () => {
     const run = await runIn(item, 'awaiting-decision');
     expect(writtenTo(item).map((each) => each.what)).toEqual(['comment', 'tag']);
     expect(writtenTo(item)[0]?.value).toContain(
-      `<p>ECF run ${run.ID}, stage requirement-review</p>`,
+      `<p>ECF run ${run.ID}, stage requirement-review.</p>`,
     );
     expect(writtenTo(item)[0]?.value).not.toContain('<a ');
   });
@@ -592,9 +612,34 @@ describe('a requirement review that goes wrong', () => {
     expect(call).toEqual({ outcome: 'invalid', cost: 0.044, inputtokens: 5000 });
   });
 
+  it('has the agent asked once more for a fault in the form, and cuts what is only too long', async () => {
+    const id = await project();
+    agent.answer = { ...good, verdict: 'approved' };
+    agent.corrected = { ...good, summary: 's'.repeat(4500) };
+    const item = await ready(id);
+    const run = await runIn(item, 'awaiting-decision');
+    expect(agent.faults).toEqual(['verdict is none of ready, needs-clarification, not-feasible.']);
+    const [kept] = await rows(
+      `SELECT content FROM ecf_Artifacts WHERE run_ID = '${run.ID}' AND kind = 'requirement-review'`,
+    );
+    const review = JSON.parse(kept.content as string) as { summary: string };
+    expect(review.summary).toHaveLength(4000);
+    expect(review.summary).toContain('[cut by ECF: the text had 4500 characters');
+    const [call] = await rows(
+      `SELECT outcome, reason FROM ecf_AgentInvocations WHERE run_ID = '${run.ID}'`,
+    );
+    expect(call).toEqual({
+      outcome: 'answered',
+      reason:
+        'Texts of the answer were longer than the form allows and were cut: summary was cut: it had 4500 characters, and the part holds 4000.',
+    });
+    // When the time of the step is up is told to the agent.
+    expect(agent.tasks[0]?.deadline).toBeGreaterThan(Date.now());
+  });
+
   it('fails with the reason when the agent gives no answer, and records the call', async () => {
     const id = await project();
-    agent.failure = new AgentFailure('declined', 'The model declined the task (cyber).', {
+    agent.failure = new AgentFailure('no-answer', 'The answer was cut off at its cap.', {
       usage: { inputTokens: 5000, outputTokens: 10 },
       cost: 0.0202,
       model: 'claude-opus-5-5',
@@ -606,8 +651,8 @@ describe('a requirement review that goes wrong', () => {
         WHERE run_ID = '${failed.ID}'`,
     );
     expect(call).toEqual({
-      outcome: 'declined',
-      reason: 'The model declined the task (cyber).',
+      outcome: 'no-answer',
+      reason: 'The answer was cut off at its cap.',
       cost: 0.0202,
       answeredby: 'claude-opus-5-5',
     });
@@ -622,9 +667,57 @@ describe('a requirement review that goes wrong', () => {
       `SELECT attempt, outcome FROM ecf_AgentInvocations WHERE run_ID = '${failed.ID}' ORDER BY attempt`,
     );
     expect(calls).toEqual([
-      { attempt: 1, outcome: 'declined' },
+      { attempt: 1, outcome: 'no-answer' },
       { attempt: 2, outcome: 'answered' },
     ]);
+  });
+
+  it('says on the requirement that no model would review it, and what can be done', async () => {
+    const id = await project();
+    const declined =
+      'The model declined the task (cyber), and so did every model it was passed on to.';
+    agent.failure = new AgentFailure('declined', declined, {
+      usage: { inputTokens: 5000, outputTokens: 10 },
+      cost: 0.0202,
+      model: 'claude-opus-5-5',
+    });
+    const item = await ready(id);
+    const failed = await runIn(item, 'failed');
+    const next =
+      'Asking again may be answered, and costs again. Otherwise a person reviews the requirement, and a developer cancels the run.';
+    // The run says what a developer can do: no step is to be repaired.
+    expect(
+      (await rows(`SELECT reason FROM ecf_StepExecutions WHERE run_ID = '${failed.ID}'`))[0]
+        ?.reason,
+    ).toBe(`${declined} ${next}`);
+    // Who asked for the review reads Cloud ALM: one entry, which is no review and judges nothing.
+    const entries = () => [...port.comments.values()].filter((each) => each.workItem === item.id);
+    expect(entries()).toHaveLength(1);
+    const [entry] = entries();
+    expect(entry?.text).toContain('<strong>Requirement review by ECF</strong> · not made');
+    expect(entry?.text).toContain('declined to review this requirement and gave no reason');
+    expect(entry?.text).toContain(next);
+    expect(entry?.text).not.toContain('cyber');
+    expect(entry?.text).toContain(`ECF run ${failed.ID}, stage`);
+
+    // Declined again: the same entry, not a second one.
+    await POST(`/odata/v4/run/Runs(${failed.ID})/retry`, {}, as('requirement-engineer'));
+    await until(
+      async () =>
+        (await rows(`SELECT ID FROM ecf_AgentInvocations WHERE run_ID = '${failed.ID}'`)).length ===
+          2 && (await runIn(item, 'failed')),
+      'a second review that was declined',
+    );
+    expect(entries()).toHaveLength(1);
+
+    // Answered at last: the review takes the place of the entry.
+    agent.failure = undefined;
+    await POST(`/odata/v4/run/Runs(${failed.ID})/retry`, {}, as('requirement-engineer'));
+    await runIn(item, 'awaiting-decision');
+    expect(entries()).toHaveLength(1);
+    expect(entries()[0]?.id).toBe(entry?.id);
+    expect(entries()[0]?.text).toContain('Verdict:');
+    expect(entries()[0]?.text).not.toContain('not made');
   });
 
   it('does not pay for a review twice when only writing to Cloud ALM failed', async () => {
@@ -668,6 +761,59 @@ describe('a requirement review that goes wrong', () => {
     expect(
       [...port.comments.values()].filter((comment) => comment.workItem === item.id),
     ).toHaveLength(1);
+  });
+
+  it('writes its entry anew when the one it noted was deleted in Cloud ALM', async () => {
+    const id = await project();
+    const item = requirement(id, 'Price promotions');
+    await sync();
+    const original = port.writer;
+    const ensureLink = original?.ensureLink;
+    const putComment = original?.putComment;
+    if (!original || !ensureLink || !putComment) throw new Error('The port has no writer.');
+    let links = 0;
+    original.ensureLink = async (ref, link) => {
+      links += 1;
+      if (links === 1) throw new Error('Cloud ALM answered 503');
+      return ensureLink(ref, link);
+    };
+    // As Cloud ALM: a comment that is gone cannot be changed.
+    original.putComment = async (ref, html, commentId) => {
+      if (commentId !== undefined && !port.comments.has(commentId)) {
+        throw Object.assign(new Error('Cloud ALM answered 404'), { status: 404 });
+      }
+      return putComment(ref, html, commentId);
+    };
+    const entries = () => [...port.comments.values()].filter((each) => each.workItem === item.id);
+    try {
+      change(item, { approvalState: 'READY_4_APPR' });
+      await sync();
+      const failed = await runIn(item, 'failed');
+      const [first] = entries();
+      expect(first).toBeDefined();
+      // Somebody deletes the entry in Cloud ALM.
+      port.comments.delete(first?.id as string);
+      await POST(`/odata/v4/run/Runs(${failed.ID})/retry`, {}, as('requirement-engineer'));
+      await runIn(item, 'awaiting-decision');
+      // One entry again, the review that was paid for once, and the note of it is right again.
+      expect(agent.tasks).toHaveLength(1);
+      expect(entries()).toHaveLength(1);
+      // Written as a new entry, not as a change of the one that is gone.
+      expect(writtenTo(item).map((each) => each.what)).toEqual([
+        'comment',
+        'comment',
+        'link',
+        'tag',
+      ]);
+      expect(entries()[0]?.text).toContain('Verdict:');
+      const [noted] = await rows(
+        `SELECT externalId FROM ecf_Publications WHERE run_ID = '${failed.ID}' AND kind = 'comment'`,
+      );
+      expect(noted?.externalid).toBe(entries()[0]?.id);
+    } finally {
+      original.ensureLink = ensureLink;
+      original.putComment = putComment;
+    }
   });
 
   it('finds its entry in Cloud ALM again when it could not note that it wrote it (CALM-11)', async () => {
@@ -1007,14 +1153,14 @@ describe('the switch that stops agents (AI-11)', () => {
       const [step] = await rows(
         `SELECT reason FROM ecf_StepExecutions WHERE run_ID = '${failed.ID}'`,
       );
-      expect(step.reason).toBe('A system admin has stopped all agent steps.');
+      expect(step.reason).toContain('A system admin has stopped all agent steps.');
       expect(agent.tasks).toEqual([]);
       expect(writtenTo(item)).toEqual([]);
 
       expect((await POST('/odata/v4/admin/allowAgents', {}, as('system-admin'))).data.value).toBe(
         true,
       );
-      await POST(`/odata/v4/run/Runs(${failed.ID})/retry`, {}, as('requirement-engineer'));
+      // Allowing agents again retries the steps that failed for the stop.
       await runIn(item, 'awaiting-decision');
       expect(agent.tasks).toHaveLength(1);
     } finally {

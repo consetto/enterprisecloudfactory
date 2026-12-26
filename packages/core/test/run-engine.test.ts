@@ -69,12 +69,13 @@ class Run {
     return this.send({ type: 'step-finished', stage, round, step, attempt, result });
   }
 
-  decision(outcome: 'approved' | 'rejected', by = 'reviewer'): Decided {
+  decision(outcome: 'approved' | 'rejected', by = 'reviewer', asks?: 'changes'): Decided {
     return this.send({
       type: 'decision',
       stage: this.state.stage,
       round: this.round,
       outcome,
+      ...(asks ? { asks } : {}),
       by,
       channel: 'test',
     });
@@ -389,6 +390,83 @@ describe('a run', () => {
     });
   });
 
+  describe('and a reviewer who asks for changes', () => {
+    /** The template with a design that is reworked when a reviewer asks for changes. */
+    const reworking: Template = {
+      ...abapFeature,
+      stages: abapFeature.stages.map((stage) =>
+        stage.id === 'design'
+          ? {
+              ...stage,
+              maxRounds: 2,
+              gate: { ...stage.gate, onChangeRequest: { returnTo: 'design' } },
+            }
+          : stage,
+      ),
+    };
+    const atDesignGate = (template?: Template) => {
+      const run = atFirstGate(template);
+      run.decision('approved', 'decided in Cloud ALM');
+      run.accountable('dana');
+      run.finish(); // draft
+      expect(run.status).toBe('awaiting-decision');
+      return run;
+    };
+
+    it('returns to the stage the gate names for that, and has its step carried out again', () => {
+      const run = atDesignGate(reworking);
+      run.decision('rejected', 'ben', 'changes');
+      expect(run.state.stage).toBe('design');
+      expect(run.round).toBe(2);
+      // The person who answered for the first draft answers for the reworked one.
+      expect(run.dispatched).toMatchObject({ step: 'draft', round: 2, accountable: 'dana' });
+      expect(run.history.filter((entry) => entry.what === 'gate.decided').at(-1)?.details).toEqual({
+        outcome: 'rejected',
+        by: 'ben',
+        channel: 'test',
+        asks: 'changes',
+      });
+      expect(run.history.find((entry) => entry.what === 'stage.rejected')?.details).toEqual({
+        why: 'ben asked for changes.',
+        next: 'design',
+      });
+      // The reworked design waits at the same gate, and is approved there.
+      run.finish();
+      expect(run.status).toBe('awaiting-decision');
+      run.decision('approved');
+      expect(run.state.stage).toBe('feature');
+    });
+
+    it('still stops for a rejection that ends the matter', () => {
+      const run = atDesignGate(reworking);
+      run.decision('rejected', 'closed without a merge');
+      expect(run.status).toBe('stopped');
+      expect(run.state.end).toEqual({
+        reason: 'rejected',
+        detail: 'Rejected by closed without a merge.',
+      });
+    });
+
+    it('stops where the gate names no way for it', () => {
+      const run = atDesignGate();
+      run.decision('rejected', 'ben', 'changes');
+      expect(run.status).toBe('stopped');
+      expect(run.state.end).toEqual({ reason: 'rejected', detail: 'ben asked for changes.' });
+    });
+
+    it('stops when the stage has been entered as often as it may be', () => {
+      const run = atDesignGate(reworking);
+      run.decision('rejected', 'ben', 'changes');
+      run.finish(); // the reworked draft
+      run.decision('rejected', 'ben', 'changes');
+      expect(run.status).toBe('stopped');
+      expect(run.state.end).toEqual({
+        reason: 'rework-limit',
+        detail: 'Stage "design" was entered 2 times, which is its limit.',
+      });
+    });
+  });
+
   describe('and a step that fails', () => {
     it('waits for a retry and then runs the step again as a new attempt (RUN-04)', () => {
       const run = new Run();
@@ -426,8 +504,52 @@ describe('a run', () => {
       }
       run.send({ type: 'step-lost', ...at(run.dispatched) });
       expect(run.status).toBe('failed');
-      expect(run.state.failure?.reason).toBe('The execution was lost 3 times.');
+      // The reason says what happened and what a person can do.
+      expect(run.state.failure?.reason).toBe(
+        'The execution was lost 3 times: each time the instance that ran the step gave no sign of life. Retry the step. If it is lost again, a system admin looks at the log of the backend.',
+      );
       expect(run.dispatches).toEqual(['review#1.1', 'review#1.2', 'review#1.3']);
+    });
+
+    it('counts losses by themselves: a retry by a person uses up none of the restarts', () => {
+      const run = new Run();
+      run.send({ type: 'start' });
+      // Two failures that a person repaired: the third attempt runs.
+      for (let attempt = 1; attempt <= 2; attempt += 1) {
+        run.finish({ outcome: 'failed', reason: 'The model endpoint refused the request.' });
+        run.send({ type: 'retry' });
+      }
+      expect(run.dispatched.attempt).toBe(3);
+
+      // Its instance dies once. That is the first loss, and the step starts again by itself.
+      run.send({ type: 'step-lost', ...at(run.dispatched) });
+      expect(run.status).toBe('awaiting-step');
+      expect(run.dispatched.attempt).toBe(4);
+      expect(run.state.lost).toBe(1);
+
+      run.send({ type: 'step-lost', ...at(run.dispatched) });
+      expect(run.status).toBe('awaiting-step');
+      run.send({ type: 'step-lost', ...at(run.dispatched) });
+      expect(run.status).toBe('failed');
+      expect(run.state.failure?.reason).toMatch(/^The execution was lost 3 times: /);
+
+      // A retry starts the count afresh, and so does a step that succeeds.
+      run.send({ type: 'retry' });
+      expect(run.state.lost).toBe(0);
+      run.send({ type: 'step-lost', ...at(run.dispatched) });
+      expect(run.state.lost).toBe(1);
+      run.finish(reviewed('development'));
+      expect(run.state.lost).toBe(0);
+    });
+
+    it('counts the losses of a run stored before losses were counted from none', () => {
+      const run = new Run();
+      run.send({ type: 'start' });
+      const { lost: _, ...before } = run.state;
+      run.state = before;
+      run.send({ type: 'step-lost', ...at(run.dispatched) });
+      expect(run.status).toBe('awaiting-step');
+      expect(run.state.lost).toBe(1);
     });
 
     it('fails a step that runs past its time limit, and takes no late result', () => {
@@ -437,6 +559,10 @@ describe('a run', () => {
       const overdue = run.send({ type: 'step-overdue', ...first });
       expect(overdue.effects).toEqual([{ type: 'withdraw-step', why: 'overdue', ...first }]);
       expect(run.status).toBe('failed');
+      // The reason names the limit and says what a person can do.
+      expect(run.state.failure?.reason).toMatch(
+        /^The step ran past its time limit of \d+ (second|minute|hour|day)s?\. Retry the step\. If it needs longer, raise limits\.time of the step in the template\.$/,
+      );
 
       const late = run.send({ type: 'step-finished', ...first, result: reviewed('standard') });
       expect(late.ignored).toBeDefined();
@@ -564,6 +690,42 @@ describe('a run', () => {
       run.send({ type: 'resume' });
       expect(run.status).toBe('awaiting-start');
       expect(run.state.stage).toBe('design');
+    });
+
+    it('takes no start of a stage from a person while paused, and says why', () => {
+      const run = atFirstGate();
+      run.decision('approved');
+      run.accountable(null);
+      expect(run.status).toBe('awaiting-start');
+      run.send({ type: 'pause' });
+
+      const start: RunEvent = { type: 'stage-started', stage: 'design', round: 1, person: 'carl' };
+      const refused = run.send(start);
+      expect(refused.ignored).toBe('The run is paused. Resume it first.');
+      expect(run.state.waiting).toBe('starter');
+      expect(run.state.accountable.design).toBeUndefined();
+
+      run.send({ type: 'resume' });
+      expect(run.status).toBe('awaiting-start');
+      expect(run.send(start).ignored).toBeUndefined();
+      expect(run.status).toBe('awaiting-step');
+      expect(run.state.accountable.design).toBe('carl');
+    });
+
+    it('takes no retry while paused, and says why', () => {
+      const run = new Run();
+      run.send({ type: 'start' });
+      run.finish({ outcome: 'failed', reason: 'The model endpoint refused the request.' });
+      run.send({ type: 'pause' });
+
+      expect(run.send({ type: 'retry' }).ignored).toBe('The run is paused. Resume it first.');
+      expect(run.state.failure).not.toBeNull();
+      expect(run.dispatches).toEqual(['review#1.1']);
+
+      run.send({ type: 'resume' });
+      expect(run.status).toBe('failed');
+      run.send({ type: 'retry' });
+      expect(run.dispatches).toEqual(['review#1.1', 'review#1.2']);
     });
 
     it('pauses and resumes once', () => {
@@ -716,6 +878,25 @@ describe('the result of a step (AI-02)', () => {
     expect(resultProblem(codeReview, { outcome: 'succeeded' }, results)).toBe(
       'The result does not say whether its checks passed.',
     );
+  });
+
+  it('says nothing about checks where the step runs none: it could stop the stage', () => {
+    expect(
+      resultProblem(review, {
+        outcome: 'succeeded',
+        outputs: { verdict: 'ready', approach: 'development' },
+        checks: 'blocked',
+      }),
+    ).toBe('The result says how checks went, and the step runs none.');
+    expect(
+      resultProblem(createFeature, {
+        outcome: 'succeeded',
+        outputs: { feature: '6-12' },
+        checks: 'incomplete',
+      }),
+    ).toBe('The result says how checks went, and the step runs none.');
+    // A step that checks says it as before.
+    expect(resultProblem(offline, { outcome: 'succeeded', checks: 'blocked' })).toBeUndefined();
   });
 
   it('must be of a definition that exists', () => {

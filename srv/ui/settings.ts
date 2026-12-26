@@ -126,6 +126,38 @@ export const inProjects = (
   return where && where.length > 0 ? [{ xpr: where }, 'and', ...scope] : scope;
 };
 
+/** Whether a condition names one of the columns given, however deep. */
+function names(where: readonly Token[], columns: ReadonlySet<string>): string | undefined {
+  for (const token of where) {
+    if (typeof token === 'string') continue;
+    const column = token.ref?.at(-1);
+    if (column !== undefined && columns.has(column)) return column;
+    for (const inner of [token.xpr, (token as { args?: Token[] }).args]) {
+      const found = inner ? names(inner, columns) : undefined;
+      if (found !== undefined) return found;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Refuses a filter by a column ECF fills for each read: it is in no table, and the database
+ * cannot compare it. The UI offers no such filter (the columns are annotated as not
+ * filterable); a caller who asks all the same is told so, instead of an error of the database.
+ */
+export function refuseFiltersBy(
+  service: cds.ApplicationService,
+  entity: string,
+  columns: readonly string[],
+): void {
+  const filled = new Set(columns);
+  service.before('READ', entity, (req) => {
+    const where = (req.query as { SELECT?: { where?: Token[] } }).SELECT?.where;
+    const named = where ? names(where, filled) : undefined;
+    if (named !== undefined) return req.reject(400, `The list cannot be filtered by "${named}".`);
+  });
+}
+
 /**
  * Scopes the lists of entities to the project the UI names. One entry read by its key is shown
  * whatever the selector says, so that a link never leads nowhere.
@@ -149,7 +181,9 @@ export function scopeListsToProject(service: cds.ApplicationService, entities: s
 
 /**
  * How many rows of a view of the run service match, in the projects named. The caller names
- * the projects the person reaches: this count is read past the checks of the service.
+ * the projects the person reaches: this count is read past the checks of the service. It is
+ * read in the transaction of the request, so that the numbers of the home page take one
+ * connection of the database together.
  *
  * @param projects The projects, or `null` for every project there is.
  */
@@ -161,9 +195,17 @@ export async function countOf(
   const query = cds.ql.SELECT.one.from(view).columns('count(*) as n');
   const scoped = inProjects(where, projects);
   if (scoped.length > 0) (query as unknown as { SELECT: { where: Token[] } }).SELECT.where = scoped;
-  const row = (await cds.tx(() => query)) as { n?: number | string } | undefined;
+  const row = (await query) as { n?: number | string } | undefined;
   return Number(row?.n ?? 0);
 }
+
+/**
+ * Reads through a service in a transaction of its own, which ends with the reading. A page
+ * that also asks Cloud ALM or the git provider reads so: read in the transaction of the
+ * request, the first row would keep a connection of the database until the request has ended.
+ */
+export const readApart = <T>(service: cds.ApplicationService, query: unknown): Promise<T> =>
+  cds.tx(() => service.run(query as never)) as Promise<T>;
 
 /**
  * The project a request is scoped to: the UI names it in a header, from the selector of its

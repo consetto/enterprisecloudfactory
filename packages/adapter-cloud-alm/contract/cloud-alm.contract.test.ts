@@ -20,6 +20,10 @@ if (envFile) process.loadEnvFile(envFile);
 const { CALM_TENANT, CALM_REGION, CALM_CLIENT_ID, CALM_CLIENT_SECRET } = process.env;
 const configured = Boolean(CALM_TENANT && CALM_REGION && CALM_CLIENT_ID && CALM_CLIENT_SECRET);
 if (!configured) {
+  // Where the contract tests are asked for, as before a release, skipping them is a failure.
+  if (process.env.ECF_CONTRACT_REQUIRED === '1') {
+    throw new Error('ECF_CONTRACT_REQUIRED is set, and no tenant of Cloud ALM is configured.');
+  }
   console.warn('Contract tests against Cloud ALM are SKIPPED: no tenant is configured.');
 }
 
@@ -169,6 +173,13 @@ describe.skipIf(!configured)('Cloud ALM, as Enterprise Cloud Factory reads it', 
       const id = await project();
       expect(await port().findProject(id)).toMatchObject({ id, name: expect.any(String) });
       expect(await port().findProject('99999999-9999-4999-8999-999999999999')).toBeUndefined();
+    });
+
+    it('lists the projects it is shown, the one found among them', async () => {
+      const id = await project();
+      const projects = await port().listProjects();
+      expect(Array.isArray(projects)).toBe(true);
+      expect(projects.find((each) => each.id === id)).toMatchObject({ name: expect.any(String) });
     });
 
     it.each<WorkItemKind>(['task', 'feature'])(

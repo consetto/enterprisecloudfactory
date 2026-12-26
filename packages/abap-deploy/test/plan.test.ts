@@ -3,12 +3,15 @@ import { describe, expect, it } from 'vitest';
 import { planDeployment } from '../src/index.ts';
 import {
   classFiles,
+  dataElementFiles,
   domainFiles,
   type Files,
+  messageClassFiles,
   packageFiles,
   planOf,
   programFiles,
   repository,
+  serviceBindingFiles,
   tableFiles,
 } from './files.ts';
 
@@ -64,6 +67,94 @@ describe('the plan of a deployment', () => {
       },
     });
     expect(plan.deletions).toEqual([]);
+  });
+
+  it('holds a data element, a message class and a service binding as their values, and says what it does not write', () => {
+    const head = repository([
+      ...packageFiles('src/', 'Promotions'),
+      ...domainFiles('ZPROMO_STATE', 'State', ['A']),
+      ...dataElementFiles('ZPROMO_STATE_E', 'State of a promotion', 'ZPROMO_STATE'),
+      ...messageClassFiles(
+        'ZPROMO',
+        'Promotion messages',
+        { '002': 'Promotion &amp;1 overlaps &amp;2.', '001': 'Product &amp;1 is unknown.' },
+        { '001': 'Produkt &amp;1 ist unbekannt.' },
+      ),
+      ...serviceBindingFiles('ZUI_PROMO_O4', 'Promotions, OData V4', 'ZUI_PROMO', true),
+    ]);
+    const planned = planDeployment(changesBetween(repository([]), head), head);
+    if (!('plan' in planned)) throw new Error(planned.problems.join('\n'));
+    const { plan } = planned;
+    const written = (type: string) => plan.writes.find((object) => object.type === type);
+    expect(written('DTEL')).toMatchObject({
+      name: 'ZPROMO_STATE_E',
+      package: 'ZPROMO',
+      description: 'State of a promotion',
+      definition: {
+        kind: 'dataElement',
+        value: {
+          type: { kind: 'domain', domain: 'ZPROMO_STATE' },
+          labels: { short: 'State of a', shortLength: 10, headingLength: 55 },
+        },
+      },
+    });
+    expect(written('MSAG')).toMatchObject({
+      name: 'ZPROMO',
+      description: 'Promotion messages',
+      definition: {
+        kind: 'messageClass',
+        value: {
+          messages: [
+            { number: '001', text: 'Product &1 is unknown.' },
+            { number: '002', text: 'Promotion &1 overlaps &2.' },
+          ],
+        },
+      },
+    });
+    expect(written('SRVB')).toMatchObject({
+      name: 'ZUI_PROMO_O4',
+      description: 'Promotions, OData V4',
+      definition: {
+        kind: 'serviceBinding',
+        value: { odataVersion: 'V4', category: 'ui', serviceDefinition: 'ZUI_PROMO' },
+      },
+    });
+    // The data element is written after the domain that types it.
+    const order = plan.writes.map((object) => object.type);
+    expect(order.indexOf('DOMA')).toBeLessThan(order.indexOf('DTEL'));
+    // What a deployment leaves undone is said with the plan, not found out afterwards.
+    expect(plan.notes).toEqual([
+      'MSAG ZPROMO: the texts in the languages D are not written.',
+      'SRVB ZUI_PROMO_O4: the binding is written, the service is not published.',
+    ]);
+  });
+
+  it('says nothing of a message class in one language, or of a binding that is not published', () => {
+    const plan = planOf(
+      [],
+      [
+        ...packageFiles('src/', 'Promotions'),
+        ...messageClassFiles('ZPROMO', 'Promotion messages', {
+          '001': 'Product &amp;1 is unknown.',
+        }),
+        ...serviceBindingFiles('ZUI_PROMO_O4', 'Promotions, OData V4', 'ZUI_PROMO'),
+      ],
+    );
+    expect(plan.notes).toEqual([]);
+  });
+
+  it('refuses a message class that the translation refuses, with its reason', () => {
+    const long = 'x'.repeat(74);
+    const refused = planned(
+      [],
+      [
+        ...packageFiles('src/', 'Promotions'),
+        ...messageClassFiles('ZPROMO', 'Promotion messages', { '001': long }),
+      ],
+    );
+    expect(refused).toEqual({
+      problems: ['ZPROMO 001: the text is longer than 73 characters.'],
+    });
   });
 
   it('names the package a sub-package is in', () => {
@@ -137,6 +228,38 @@ describe('the plan of a deployment', () => {
         'CLAS ZCL_A moved from the package ZPROMO to ZPROMO_UTIL; moving an object is not built yet.',
       ],
     });
+  });
+
+  it('carries the changed and deleted objects as the change started from them, when it is told', () => {
+    const base = [
+      ...packageFiles('src/', 'Promotions'),
+      ...classFiles('ZCL_A', 'result = 1.'),
+      ...classFiles('ZCL_OLD', 'result = 0.'),
+      ...classFiles('ZCL_SAME', 'result = 5.'),
+    ];
+    const head = [
+      ...packageFiles('src/', 'Promotions'),
+      ...classFiles('ZCL_A', 'result = 2.'),
+      ...classFiles('ZCL_NEW', 'result = 3.'),
+      ...classFiles('ZCL_SAME', 'result = 5.'),
+    ];
+    const headRepository = repository(head);
+    const baseRepository = repository(base);
+    const changes = changesBetween(baseRepository, headRepository);
+    // Nothing is carried unless the caller says what the change started from.
+    expect(planOf(base, head).earlier).toBeUndefined();
+
+    const result = planDeployment(changes, headRepository, [baseRepository]);
+    const earlier = 'plan' in result ? (result.plan.earlier ?? []) : [];
+    // Not the object that is new, and not the one the change does not touch.
+    expect(earlier.map((object) => `${object.type} ${object.name}`)).toEqual([
+      'CLAS ZCL_A',
+      'CLAS ZCL_OLD',
+    ]);
+    const [changed] = earlier;
+    expect(changed?.definition.kind === 'source' && changed.definition.parts[0]?.source).toContain(
+      'result = 1.',
+    );
   });
 
   it('refuses a repository that has problems of its own', () => {

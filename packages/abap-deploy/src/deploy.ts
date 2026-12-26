@@ -38,6 +38,7 @@ import type {
   ValueDefinition,
   WriteOptions,
 } from './port.ts';
+import { containsChangesOf } from './taken-over.ts';
 
 export interface DeployOptions {
   /** The transport request for packages that record changes. */
@@ -54,6 +55,15 @@ export interface DeployOptions {
      */
     readonly atc?: boolean | { readonly variant?: string; readonly except?: readonly string[] };
   };
+  /**
+   * Ends the deployment where ending it leaves the system in order: before anything is written,
+   * between two objects while it writes, and before the activation. What was written by then is
+   * taken back. From the activation on the deployment goes on to its end, because the system
+   * has changed for everyone; only the checks are left out.
+   *
+   * The calls of the session must not end with this signal: taking back needs them.
+   */
+  readonly signal?: AbortSignal;
 }
 
 export type ObjectResult =
@@ -120,6 +130,11 @@ export interface DeploymentReport {
    * transport request does not hold afterwards. Such an object would not travel with the request.
    */
   readonly notRecorded: readonly ObjectRef[];
+  /**
+   * Objects the deployment was refused for because the system holds them in a version the
+   * change did not start from and does not contain. Not there when nothing was compared.
+   */
+  readonly unexpected?: readonly ObjectRef[];
 }
 
 const keyOf = (ref: ObjectRef) => `${ref.type} ${ref.name}`;
@@ -330,6 +345,16 @@ interface Changed {
 /** Thrown inside a deployment to end it; the report carries the reason. */
 class Stopped extends Error {}
 
+const STOPPED = 'The deployment was stopped: the step was cancelled, or its time was over.';
+
+/** Whether a part holds nothing anybody wrote: no source, or the lines the system puts there. */
+const unwritten = (source: string | null): boolean =>
+  source === null ||
+  source
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .every((line) => line.trim() === '' || line.startsWith('*"*'));
+
 /**
  * Carries out a plan in a system.
  *
@@ -378,6 +403,7 @@ export async function deploy(
     notes,
     transport: options.transport ?? null,
     notRecorded,
+    ...(plan.earlier === undefined ? {} : { unexpected }),
   });
 
   /**
@@ -400,6 +426,85 @@ export async function deploy(
       : withoutLayout(stored) === withoutLayout(part.source);
   };
 
+  /** The versions of each object the change started from, where the plan carries them. */
+  const earlier = new Map<string, DeployObject[]>();
+  for (const object of plan.earlier ?? []) {
+    earlier.set(keyOf(object), [...(earlier.get(keyOf(object)) ?? []), object]);
+  }
+
+  /**
+   * Whether the system holds an object as one revision has it that the change started from, or
+   * the change took over what was done to it in the system since: then writing over it loses
+   * nothing (requirements TEC-06, D48). Compared as everywhere here, so that the layout of a
+   * source alone never makes a difference.
+   *
+   * @param was The object as the earlier revision has it.
+   * @param parts For a change of source: the parts that are written. Without it, for a
+   *   deletion, every part the earlier revision had is compared.
+   */
+  const startedFrom = async (
+    was: DeployObject,
+    state: ObjectState,
+    parts?: readonly SourcePart[],
+  ): Promise<boolean> => {
+    const { definition } = was;
+    if (definition.kind === 'package') return true;
+    if (definition.kind !== 'source') {
+      return state.values !== null && canonical(state.values) === canonical(definition);
+    }
+    const plain = definition.layout === 'kept' ? tidy : withoutLayout;
+    for (const name of (parts ?? definition.parts).map((part) => part.part)) {
+      const had = definition.parts.find((part) => part.part === name);
+      if (had !== undefined && (await partIs(was, had, state.parts[name]?.inactive))) continue;
+      const stored = await session.source(was, name);
+      // A part the earlier revision did not have, and nobody wrote in the system either.
+      if (had === undefined && unwritten(stored)) continue;
+      const now = parts?.find((part) => part.part === name);
+      if (
+        stored !== null &&
+        now !== undefined &&
+        containsChangesOf(plain(had?.source ?? ''), plain(stored), plain(now.source))
+      ) {
+        continue;
+      }
+      return false;
+    }
+    return true;
+  };
+
+  /** Objects the system holds in a version the change did not start from. */
+  const unexpected: ObjectRef[] = [];
+  /**
+   * Looks at an object that is about to be written over or deleted, where the plan says what the
+   * change started from.
+   */
+  const look = async (
+    report: ObjectReport,
+    state: ObjectState,
+    parts?: readonly SourcePart[],
+  ): Promise<void> => {
+    if (plan.earlier === undefined) return;
+    const versions = earlier.get(keyOf(report));
+    if (versions === undefined) {
+      notes.push(
+        `${keyOf(report)}: the system holds an object of that name already, and the revisions the change started from do not have it. It is written over.`,
+      );
+      return;
+    }
+    for (const was of versions) {
+      if (await startedFrom(was, state, parts)) return;
+    }
+    unexpected.push({ type: report.type, name: report.name });
+    report.messages.push(
+      'The system holds a version of it that this change did not start from, and that the change does not contain.',
+    );
+  };
+  const stopIfAsked = (said: string) => {
+    if (!options.signal?.aborted) return;
+    problems.push(said);
+    throw new Stopped(said);
+  };
+
   // What the system has, and what is to be done about each object.
 
   const looked: Looked[] = [];
@@ -410,6 +515,7 @@ export async function deploy(
   try {
     const inactive = new Set((await session.inactive()).map(keyOf));
     for (const object of plan.writes) {
+      stopIfAsked(`${STOPPED} Nothing was written.`);
       const state = await session.state(object);
       const { definition } = object;
       if (!state.exists) {
@@ -450,10 +556,12 @@ export async function deploy(
         const draft =
           inactive.has(keyOf(object)) ||
           Object.values(state.parts).some((part) => part.active !== part.inactive);
+        if (action === 'change') await look(reportOf(object), state, parts);
         looked.push({ object, state, action, parts, draft });
       } else {
         const same = state.values !== null && canonical(state.values) === canonical(definition);
         const action: Action = !same ? 'change' : inactive.has(keyOf(object)) ? 'activate' : 'none';
+        if (action === 'change') await look(reportOf(object), state);
         looked.push({ object, state, action, parts: [], draft: inactive.has(keyOf(object)) });
       }
     }
@@ -487,10 +595,13 @@ export async function deploy(
         notes.push(`The package ${ref.name} is not deleted; deleting packages is not built yet.`);
         continue;
       }
-      if (!(await session.state(ref)).exists) {
+      stopIfAsked(`${STOPPED} Nothing was written.`);
+      const state = await session.state(ref);
+      if (!state.exists) {
         report.result = 'absent';
         continue;
       }
+      await look(report, state);
       const { users, complete } = await session.users(ref);
       const left = users.filter((user) => !going.has(keyOf(user)) && !touched.has(keyOf(user)));
       for (const user of left) {
@@ -504,6 +615,11 @@ export async function deploy(
         );
       }
       deletable.push(ref);
+    }
+    if (unexpected.length > 0) {
+      problems.push(
+        `The system holds ${unexpected.map(keyOf).join(', ')} in a version that is neither the one this change started from nor the one it brings, and the deployment would write over it. If another change was deployed since the branch started, update the branch from its target and have the change approved again. If the object was changed in the system directly, bring that version into git first, or take what was done there over into the change.`,
+      );
     }
 
     // A package that records changes takes them in a transport request only, and an object that
@@ -574,7 +690,9 @@ export async function deploy(
       }
     }
   } catch (error) {
-    problems.push(`The system could not be read: ${reasonOf(error)}`);
+    if (!(error instanceof Stopped)) {
+      problems.push(`The system could not be read: ${reasonOf(error)}`);
+    }
   }
   if (problems.length > 0) return finish('refused');
 
@@ -698,8 +816,11 @@ export async function deploy(
     (entry) => entry.action !== 'none' && entry.object.definition.kind !== 'package',
   );
 
+  // Asked between two objects, never inside one: an object is written whole or not at all.
+  const taken = `${STOPPED} What it had written was taken back as far as the objects say.`;
   try {
     for (const entry of looked) {
+      if (entry.action !== 'none') stopIfAsked(taken);
       const { object } = entry;
       const { definition } = object;
       if (entry.action === 'create') {
@@ -767,6 +888,7 @@ export async function deploy(
     // whose source it refused.
     for (const entry of toActivate) {
       if (entry.action === 'activate') continue;
+      stopIfAsked(taken);
       const { object } = entry;
       const state = await session.state(object);
       if (object.definition.kind === 'source') {
@@ -783,6 +905,8 @@ export async function deploy(
     }
 
     if (toActivate.length > 0) {
+      // The last moment to stop: an activation is not taken back.
+      stopIfAsked(taken);
       const refs = toActivate.map((entry) => entry.object);
       const activation = await session.activate(refs);
       if (!activation.ok) {
@@ -897,11 +1021,19 @@ export async function deploy(
     for (const ref of deletable) {
       const report = deletionReports.get(keyOf(ref)) as ObjectReport;
       // Asked again: the objects of the revision that used it are active in their new version now.
-      const { users } = await session.users(ref);
+      const { users, complete } = await session.users(ref);
       const left = users.filter((user) => !going.has(keyOf(user)));
       if (left.length > 0) {
         report.messages.push(`Still used by ${left.map(keyOf).join(', ')}.`);
         problems.push(`${keyOf(ref)} was not deleted: ${left.map(keyOf).join(', ')} still use it.`);
+        return finish('failed');
+      }
+      if (!complete) {
+        // A list that was cut says nothing about what it left out.
+        report.messages.push('The system returned only a part of the list of objects that use it.');
+        problems.push(
+          `${keyOf(ref)} was not deleted: the system returned only a part of the list of objects that use it.`,
+        );
         return finish('failed');
       }
       const outcome = await session.delete(ref, write);
@@ -921,6 +1053,16 @@ export async function deploy(
     }
   } catch (error) {
     problems.push(`The deployment was interrupted: ${reasonOf(error)}`);
+    // What was not read again is in the system all the same: written, and activated as far as
+    // the system said. It is not reported as not written.
+    for (const entry of toActivate) {
+      const report = reportOf(entry.object);
+      if (report.result !== 'not-written') continue;
+      report.result = 'failed';
+      report.messages.push(
+        'It was written, and the system reported the activation as done. Whether the active version is the one that was written could not be read.',
+      );
+    }
     return finish('failed');
   }
 
@@ -966,8 +1108,12 @@ async function check(
       .filter((object) => object.definition.kind === 'source')
       .map((object) => `${object.type} ${object.name}`),
   );
-  return checkObjects(session, objects, options.checks ?? {}, (ref) =>
-    source.has(`${ref.type} ${ref.name}`),
+  return checkObjects(
+    session,
+    objects,
+    options.checks ?? {},
+    (ref) => source.has(`${ref.type} ${ref.name}`),
+    options.signal,
   );
 }
 
@@ -976,12 +1122,14 @@ async function check(
  * a deployment brought, and for objects that got into the system another way (COD-18).
  *
  * @param hasSource Whether an object is written as source: the ATC is run for those.
+ * @param signal Ends the checks between two of them. What did not run is reported as that.
  */
 export async function checkObjects(
   session: AbapSession,
   objects: readonly ObjectRef[],
   checks: NonNullable<DeployOptions['checks']>,
   hasSource: (ref: ObjectRef) => boolean,
+  signal?: AbortSignal,
 ): Promise<CheckReport[]> {
   const wanted = { syntax: true, unitTests: true, atc: false, ...checks };
   const reports: CheckReport[] = [];
@@ -993,9 +1141,13 @@ export async function checkObjects(
     reason: reasonOf(error),
     findings: [],
   });
+  const stopIfAsked = () => {
+    if (signal?.aborted) throw new Error('The step ended before the check ran.');
+  };
 
   if (wanted.syntax && objects.length > 0) {
     try {
+      stopIfAsked();
       const results = await session.syntax(objects, 'active');
       objects.forEach((object, index) => {
         const result = results[index];
@@ -1009,6 +1161,7 @@ export async function checkObjects(
   if (wanted.unitTests) {
     for (const object of objects.filter((candidate) => candidate.type === 'CLAS')) {
       try {
+        stopIfAsked();
         const { tests, ...result } = await session.unitTests(object);
         reports.push({
           check: 'unit-tests',
@@ -1038,6 +1191,7 @@ export async function checkObjects(
         continue;
       }
       try {
+        stopIfAsked();
         const result = await session.atc(object, variant);
         reports.push({ check: 'atc', type: object.type, name: object.name, ...result });
       } catch (error) {

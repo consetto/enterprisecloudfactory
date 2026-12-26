@@ -48,6 +48,21 @@ export interface AgentTask {
    * that lookups cannot use up what the answer needs. Without it, the least an answer takes.
    */
   readonly answerTokens?: number;
+  /**
+   * Checks an answer against the form of the task, beyond what the schema enforces.
+   *
+   * @returns What is wrong with it, as a sentence, or nothing when it can be used. For an answer
+   *   with a fault the agent is asked once more, in the same conversation and within the cost
+   *   limit, with the fault named. What it answers then is returned whether it has a fault or
+   *   not: the caller checks it as it would without this.
+   */
+  readonly check?: (result: unknown) => string | undefined;
+  /**
+   * When the step that asks runs out of time, in milliseconds since the epoch. An agent that
+   * looks things up stops doing so in time to give its answer before that. Without it, only
+   * the signal ends the task, and what was paid until then is lost.
+   */
+  readonly deadline?: number;
   /** Aborts when the time limit of the step has passed. */
   readonly signal: AbortSignal;
 }

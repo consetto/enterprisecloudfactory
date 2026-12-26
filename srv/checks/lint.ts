@@ -50,15 +50,22 @@ function freeThread(): void {
 /** How many lint threads are at work and how many checks wait for one, for tests. */
 export const lintLoad = () => ({ busy: threads().busy, waiting: threads().waiting.length });
 
+/** The program a lint thread runs. */
+const LINT_PROGRAM = new URL('./lint-worker.ts', import.meta.url);
+
+/**
+ * @param program For tests: another program for the thread than the one that lints.
+ */
 export async function lintInThread(
   files: ReadonlyMap<string, string>,
   config: string | null,
   timeMs = LINT_TIME_MS,
+  program: URL = LINT_PROGRAM,
 ): Promise<LintResult> {
   await takeThread();
   try {
     // The time of abaplint starts when its thread does, not while it waits for one.
-    return await lintNow(files, config, timeMs);
+    return await lintNow(files, config, timeMs, program);
   } finally {
     freeThread();
   }
@@ -68,6 +75,7 @@ function lintNow(
   files: ReadonlyMap<string, string>,
   config: string | null,
   timeMs: number,
+  program: URL,
 ): Promise<LintResult> {
   const failed = (reason: string): LintResult => ({
     ran: false,
@@ -78,7 +86,7 @@ function lintNow(
     configuration: config ? 'repository' : 'default',
   });
   return new Promise((resolve) => {
-    const worker = new Worker(new URL('./lint-worker.ts', import.meta.url), {
+    const worker = new Worker(program, {
       workerData: { files: [...files], config },
       resourceLimits: { maxOldGenerationSizeMb: 1024 },
     });
@@ -96,7 +104,14 @@ function lintNow(
     });
     worker.once('exit', (code) => {
       clearTimeout(timer);
-      if (code !== 0) resolve(failed(`abaplint ended with code ${code}.`));
+      // A thread that ended has nothing more to say. Where it said nothing before, this is
+      // the answer, also when it ended in good order: otherwise the check would wait for
+      // ever and never give its thread back. After a result this changes nothing.
+      resolve(
+        failed(
+          code === 0 ? 'abaplint ended without a result.' : `abaplint ended with code ${code}.`,
+        ),
+      );
     });
   });
 }

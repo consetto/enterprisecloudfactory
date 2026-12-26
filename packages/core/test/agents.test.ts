@@ -7,10 +7,12 @@ import {
   entryMark,
   escapeHtml,
   highestCost,
+  MAX_HTML_CHARACTERS,
   REQUIREMENT_REVIEW_SCHEMA,
   RESULT_DEFINITIONS,
   type RequirementReview,
   readRequirementReview,
+  renderDeclinedEntry,
   renderReviewEntry,
   renderSections,
   standingRules,
@@ -61,7 +63,7 @@ const fault = (answer: unknown) => {
 
 describe('the form of a requirement review (AI-02, REQ-03)', () => {
   it('takes a review that has every part', () => {
-    expect(readRequirementReview(review)).toEqual({ review });
+    expect(readRequirementReview(review)).toEqual({ review, cut: [] });
     expect(
       fault({ ...review, approach: { ...review.approach, standardFunction: null } }),
     ).toBeUndefined();
@@ -78,9 +80,6 @@ describe('the form of a requirement review (AI-02, REQ-03)', () => {
       'verdict is none of ready, needs-clarification, not-feasible.',
     );
     expect(fault({ ...review, summary: '  ' })).toBe('summary is empty.');
-    expect(fault({ ...review, summary: 'x'.repeat(4001) })).toBe(
-      'summary is longer than 4000 characters.',
-    );
     expect(fault({ ...review, approach: { ...review.approach, kind: 'customizing' } })).toBe(
       'approach.kind is none of standard, configuration, extension, development, not-feasible.',
     );
@@ -100,6 +99,40 @@ describe('the form of a requirement review (AI-02, REQ-03)', () => {
     expect(fault({ ...review, assumptions: Array.from({ length: 41 }, () => 'x') })).toBe(
       'assumptions has more than 40 entries.',
     );
+  });
+
+  it('cuts a text that is longer than its part allows, and never refuses the answer for it', () => {
+    const long = {
+      ...review,
+      summary: 'x'.repeat(4001),
+      questions: ['y'.repeat(5000), 'short'],
+    };
+    const read = readRequirementReview(long);
+    if (!('review' in read)) throw new Error(read.fault);
+    expect(read.review.summary).toHaveLength(4000);
+    expect(
+      read.review.summary.endsWith(
+        '\n[cut by ECF: the text had 4001 characters, and this part holds 4000]',
+      ),
+    ).toBe(true);
+    expect(read.review.questions[0]?.length).toBeLessThanOrEqual(4000);
+    expect(read.review.questions[1]).toBe('short');
+    expect(read.cut).toEqual([
+      'summary was cut: it had 4001 characters, and the part holds 4000',
+      'questions[0] was cut: it had 5000 characters, and the part holds 4000',
+    ]);
+    // The answer itself is left as it came.
+    expect(long.summary).toHaveLength(4001);
+  });
+
+  it('tells the agent the limits it holds the answer to', () => {
+    const properties = (REQUIREMENT_REVIEW_SCHEMA as { properties: Record<string, unknown> })
+      .properties as Record<string, { description: string }>;
+    expect(properties.summary?.description).toMatch(/At most 4000 characters\.$/);
+    expect(properties.questions?.description).toMatch(
+      /At most 40 entries, each at most 4000 characters\.$/,
+    );
+    expect(properties.findings?.description).toMatch(/At most 40 entries\.$/);
   });
 
   it('is the form the agent is given, key for key', () => {
@@ -157,7 +190,7 @@ describe('the activity entry of a requirement review', () => {
         '<p><strong>Assumptions of the review</strong></p><ul><li>Prices are maintained in the ERP system.</li></ul>',
         '<p><strong>Not read by the review</strong></p><ul><li>the code repository: ECF is not connected to git yet</li></ul>',
         '<p><strong>Next:</strong> A person decides on the approval of this requirement in Cloud ALM.</p>',
-        '<p><a href="https://ecf.example.com/runs/1a2b">Open the run in ECF</a> · ECF run 1a2b, stage requirement-review</p>',
+        '<p><a href="https://ecf.example.com/runs/1a2b">Open the run in ECF</a> · ECF run 1a2b, stage requirement-review.</p>',
       ].join(''),
     );
   });
@@ -173,6 +206,42 @@ describe('the activity entry of a requirement review', () => {
     const html = renderReviewEntry(review, withoutUrl);
     expect(html).toContain(entryMark('1a2b', 'requirement-review'));
     expect(html).not.toContain('<a ');
+  });
+
+  it('has a mark that is no part of the mark of a stage whose id starts the same way', () => {
+    expect(entryMark('1a2b', 'review')).toBe('ECF run 1a2b, stage review.');
+    // Looking for the entry of the stage "review" does not find the one of "review-2".
+    expect(entryMark('1a2b', 'review-2')).not.toContain(entryMark('1a2b', 'review'));
+    expect(renderReviewEntry(review, { ...context, stage: 'review-2' })).not.toContain(
+      entryMark(context.runId, 'review'),
+    );
+  });
+
+  it('says in the entry of a declined review that a review of an earlier state stood there', () => {
+    const declined = { agent: { product: 'Claude' }, runId: '1a2b', stage: 'review' };
+    const plain = renderDeclinedEntry(declined);
+    expect(plain).toContain('<strong>Requirement review by ECF</strong> · not made');
+    expect(plain).not.toContain('Earlier review:');
+    expect(plain).toContain(entryMark('1a2b', 'review'));
+    const after = renderDeclinedEntry({ ...declined, replacesReview: true });
+    expect(after).toContain(
+      '<p><strong>Earlier review:</strong> A review that ECF made of this requirement as it was before stood here. It does not hold for the requirement as it is now, and is kept with the run in ECF.</p>',
+    );
+  });
+
+  it('lets nothing in the entry of a declined review become markup: not the address, the product or the stage', () => {
+    const html = renderDeclinedEntry({
+      agent: { product: '<b>Claude</b>' },
+      runId: '1a2b',
+      stage: 'review"><script>alert(1)</script>',
+      runUrl: 'https://ecf.example.com/runs/1"><script>alert(2)</script>',
+    });
+    expect(html).not.toContain('<script>');
+    expect(html).not.toContain('<b>Claude</b>');
+    expect(html).toContain('&lt;b&gt;Claude&lt;/b&gt;');
+    // The address stays one attribute: its quote does not end it.
+    expect(html.match(/<a /g)).toHaveLength(1);
+    expect(html).toContain('<a href="https://ecf.example.com/runs/1&quot;&gt;&lt;script&gt;');
   });
 
   it('lets nothing an agent wrote become markup (CALM-10)', () => {
@@ -299,6 +368,46 @@ describe('text of work items', () => {
       text: 'Purpose\n\nAs a sales manager I want promotions & discounts.\n\n- Start date\n- End date\n\nField | Type |\n\nLine\nbreak <tag> A&unknown;',
       images: 0,
     });
+  });
+
+  it('reads what is no proper HTML without losing the text behind it', () => {
+    // A comment, a script and a style that never end, and a bracket that opens no tag.
+    expect(textOfHtml('<p>Before</p><!-- no end <p>After the comment</p>').text).toBe(
+      'Before\nAfter the comment',
+    );
+    expect(textOfHtml('<script>alert(1)<p>After the script</p>').text).toBe(
+      'alert(1)\nAfter the script',
+    );
+    expect(textOfHtml('<STYLE>p{}</style ><p>a &lt; b</p><style>x').text).toBe('a < b\nx');
+    expect(textOfHtml('1 < 2, and no tag ends here').text).toBe('1 < 2, and no tag ends here');
+    expect(textOfHtml('<br clear="all">a<br/>b</td >c</td x>d').text).toBe('a\nb | cd');
+  });
+
+  it('takes no longer for text that is written to hold it up', () => {
+    // Each of these took time with the square of its length before: every opening looked
+    // for its end through all that follows. Two million characters took minutes.
+    const hostile = [
+      '<'.repeat(MAX_HTML_CHARACTERS),
+      '<!--'.repeat(MAX_HTML_CHARACTERS / 4),
+      '<script>'.repeat(MAX_HTML_CHARACTERS / 8),
+      '<style '.repeat(MAX_HTML_CHARACTERS / 7),
+      '<li '.repeat(MAX_HTML_CHARACTERS / 4),
+      '<p <!-- <script> </td '.repeat(MAX_HTML_CHARACTERS / 22),
+      '&#x41'.repeat(MAX_HTML_CHARACTERS / 5),
+    ];
+    const started = performance.now();
+    for (const html of hostile) textOfHtml(html);
+    // Some hundred milliseconds on a laptop; the bound is wide for a machine that is busy.
+    expect(performance.now() - started).toBeLessThan(5000);
+  });
+
+  it('reads HTML up to a length, and says how much it did not read', () => {
+    const paragraph = '<p>012345678</p>';
+    const html = paragraph.repeat(MAX_HTML_CHARACTERS / paragraph.length) + 'x'.repeat(1000);
+    const read = textOfHtml(html);
+    expect(read.unread).toBe(html.length - MAX_HTML_CHARACTERS);
+    expect(read.text.endsWith('012345678\n\n012345678')).toBe(true);
+    expect(textOfHtml(paragraph)).toEqual({ text: '012345678', images: 0 });
   });
 
   it('counts the images nobody reads', () => {

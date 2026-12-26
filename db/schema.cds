@@ -147,6 +147,12 @@ entity RunPullRequests {
       /** Why the gate still waits, as of the last reading. */
       note           : String(500);
       /**
+       * What the gate still waits for, as of the last reading, for the lists of the UI:
+       * `approval`, or `merge` when the pull request is approved and not merged. Nothing when
+       * the reading did not say.
+       */
+      waitsFor       : String(12);
+      /**
        * The commit the last code review of the run judged, the stage it ran in, and how it
        * counted: `passed`, `blocked` or `incomplete`. A commit after it sends the run back to
        * that stage.
@@ -376,6 +382,8 @@ entity WorkItemTransitions {
       reason     : String(255);
       /** The run it started, decided for, or was noted on. */
       run        : Association to Runs;
+      /** How often looking at it failed. One that fails every time is given up, with the error as the reason. */
+      attempts   : Integer default 0;
 }
 
 /**
@@ -518,6 +526,9 @@ entity Runs {
       agentCalls       : Association to many AgentInvocations on agentCalls.run = $self;
       artifacts        : Association to many Artifacts on artifacts.run = $self;
       deployments      : Association to many Deployments on deployments.run = $self;
+      /** The work item as ECF last read it: its title, for the lists of runs. */
+      item             : Association to one WorkItemStates on  item.kind = kind
+                                                           and item.ID   = workItem;
 }
 
 /** One passage of a run through a stage. A stage a run returns to has one row per round. */

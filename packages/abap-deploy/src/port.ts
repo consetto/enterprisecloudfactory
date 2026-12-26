@@ -276,6 +276,12 @@ export interface AbapSession {
 export interface AbapSystemPort {
   /** The name of the system for people, for example its system id. */
   readonly label: string;
-  /** @throws When the system cannot be reached. */
+  /**
+   * @param signal Ends the opening, and the checks of the session, which can take long and
+   *   change nothing. It does not end a call that reads or writes: a deployment that is told
+   *   to stop still has to see what the system holds and to take back what it wrote, so it is
+   *   given the signal itself and stops between two calls. Every call has its own time limit.
+   * @throws When the system cannot be reached.
+   */
   open(signal?: AbortSignal): Promise<AbapSession>;
 }

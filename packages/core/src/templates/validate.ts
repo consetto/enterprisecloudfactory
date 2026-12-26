@@ -11,6 +11,7 @@ import {
   DEFAULT_MAX_ROUNDS,
   durationMs,
   GIT_CHECK,
+  MAX_STEP_TIME_MS,
   RESULT_DEFINITIONS,
   type ResultDefinition,
   type Stage,
@@ -362,20 +363,25 @@ export function validateTemplate(
         checkApproval(gate.approval, template, [...gateAt, 'approval'], problem);
         if (gate.approval.channel === 'pull-request') approvedByPerson = true;
       }
-      if (typeof gate.onReject === 'object') {
-        const target = template.stages.findIndex(
-          (candidate) =>
-            typeof gate.onReject === 'object' && candidate.id === gate.onReject.returnTo,
-        );
-        if (target < 0) {
+      const returns: [key: 'onReject' | 'onChangeRequest', to: string][] = [];
+      if (typeof gate.onReject === 'object') returns.push(['onReject', gate.onReject.returnTo]);
+      if (gate.onChangeRequest) {
+        returns.push(['onChangeRequest', gate.onChangeRequest.returnTo]);
+        if (gate.approval?.channel !== 'pull-request') {
           problem(
-            [...gateAt, 'onReject', 'returnTo'],
-            `No stage is called "${gate.onReject.returnTo}".`,
+            [...gateAt, 'onChangeRequest'],
+            'Changes are asked for in a pull request: onChangeRequest needs an approval with the channel pull-request.',
           );
+        }
+      }
+      for (const [key, to] of returns) {
+        const target = template.stages.findIndex((candidate) => candidate.id === to);
+        if (target < 0) {
+          problem([...gateAt, key, 'returnTo'], `No stage is called "${to}".`);
         } else if (target > index) {
           problem(
-            [...gateAt, 'onReject', 'returnTo'],
-            `A rejected stage returns to itself or to an earlier stage. "${gate.onReject.returnTo}" comes later.`,
+            [...gateAt, key, 'returnTo'],
+            `A rejected stage returns to itself or to an earlier stage. "${to}" comes later.`,
           );
         } else {
           // A run that returns passes the stages in between again, in the same order. What holds
@@ -417,8 +423,15 @@ type Report = (path: readonly (string | number)[], message: string) => void;
 
 function checkLimits(step: Step, at: readonly (string | number)[], problem: Report): void {
   const time = step.limits?.time;
-  if (time !== undefined && durationMs(time) === undefined) {
+  if (time === undefined) return;
+  const limit = durationMs(time);
+  if (limit === undefined) {
     problem([...at, 'limits', 'time'], `"${time}" is not a duration such as 10m, 4h or 14d.`);
+  } else if (limit > MAX_STEP_TIME_MS) {
+    problem(
+      [...at, 'limits', 'time'],
+      `Step "${step.id}" may take ${time}, and a step may take ${MAX_STEP_TIME_MS / 86_400_000} days at most. A wait for people is a gate with a time limit.`,
+    );
   }
 }
 

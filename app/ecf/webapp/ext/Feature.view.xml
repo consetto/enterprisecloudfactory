@@ -213,6 +213,18 @@
                 </HBox>
               </CustomListItem>
             </List>
+            <!-- What of the specification the review did without: said under its own heading. -->
+            <List
+              id="checkNotGiven"
+              items="{page>/check/review/notGiven}"
+              showSeparators="None"
+              headerText="{i18n>featCheckNotGiven}"
+              visible="{= ${page>/check/review/notGiven}.length > 0 }"
+            >
+              <CustomListItem>
+                <Text text="{page>text}" class="ecfLine" />
+              </CustomListItem>
+            </List>
           </VBox>
           <HBox id="checkGit" visible="{= !!${page>/check/git} }" alignItems="Center" wrap="Wrap" class="ecfLine sapUiTinyMarginTop">
             <Label id="checkGitLabel" text="{i18n>featCheckGit}" design="Bold" class="sapUiSmallMarginEnd" />
@@ -352,6 +364,13 @@
       </VBox>
       <VBox id="wait" visible="{page>/loading}" class="sapUiMediumMargin">
         <Text id="waitText" text="{page>/state}" />
+        <Button
+          id="again"
+          text="{i18n>tryAgain}"
+          press=".onRefresh"
+          visible="{= ${page>/again} === true }"
+          class="sapUiSmallMarginTop"
+        />
       </VBox>
     </content>
   </Page>

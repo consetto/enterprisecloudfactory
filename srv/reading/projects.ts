@@ -9,12 +9,24 @@ import { recordAuditEvent } from '../audit/audit-store.ts';
 const PROJECTS = 'ecf.Projects';
 const CURSORS = 'ecf.ReadCursors';
 
+/**
+ * A project that is connected again after it was not read for longer than this starts from
+ * what Cloud ALM holds then. Within it, the reading continues where it stopped.
+ */
+export const NEW_BASELINE_AFTER_MS = 24 * 60 * 60_000;
+
+/** What the person who connects a project again is told when its reading starts anew. */
+export const NEW_BASELINE_NOTE =
+  'The project was not read for more than 24 hours. ECF takes what Cloud ALM holds now as the start: what changed in the meantime starts no run.';
+
 export interface ProjectRow {
   ID: string;
   name: string;
   active: boolean;
   connectedAt: string;
   connectedBy: string;
+  /** Set by `connectProject` when the reading starts anew: see `NEW_BASELINE_NOTE`. */
+  newBaseline?: boolean;
 }
 
 /** A request that cannot be carried out as asked; `status` is the HTTP status it deserves. */
@@ -35,8 +47,12 @@ async function inTransaction<T>(work: () => Promise<T>): Promise<T> {
 
 /**
  * Connects a project: checks that the work item system has it, stores it with a position for each
- * kind of work item, and records who did it. Connecting a disconnected project again continues
- * where its reading stopped.
+ * kind of work item, and records who did it.
+ *
+ * Connecting a disconnected project again continues where its reading stopped, when that was
+ * not long ago. After more than a day it starts from a new baseline: otherwise every work item
+ * that changed in the weeks between would count as changed now, and each requirement that
+ * became ready in that time would start a run, with what a run costs, at the same moment.
  */
 export async function connectProject(
   port: WorkItemPort,
@@ -58,10 +74,41 @@ export async function connectProject(
       | undefined;
     if (existing?.active) throw new ProjectError(409, 'This project is already connected.');
     const now = new Date().toISOString();
+    let newBaseline = false;
     if (existing) {
       await UPDATE.entity(PROJECTS)
         .set({ active: true, name: project.name, connectedAt: now, connectedBy: person })
         .where({ ID: project.id });
+      const cursors = (await SELECT.from(CURSORS)
+        .where({ project_ID: project.id })
+        .forUpdate()) as {
+        kind: string;
+        revision: number;
+        baselineAt: string | null;
+        lastSuccessAt: string | null;
+      }[];
+      const lastRead = Math.max(
+        ...cursors.map((cursor) =>
+          cursor.lastSuccessAt === null ? 0 : new Date(cursor.lastSuccessAt).getTime(),
+        ),
+      );
+      newBaseline =
+        cursors.some((cursor) => cursor.baselineAt !== null) &&
+        Date.now() - lastRead > NEW_BASELINE_AFTER_MS;
+      if (newBaseline) {
+        for (const cursor of cursors) {
+          await UPDATE.entity(CURSORS)
+            .set({
+              changedUpTo: null,
+              baselineAt: null,
+              // A read that is still on its way gives way to this.
+              revision: cursor.revision + 1,
+              consecutiveFailures: 0,
+              lastError: null,
+            })
+            .where({ project_ID: project.id, kind: cursor.kind });
+        }
+      }
     } else {
       await INSERT.into(PROJECTS).entries({
         ID: project.id,
@@ -78,9 +125,14 @@ export async function connectProject(
       actor: { kind: 'person', id: person },
       action: 'project.connected',
       subject: { type: 'project', id: project.id },
-      details: { name: project.name, again: existing !== undefined },
+      details: {
+        name: project.name,
+        again: existing !== undefined,
+        ...(newBaseline ? { newBaseline } : {}),
+      },
     });
-    return (await SELECT.one.from(PROJECTS).where({ ID: project.id })) as ProjectRow;
+    const row = (await SELECT.one.from(PROJECTS).where({ ID: project.id })) as ProjectRow;
+    return newBaseline ? { ...row, newBaseline } : row;
   });
 }
 

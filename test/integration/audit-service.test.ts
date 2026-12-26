@@ -1,7 +1,7 @@
 import cds from '@sap/cds';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { recordAuditEvent } from '../../srv/audit/audit-store.ts';
-import { as, backend } from './support.ts';
+import { as, backend, emptyAuditRecord } from './support.ts';
 
 const { test, sql } = backend();
 const { GET, POST, PATCH, DELETE } = test;
@@ -17,6 +17,18 @@ async function refusal(request: Promise<unknown>): Promise<number | undefined> {
   }
   return undefined;
 }
+
+/** One event in the record, as a step of a run leaves it. */
+const recorded = () =>
+  recordAuditEvent({
+    actor: { kind: 'agent', id: 'requirement-review' },
+    action: 'step.finished',
+    subject: { type: 'run', id: 'run-1' },
+    details: { findings: 2 },
+  });
+
+// Every test starts with an empty record, and puts in what it is about.
+beforeEach(() => emptyAuditRecord(sql));
 
 describe('audit service', () => {
   it('answers the liveness check without sign-in and without detail', async () => {
@@ -44,12 +56,7 @@ describe('audit service', () => {
   });
 
   it('shows the record to an auditor', async () => {
-    await recordAuditEvent({
-      actor: { kind: 'agent', id: 'requirement-review' },
-      action: 'step.finished',
-      subject: { type: 'run', id: 'run-1' },
-      details: { findings: 2 },
-    });
+    await recorded();
     const { data } = await GET(`${EVENTS}?$orderby=sequence`, as('auditor'));
     expect(data.value).toHaveLength(1);
     // A 64-bit number travels as text in OData, so that no client rounds it.
@@ -65,6 +72,7 @@ describe('audit service', () => {
   });
 
   it('shows the record to nobody else', async () => {
+    await recorded();
     expect(await refusal(GET(EVENTS))).toBe(401);
     for (const user of ['viewer', 'developer', 'reviewer', 'process-admin', 'system-admin']) {
       expect(await refusal(GET(EVENTS, as(user))), user).toBe(403);
@@ -74,6 +82,7 @@ describe('audit service', () => {
   });
 
   it('offers no way to write the record, not even to an auditor', async () => {
+    const first = await recorded();
     const event = {
       sequence: 2,
       time: '2026-11-29T10:00:00.000Z',
@@ -83,7 +92,8 @@ describe('audit service', () => {
       subjectType: 'run',
       subjectId: 'run-1',
       details: '{}',
-      previousHash: '0'.repeat(64),
+      // An event that would continue the chain: it is the service that refuses, not the chain.
+      previousHash: first.hash,
       hash: 'f'.repeat(64),
     };
     expect(await refusal(POST(EVENTS, event, as('auditor')))).toBe(405);
@@ -93,6 +103,7 @@ describe('audit service', () => {
   });
 
   it('verifies the record on request and keeps the outcome', async () => {
+    await recorded();
     const { data } = await POST('/odata/v4/audit/verify', {}, as('auditor'));
     expect(data).toMatchObject({
       requestedBy: 'auditor',
@@ -110,6 +121,7 @@ describe('audit service', () => {
   });
 
   it('verifies the record as the system when the scheduled task fires', async () => {
+    await recorded();
     const tasks = await cds.connect.to('AuditTasks');
     await tasks.emit('verifyRecord', {});
     const stored = await sql(

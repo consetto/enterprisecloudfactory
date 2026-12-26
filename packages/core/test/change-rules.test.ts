@@ -62,6 +62,17 @@ describe('the rules a change of an agent passes before ECF commits it', () => {
     ]);
   });
 
+  it('lets every file through that governs nothing, where the whole repository holds objects', () => {
+    // A starting folder `/`: the manifest maps no folder, because all of them hold objects.
+    const whole = (...paths: string[]) =>
+      judgeChange({ changes: change(...paths), binary: [], folders: [] });
+    expect(whole('zcl_a.clas.abap', 'sub/zcl_b.clas.abap')).toEqual([]);
+    expect(whole('zcl_a.clas.abap', '.github/workflows/build.yml').join(' ')).toContain(
+      'govern the process',
+    );
+    expect(whole('../outside').join(' ')).toContain('no paths of a repository');
+  });
+
   it('refuses paths that are no paths of a repository', () => {
     for (const path of ['../outside', '/etc/passwd', 'src/../.github/x', 'src\\a', 'src//a', '']) {
       expect(judge(change(path)).join(' '), path).toContain('no paths of a repository');
@@ -85,13 +96,24 @@ describe('the rules a change of an agent passes before ECF commits it', () => {
   });
 
   it('refuses a change of very many files for its number, without comparing them', () => {
+    // Each file notes when it is looked at: its path or its content.
+    let looked = 0;
     const many = Array.from({ length: 200_000 }, (_, index) => ({
-      path: `src/f${index}.abap`,
-      content: 'x',
+      get path() {
+        looked += 1;
+        return `src/f${index}.abap`;
+      },
+      get content() {
+        looked += 1;
+        return 'x';
+      },
     }));
-    const before = Date.now();
     expect(judge(many)).toEqual(['The change touches 200000 files; 100 are the limit.']);
-    expect(Date.now() - before).toBeLessThan(1000);
+    expect(looked).toBe(0);
+    // Up to ten times the limit the files are looked at, and what else is wrong is said too.
+    const some = many.slice(0, 1000);
+    expect(judge(some)).toContain('The change touches 1000 files; 100 are the limit.');
+    expect(looked).toBeGreaterThanOrEqual(1000);
   });
 
   it('holds limits for the number of files and their size', () => {

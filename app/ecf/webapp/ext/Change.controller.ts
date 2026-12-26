@@ -4,8 +4,8 @@ import PageController from 'sap/fe/core/PageController';
 import type HTML from 'sap/ui/core/HTML';
 import JSONModel from 'sap/ui/model/json/JSONModel';
 import type ResourceModel from 'sap/ui/model/resource/ResourceModel';
+import call from '../call';
 import nav from '../nav';
-import session from '../session';
 import { editorOf, editorTheme } from './editor';
 import { languageOf } from './languages';
 
@@ -42,6 +42,23 @@ interface Change {
 
 const SERVICE = '/odata/v4/run/';
 const STYLE = { error: 'Error', warning: 'Warning', info: 'Info' } as const;
+/** More entries than a list of a model shows unless told otherwise. */
+const MOST_ENTRIES = 5000;
+/**
+ * The colours of the marks beside the scroll bar: those of the theme of the page, which UI5
+ * gives as properties of the page; the colours of the light theme where it does not.
+ */
+const RULER = {
+  error: ['--sapNegativeColor', '#bb0000'],
+  warning: ['--sapCriticalColor', '#e9730c'],
+  info: ['--sapInformativeColor', '#0a6ed1'],
+} as const;
+const rulerColour = (severity: keyof typeof RULER): string => {
+  const [name, otherwise] = RULER[severity] ?? RULER.info;
+  return (
+    window.getComputedStyle(document.documentElement).getPropertyValue(name).trim() || otherwise
+  );
+};
 
 /** What the page holds beside its controls. One page of this kind is shown at a time. */
 const page: {
@@ -78,18 +95,36 @@ export default class ChangeController extends PageController {
     let model = view?.getModel('view') as JSONModel | undefined;
     if (!model) {
       model = new JSONModel({ title: '', state: '', files: [], notes: [], general: [], placed: 0 });
+      // Every file of the change and every finding is listed, not the first hundred.
+      model.setSizeLimit(MOST_ENTRIES);
       view?.setModel(model, 'view');
     }
     return model;
   }
 
+  /** The page stays alive when the person leaves it: each visit shows the run of its address. */
+  private readonly onAddress = (): void => {
+    if (!this.runOfAddress()) return;
+    // Without the editor the page could not show the change before: it is tried again.
+    if (page.editor) void this.show();
+    else void this.onHost();
+  };
+
   onInit(): void {
     super.onInit();
     this.model().setProperty('/state', this.text('changeLoading'));
-    // The page stays alive when the person leaves it: each visit shows the run of its address.
-    window.addEventListener('hashchange', () => {
-      if (this.runOfAddress() && page.editor) void this.show();
-    });
+    window.addEventListener('hashchange', this.onAddress);
+  }
+
+  onExit(): void {
+    window.removeEventListener('hashchange', this.onAddress);
+    page.resized?.dispose();
+    page.resized = undefined;
+    this.clear();
+    page.editor?.dispose();
+    page.editor = undefined;
+    page.change = undefined;
+    page.zones = [];
   }
 
   onBack(): void {
@@ -116,7 +151,15 @@ export default class ChangeController extends PageController {
       ?.querySelector('.ecfDiffHost') as HTMLElement | null;
     if (!host || host.dataset.filled) return;
     host.dataset.filled = 'yes';
-    const monaco = await editorOf();
+    let monaco: typeof Monaco;
+    try {
+      monaco = await editorOf();
+    } catch {
+      // Said, and tried again with the next visit of the page.
+      delete host.dataset.filled;
+      this.model().setProperty('/state', this.text('editorNotLoaded'));
+      return;
+    }
     page.monaco = monaco;
     page.editor = monaco.editor.createDiffEditor(host, {
       readOnly: true,
@@ -140,13 +183,13 @@ export default class ChangeController extends PageController {
     model.setProperty('/state', this.text('changeLoading'));
     let change: Change;
     try {
-      const answer = await session.request(`${SERVICE}Runs(${at.id})/change()`, {
-        headers: { accept: 'application/json' },
-      });
-      if (!answer.ok) throw new Error(`${answer.status} ${answer.statusText}`);
-      change = JSON.parse(((await answer.json()) as { value: string }).value) as Change;
+      const answer = await call.read<{ value: string }>(`${SERVICE}Runs(${at.id})/change()`);
+      change = JSON.parse(answer.value) as Change;
     } catch (error) {
-      model.setProperty('/state', `${this.text('changeNone')}: ${(error as Error).message}`);
+      model.setProperty(
+        '/state',
+        call.problemText(error, (key) => this.text(key), 'changeNotThere'),
+      );
       return;
     }
     if (change.none) {
@@ -276,12 +319,7 @@ export default class ChangeController extends PageController {
             value: `**${finding.check}**${finding.rule ? ` (${finding.rule})` : ''}: ${finding.message}`,
           },
           overviewRuler: {
-            color:
-              finding.severity === 'error'
-                ? '#bb0000'
-                : finding.severity === 'warning'
-                  ? '#e9730c'
-                  : '#0a6ed1',
+            color: rulerColour(finding.severity),
             position: monaco.editor.OverviewRulerLane.Right,
           },
         },

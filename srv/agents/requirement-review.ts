@@ -12,17 +12,20 @@
  */
 import { createHash } from 'node:crypto';
 import {
+  AFTER_DECLINED,
   AGENT_INPUTS,
   AgentFailure,
   type AgentPort,
   type AgentTools,
   canonicalJson,
+  cutNote,
   DEFAULT_LOOKUP_TURNS,
   entryMark,
   type JsonValue,
   REQUIREMENT_REVIEW_SCHEMA,
   type RequirementReview,
   readRequirementReview,
+  renderDeclinedEntry,
   renderReviewEntry,
   type Stage,
   type Step,
@@ -31,6 +34,7 @@ import {
   type StepResult,
   type SystemPort,
   type SystemSession,
+  stepTimeLimitMs,
   type TaskSection,
   type WorkItemDetail,
   type WorkItemPort,
@@ -38,8 +42,9 @@ import {
 } from '@ecf/core';
 import cds from '@sap/cds';
 import { systemPort, workItemPort } from '../ports.ts';
-import { expectWrite } from '../reading/expected-writes.ts';
+import { expectTagAdded } from '../reading/expected-writes.ts';
 import { knowledgeDocuments } from './knowledge.ts';
+import { parseKept } from './material.ts';
 
 const STATES = 'ecf.WorkItemStates';
 const INVOCATIONS = 'ecf.AgentInvocations';
@@ -63,6 +68,17 @@ const MAX_TITLES = 300;
 const LOG = cds.log('agents');
 
 const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
+
+/** What the agent is told about what it was not given: the last section of its task. */
+const notGivenSection = (notRead: readonly string[]): TaskSection => ({
+  title: 'What you were not given',
+  text: `${notRead.map((note) => `- ${note}`).join('\n')}\n\nDo not guess what these contain. Where your assessment depends on them, say so in an assumption or in what is to be confirmed.`,
+  untrusted: false,
+});
+
+/** Whether a write failed because what it was to change is not there any more. */
+const isGone = (error: unknown): boolean =>
+  typeof error === 'object' && error !== null && (error as { status?: unknown }).status === 404;
 
 export interface ReviewSettings {
   /**
@@ -263,12 +279,87 @@ export class RequirementReviewExecutor implements StepExecutor {
       notRead.push('the descriptions of the other requirements: only their titles were given');
     }
 
-    sections.push({
-      title: 'What you were not given',
-      text: `${notRead.map((note) => `- ${note}`).join('\n')}\n\nDo not guess what these contain. Where your assessment depends on them, say so in an assumption or in what is to be confirmed.`,
-      untrusted: false,
-    });
+    // What the agent was not given is said last, once it is settled whether it can look
+    // things up in a system: see `execute`.
     return { instructions, sections, notRead, detail };
+  }
+
+  /**
+   * Writes the entry of this run and stage to the work item: a new one, or in place of the one
+   * that is there. The entry is found wherever it is known from: ECF's own note of it, or, when
+   * an earlier attempt wrote it and could not note it, the entry itself in Cloud ALM.
+   */
+  private async writeEntry(request: StepRequest, port: WorkItemPort, html: string): Promise<void> {
+    const writer = port.writer;
+    if (!writer) throw new Error('Writing to Cloud ALM is switched off for this installation.');
+    const ref: WorkItemRef = request.run.workItem;
+    const { SELECT, INSERT, UPDATE } = cds.ql;
+    const key = { run_ID: request.run.id, stage: request.stage, kind: 'comment' };
+    const noted = (await cds.tx(() => SELECT.one.from(PUBLICATIONS).where(key))) as
+      | { ID: string; externalId: string | null }
+      | undefined;
+    const mark = entryMark(request.run.id, request.stage);
+    const commentId = noted?.externalId ?? (await writer.findComment(ref, mark));
+    let writtenId: string;
+    try {
+      writtenId = await writer.putComment(ref, html, commentId ?? undefined);
+    } catch (error) {
+      // The entry ECF noted is gone: somebody deleted it in Cloud ALM. Every retry would fail
+      // the same way while the review is kept and paid for. The entry is looked for by its
+      // mark, and written anew where it is not found.
+      if (!noted?.externalId || !isGone(error)) throw error;
+      const found = await writer.findComment(ref, mark);
+      writtenId = await writer.putComment(
+        ref,
+        html,
+        found !== undefined && found !== noted.externalId ? found : undefined,
+      );
+    }
+    const now = new Date().toISOString();
+    await cds.tx(() =>
+      noted
+        ? UPDATE.entity(PUBLICATIONS)
+            .set({ changedAt: now, externalId: writtenId })
+            .where({ ID: noted.ID })
+        : INSERT.into(PUBLICATIONS).entries({
+            ID: cds.utils.uuid(),
+            ...key,
+            workItemKind: ref.kind,
+            workItem: ref.id,
+            externalId: writtenId,
+            writtenAt: now,
+          }),
+    );
+  }
+
+  /**
+   * Says on the requirement that no model would review it. Who asked for the review reads Cloud
+   * ALM, not ECF, and would otherwise wait for a review that does not come.
+   */
+  private async publishDeclined(request: StepRequest, port: WorkItemPort): Promise<void> {
+    const url =
+      this.settings.publicUrl === undefined
+        ? undefined
+        : runUrl(this.settings.publicUrl, request.run.id);
+    // The entry takes the place of the one this stage wrote before. Where that was a review, of
+    // an earlier round, the entry says that there was one and where it is kept.
+    const earlier = (await cds.tx(() =>
+      cds.ql.SELECT.one
+        .from(ARTIFACTS)
+        .columns('ID')
+        .where({ run_ID: request.run.id, stage: request.stage, kind: RESULT }),
+    )) as { ID: string } | undefined;
+    await this.writeEntry(
+      request,
+      port,
+      renderDeclinedEntry({
+        agent: { product: this.agent.product },
+        runId: request.run.id,
+        stage: request.stage,
+        ...(url === undefined ? {} : { runUrl: url }),
+        ...(earlier ? { replacesReview: true } : {}),
+      }),
+    );
   }
 
   /** Writes the activity entry, the link and the tag, each once (VIS-02, VIS-05, VIS-08). */
@@ -290,11 +381,7 @@ export class RequirementReviewExecutor implements StepExecutor {
       (await cds.tx(() => SELECT.one.from(PUBLICATIONS).where({ ...key, kind }))) as
         | { ID: string; externalId: string | null }
         | undefined;
-    const note = async (
-      kind: string,
-      existing: { ID: string } | undefined,
-      externalId?: string,
-    ) => {
+    const note = async (kind: string, existing: { ID: string } | undefined) => {
       const now = new Date().toISOString();
       await cds.tx(() =>
         existing
@@ -305,7 +392,7 @@ export class RequirementReviewExecutor implements StepExecutor {
               kind,
               workItemKind: ref.kind,
               workItem: ref.id,
-              externalId: externalId ?? null,
+              externalId: null,
               writtenAt: now,
             }),
       );
@@ -323,14 +410,7 @@ export class RequirementReviewExecutor implements StepExecutor {
       ...(url === undefined ? {} : { runUrl: url }),
       ...(system === undefined ? {} : { system }),
     });
-    // The entry of this run and stage, wherever it is known from: ECF's own note of it, or, when
-    // an earlier attempt wrote it and could not note it, the entry itself in Cloud ALM.
-    const comment = await published('comment');
-    const commentId =
-      comment?.externalId ??
-      (await writer.findComment(ref, entryMark(request.run.id, request.stage)));
-    const writtenId = await writer.putComment(ref, html, commentId ?? undefined);
-    await note('comment', comment, writtenId);
+    await this.writeEntry(request, port, html);
 
     if (url !== undefined) {
       const link = await published('link');
@@ -341,7 +421,7 @@ export class RequirementReviewExecutor implements StepExecutor {
     const tag = await published('tag');
     if (!tags.some((each) => each.toLowerCase() === ECF_TAG.toLowerCase())) {
       // The reader will see the tag as a change. It is ECF's own, and starts nothing (CALM-08).
-      await expectWrite(ref, 'tags', [...tags, ECF_TAG]);
+      await expectTagAdded(ref, ECF_TAG);
     }
     if (!(await writer.ensureTag(ref, ECF_TAG))) {
       LOG.warn('Cloud ALM did not keep the tag', { workItem: ref.id, tag: ECF_TAG });
@@ -362,6 +442,8 @@ export class RequirementReviewExecutor implements StepExecutor {
       round: request.round,
       step: step.id,
     };
+    // When the time of the step is up: an agent that looks things up answers before that.
+    const deadline = Date.now() + stepTimeLimitMs(step);
 
     const gathered = await this.gather(request, port);
     if (typeof gathered === 'string') return { outcome: 'failed', reason: gathered };
@@ -403,7 +485,7 @@ export class RequirementReviewExecutor implements StepExecutor {
     let model: string;
     let system: { label: string; lookups: number } | undefined;
     if (kept) {
-      review = JSON.parse(kept.content) as RequirementReview;
+      review = parseKept<RequirementReview>(kept.content, 'the review of the requirement');
       const invocation = (await cds.tx(() =>
         SELECT.one
           .from(INVOCATIONS)
@@ -481,7 +563,6 @@ export class RequirementReviewExecutor implements StepExecutor {
         };
       }
       // What the agent is told depends on what it can do, so it is settled only now.
-      const last = gathered.sections.pop() as TaskSection;
       if (system) {
         gathered.sections.push({
           title: `The SAP system ${system.label}`,
@@ -489,10 +570,7 @@ export class RequirementReviewExecutor implements StepExecutor {
           untrusted: false,
         });
       }
-      gathered.sections.push({
-        ...last,
-        text: `${gathered.notRead.map((note) => `- ${note}`).join('\n')}\n\nDo not guess what these contain. Where your assessment depends on them, say so in an assumption or in what is to be confirmed.`,
-      });
+      gathered.sections.push(notGivenSection(gathered.notRead));
       /** The lookups of this call, kept with it. */
       const lookedUp = () => ({
         requests: null as number | null,
@@ -511,6 +589,13 @@ export class RequirementReviewExecutor implements StepExecutor {
           signal: request.signal,
           ...(tools ? { tools } : {}),
           answerTokens: REVIEW_ANSWER_TOKENS,
+          // A part that is missing or empty: the agent is told and asked once more, in the
+          // same conversation, before the paid answer is given up.
+          check: (result) => {
+            const checked = readRequirementReview(result);
+            return 'fault' in checked ? checked.fault : undefined;
+          },
+          deadline,
         });
       } catch (error) {
         if (!(error instanceof AgentFailure)) throw error;
@@ -522,7 +607,18 @@ export class RequirementReviewExecutor implements StepExecutor {
           outputTokens: error.usage?.outputTokens ?? null,
           cost: error.cost ?? null,
         });
-        return { outcome: 'failed', reason: error.message };
+        if (error.kind !== 'declined') return { outcome: 'failed', reason: error.message };
+        // No fault a developer repairs: the reason says what can be done, and the requirement
+        // says that there is no review. The step has failed whether or not that could be written.
+        if (step.publish) {
+          await this.publishDeclined(request, port).catch((failure) =>
+            LOG.warn('the entry for a declined review could not be written', {
+              run: request.run.id,
+              reason: failure instanceof Error ? failure.message : String(failure),
+            }),
+          );
+        }
+        return { outcome: 'failed', reason: `${error.message} ${AFTER_DECLINED}` };
       } finally {
         await session?.close().catch(() => {});
       }
@@ -550,7 +646,9 @@ export class RequirementReviewExecutor implements StepExecutor {
         await INSERT.into(INVOCATIONS).entries(
           invocation('answered', {
             ...spent,
-            reason: (answer.notes ?? []).join(' ').slice(0, 1000) || null,
+            reason:
+              [...(answer.notes ?? []), cutNote(read.cut) ?? ''].join(' ').trim().slice(0, 1000) ||
+              null,
           }),
         );
         await INSERT.into(ARTIFACTS).entries({

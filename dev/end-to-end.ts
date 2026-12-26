@@ -8,9 +8,9 @@
  * end it checks what the run left behind, in ECF, in Cloud ALM, in GitHub and in the SAP system,
  * and says what it cost.
  *
- * It needs a running backend with all its connections (README, "The end-to-end run"), and for
- * itself the connection to Cloud ALM, the `gh` command signed in as a person ECF knows as a
- * reviewer, and, to look into the SAP system, the connection to ARC-1:
+ * It needs a running backend with all its connections (docs/development.md, "The end-to-end
+ * run"), and for itself the connection to Cloud ALM, the `gh` command signed in as a person ECF
+ * knows as a reviewer, and, to look into the SAP system, the connection to ARC-1:
  *
  *     node --env-file=<Cloud ALM> --env-file=<ARC-1> dev/end-to-end.ts --approve
  *

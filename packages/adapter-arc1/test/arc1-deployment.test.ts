@@ -3,11 +3,13 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { describe, expect, it } from 'vitest';
-import { refusalOf, saysNoAnswer } from '../src/connection.ts';
+import { adviceOn, reasonOf, refusalOf, saysNoAnswer, saysNotFound } from '../src/connection.ts';
 import { Arc1Deployment, DEPLOYMENT_TOOLS } from '../src/index.ts';
 
 type Input = Record<string, unknown>;
-type Answer = string | { text: string; isError: true } | Error;
+/** Instead of an answer: the connection is closed while the call waits. */
+const LOST = Symbol('the connection is lost');
+type Answer = string | { text: string; isError: true } | Error | typeof LOST;
 
 /**
  * A server in memory that answers as ARC-1 was seen to answer (1.11.0 on A4H), and notes its
@@ -15,7 +17,10 @@ type Answer = string | { text: string; isError: true } | Error;
  */
 function arc1(answer: (tool: string, input: Input) => Answer, tools = DEPLOYMENT_TOOLS) {
   const calls: { tool: string; input: Input }[] = [];
+  /** How often a connection was opened. */
+  const opened = { count: 0 };
   const transport = () => {
+    opened.count += 1;
     const server = new Server({ name: 'arc-1', version: 'test' }, { capabilities: { tools: {} } });
     server.setRequestHandler(ListToolsRequestSchema, async () => ({
       tools: tools.map((name) => ({ name, inputSchema: { type: 'object' as const } })),
@@ -25,6 +30,10 @@ function arc1(answer: (tool: string, input: Input) => Answer, tools = DEPLOYMENT
       calls.push({ tool: request.params.name, input });
       const answered = answer(request.params.name, input);
       if (answered instanceof Error) throw answered;
+      if (answered === LOST) {
+        await serverSide.close();
+        return new Promise<never>(() => {});
+      }
       return typeof answered === 'string'
         ? { content: [{ type: 'text', text: answered }] }
         : { content: [{ type: 'text', text: answered.text }], isError: true };
@@ -39,7 +48,7 @@ function arc1(answer: (tool: string, input: Input) => Answer, tools = DEPLOYMENT
     label: 'A4H',
     transport,
   });
-  return { system, calls };
+  return { system, calls, opened };
 }
 
 const version = (sha256: string, available = true) => ({ available, statusCode: 200, sha256 });
@@ -164,6 +173,161 @@ describe('the state of an object, read through ARC-1', () => {
     const state = await session.state({ type: 'DOMA', name: 'ZPROMO_STATE' });
     expect(state.values).toEqual(domainObject.definition);
     expect(calls[1]).toEqual({ tool: 'SAPRead', input: { type: 'DOMA', name: 'ZPROMO_STATE' } });
+    await session.close();
+  });
+
+  it('holds a data element, a message class and a service binding as they are compared with git', async () => {
+    const rows: Record<string, Record<string, unknown>> = {
+      // Typed by a domain. Lengths come as text with leading zeros.
+      ZPROMO_PRICE: {
+        description: 'Promotion price',
+        typeKind: 'domain',
+        typeName: 'ZPRICE',
+        shortLabel: 'Promo Pr.',
+        shortLength: '10',
+        mediumLabel: 'Promotion Price',
+        mediumLength: '20',
+        longLabel: 'Promotion Price',
+        longLength: '40',
+        headingLabel: 'Promotion Price',
+        headingLength: '000055',
+        searchHelp: 'ZSH_PRICE',
+        searchHelpParameter: 'PRICE',
+        setGetParameter: 'ZPR',
+        defaultComponentName: 'PRICE',
+        changeDocument: true,
+        deactivateInputHistory: 'true',
+      },
+      // Typed by a built-in type; what the system leaves out is empty or zero.
+      ZPROMO_NOTE: {
+        description: 'Note',
+        typeKind: 'predefinedAbapType',
+        dataType: 'CHAR',
+        length: '000030',
+        decimals: '000000',
+      },
+      ZPROMO: {
+        description: 'Promotion messages',
+        messages: [
+          { number: '1', shortText: 'Product &1 is unknown.' },
+          { number: '012', shortText: 'Promotion &1 overlaps &2.' },
+        ],
+      },
+      ZUI_PROMO_O4: {
+        description: 'Promotions, OData V4',
+        odataVersion: 'V4',
+        bindingCategory: 'ui',
+        serviceName: 'ZUI_PROMO_O4',
+        serviceVersion: '0001',
+        serviceDefinition: 'ZUI_PROMO',
+        published: true,
+      },
+      ZAPI_PROMO_O2: {
+        description: 'Promotions, as an interface',
+        odataVersion: 'V2',
+        bindingCategory: 'WEB_API',
+        serviceName: 'ZAPI_PROMO_O2',
+        serviceVersion: '0001',
+        serviceDefinition: 'ZAPI_PROMO',
+        published: false,
+      },
+    };
+    const { system, calls } = arc1((tool, input) =>
+      tool === 'SAPSearch'
+        ? hit(`${String(input.objectType)}/XX`, String(input.query), 'ZPROMO')
+        : JSON.stringify(rows[String(input.name)]),
+    );
+    const session = await system.open();
+    const noLabels = {
+      short: '',
+      shortLength: 0,
+      medium: '',
+      mediumLength: 0,
+      long: '',
+      longLength: 0,
+      heading: '',
+      headingLength: 0,
+    };
+    expect((await session.state({ type: 'DTEL', name: 'ZPROMO_PRICE' })).values).toEqual({
+      kind: 'dataElement',
+      value: {
+        name: 'ZPROMO_PRICE',
+        description: 'Promotion price',
+        type: { kind: 'domain', domain: 'ZPRICE' },
+        labels: {
+          short: 'Promo Pr.',
+          shortLength: 10,
+          medium: 'Promotion Price',
+          mediumLength: 20,
+          long: 'Promotion Price',
+          longLength: 40,
+          heading: 'Promotion Price',
+          headingLength: 55,
+        },
+        searchHelp: 'ZSH_PRICE',
+        searchHelpParameter: 'PRICE',
+        setGetParameter: 'ZPR',
+        defaultComponentName: 'PRICE',
+        changeDocument: true,
+        deactivateInputHistory: true,
+      },
+    });
+    expect((await session.state({ type: 'DTEL', name: 'ZPROMO_NOTE' })).values).toEqual({
+      kind: 'dataElement',
+      value: {
+        name: 'ZPROMO_NOTE',
+        description: 'Note',
+        type: { kind: 'builtIn', dataType: 'CHAR', length: 30, decimals: 0 },
+        labels: noLabels,
+        searchHelp: '',
+        searchHelpParameter: '',
+        setGetParameter: '',
+        defaultComponentName: '',
+        changeDocument: false,
+        deactivateInputHistory: false,
+      },
+    });
+    // The numbers of messages in three digits, as the files have them.
+    const messages = await session.state({ type: 'MSAG', name: 'ZPROMO' });
+    expect(messages).toMatchObject({ exists: true, package: 'ZPROMO' });
+    expect(messages.description).toBe('Promotion messages');
+    expect(messages.values).toEqual({
+      kind: 'messageClass',
+      value: {
+        name: 'ZPROMO',
+        description: 'Promotion messages',
+        messages: [
+          { number: '001', text: 'Product &1 is unknown.' },
+          { number: '012', text: 'Promotion &1 overlaps &2.' },
+        ],
+        untranslated: [],
+      },
+    });
+    expect((await session.state({ type: 'SRVB', name: 'ZUI_PROMO_O4' })).values).toEqual({
+      kind: 'serviceBinding',
+      value: {
+        type: 'SRVB',
+        name: 'ZUI_PROMO_O4',
+        description: 'Promotions, OData V4',
+        odataVersion: 'V4',
+        category: 'ui',
+        serviceName: 'ZUI_PROMO_O4',
+        serviceVersion: '0001',
+        serviceDefinition: 'ZUI_PROMO',
+        published: true,
+      },
+    });
+    expect((await session.state({ type: 'SRVB', name: 'ZAPI_PROMO_O2' })).values).toMatchObject({
+      value: { odataVersion: 'V2', category: 'webApi', published: false },
+    });
+    // Each is read once, by its type and name.
+    expect(calls.filter((call) => call.tool === 'SAPRead').map((call) => call.input)).toEqual([
+      { type: 'DTEL', name: 'ZPROMO_PRICE' },
+      { type: 'DTEL', name: 'ZPROMO_NOTE' },
+      { type: 'MSAG', name: 'ZPROMO' },
+      { type: 'SRVB', name: 'ZUI_PROMO_O4' },
+      { type: 'SRVB', name: 'ZAPI_PROMO_O2' },
+    ]);
     await session.close();
   });
 
@@ -292,6 +456,163 @@ describe('writing through ARC-1', () => {
         { low: 'B', high: 'D', description: 'Others' },
       ],
     });
+    await session.close();
+  });
+
+  it('creates a data element and a service binding from their values, and changes them', async () => {
+    const { system, calls } = arc1(() => 'Done.');
+    const session = await system.open();
+    const labels = {
+      short: 'Promo Pr.',
+      shortLength: 10,
+      medium: 'Promotion Price',
+      mediumLength: 20,
+      long: 'Promotion Price',
+      longLength: 40,
+      heading: 'Promotion Price',
+      headingLength: 55,
+    };
+    const rest = {
+      labels,
+      searchHelp: 'ZSH_PRICE',
+      searchHelpParameter: 'PRICE',
+      setGetParameter: 'ZPR',
+      defaultComponentName: 'PRICE',
+      changeDocument: true,
+      deactivateInputHistory: false,
+    };
+    const element = (
+      type:
+        | { kind: 'domain'; domain: string }
+        | { kind: 'builtIn'; dataType: string; length: number; decimals: number },
+    ): DeployObject => ({
+      type: 'DTEL',
+      name: 'ZPROMO_PRICE',
+      package: 'ZPROMO',
+      description: 'Promotion price',
+      definition: {
+        kind: 'dataElement',
+        value: { name: 'ZPROMO_PRICE', description: 'Promotion price', type, ...rest },
+      },
+    });
+    const binding = (category: 'ui' | 'webApi'): DeployObject => ({
+      type: 'SRVB',
+      name: 'ZUI_PROMO_O4',
+      package: 'ZPROMO',
+      description: 'Promotions, OData V4',
+      definition: {
+        kind: 'serviceBinding',
+        value: {
+          type: 'SRVB',
+          name: 'ZUI_PROMO_O4',
+          description: 'Promotions, OData V4',
+          odataVersion: 'V4',
+          category,
+          serviceName: 'ZUI_PROMO_O4',
+          serviceVersion: '0001',
+          serviceDefinition: 'ZUI_PROMO',
+          published: true,
+        },
+      },
+    });
+    const written = {
+      shortLabel: 'Promo Pr.',
+      shortLength: 10,
+      mediumLabel: 'Promotion Price',
+      mediumLength: 20,
+      longLabel: 'Promotion Price',
+      longLength: 40,
+      headingLabel: 'Promotion Price',
+      headingLength: 55,
+      searchHelp: 'ZSH_PRICE',
+      searchHelpParameter: 'PRICE',
+      setGetParameter: 'ZPR',
+      defaultComponentName: 'PRICE',
+      changeDocument: true,
+      deactivateInputHistory: false,
+    };
+
+    expect(await session.create(element({ kind: 'domain', domain: 'ZPRICE' }), {})).toEqual({
+      ok: true,
+    });
+    expect(calls[0]).toEqual({
+      tool: 'SAPWrite',
+      input: {
+        action: 'create',
+        type: 'DTEL',
+        name: 'ZPROMO_PRICE',
+        package: 'ZPROMO',
+        description: 'Promotion price',
+        typeKind: 'domain',
+        typeName: 'ZPRICE',
+        ...written,
+      },
+    });
+    await session.writeValues(
+      element({ kind: 'builtIn', dataType: 'CURR', length: 15, decimals: 2 }),
+      { transport: 'A4HK900164' },
+    );
+    expect(calls[1]?.input).toEqual({
+      action: 'update',
+      type: 'DTEL',
+      name: 'ZPROMO_PRICE',
+      description: 'Promotion price',
+      typeKind: 'predefinedAbapType',
+      dataType: 'CURR',
+      length: 15,
+      decimals: 2,
+      ...written,
+      transport: 'A4HK900164',
+    });
+
+    // A binding is written, never published: `published` is not passed on.
+    await session.create(binding('ui'), { transport: 'A4HK900164' });
+    expect(calls[2]?.input).toEqual({
+      action: 'create',
+      type: 'SRVB',
+      name: 'ZUI_PROMO_O4',
+      package: 'ZPROMO',
+      description: 'Promotions, OData V4',
+      transport: 'A4HK900164',
+      serviceDefinition: 'ZUI_PROMO',
+      odataVersion: 'V4',
+      category: '0',
+      version: '0001',
+    });
+    await session.writeValues(binding('webApi'), {});
+    expect(calls[3]?.input).toMatchObject({ action: 'update', type: 'SRVB', category: '1' });
+    expect(calls[3]?.input).not.toHaveProperty('package');
+    await session.close();
+  });
+
+  it('writes no values for an object that has source, and none without the messages that are there', async () => {
+    const { system, calls } = arc1((tool) =>
+      tool === 'SAPRead'
+        ? { text: 'ADT API error: status 500: Internal error.', isError: true }
+        : 'Done.',
+    );
+    const session = await system.open();
+    expect(await session.writeValues(classObject, {})).toEqual({
+      ok: false,
+      message: 'The object is not written as values.',
+    });
+    // Which messages to delete is not known: nothing is written.
+    const outcome = await session.writeValues(
+      {
+        type: 'MSAG',
+        name: 'ZPROMO',
+        package: 'ZPROMO',
+        description: 'Messages',
+        definition: {
+          kind: 'messageClass',
+          value: { name: 'ZPROMO', description: 'Messages', messages: [], untranslated: [] },
+        },
+      },
+      {},
+    );
+    expect(outcome).toMatchObject({ ok: false });
+    expect((outcome as { message: string }).message).toMatch(/^The messages could not be read: /);
+    expect(calls.filter((call) => call.tool === 'SAPWrite')).toEqual([]);
     await session.close();
   });
 
@@ -439,6 +760,71 @@ describe('writing through ARC-1', () => {
       { tool: 'SAPActivate', input: { type: 'TABL/DTT', name: 'ZPROMO_A' } },
     ]);
     await session.close();
+  });
+});
+
+describe('the technical settings of a table, read through ARC-1', () => {
+  const settingsOf = (answer: Answer) => async () => {
+    const { system, calls } = arc1(() => answer);
+    const session = await system.open();
+    try {
+      return { settings: await session.settings({ type: 'TABL', name: 'ZPROMO_A' }), calls };
+    } finally {
+      await session.close();
+    }
+  };
+
+  it('are in the names of ECF, with buffering that is not allowed for everything else', async () => {
+    const read = await settingsOf(
+      JSON.stringify({
+        source: {
+          dataClass: 'APPL1',
+          sizeCategory: '2',
+          loggingEnabled: true,
+          buffering: { allowed: 'X', type: 'G', areaKeyFields: '002' },
+        },
+      }),
+    )();
+    expect(read.settings).toEqual({
+      dataClass: 'APPL1',
+      sizeCategory: 2,
+      logging: true,
+      buffering: 'X',
+      bufferingType: 'G',
+      bufferedKeyFields: 2,
+    });
+    expect(read.calls).toEqual([
+      { tool: 'SAPRead', input: { type: 'TABL/DTT', name: 'ZPROMO_A' } },
+    ]);
+    const allowed = async (value: unknown) =>
+      (
+        await settingsOf(
+          JSON.stringify({ source: { dataClass: 'APPL0', buffering: { allowed: value } } }),
+        )()
+      ).settings;
+    expect(await allowed('A')).toMatchObject({ buffering: 'A', logging: false, sizeCategory: 0 });
+    expect(await allowed('N')).toMatchObject({ buffering: 'N' });
+    // Anything else, also nothing at all, is read as not allowed.
+    expect(await allowed('')).toMatchObject({ buffering: 'N', bufferingType: '' });
+    expect(await allowed('P')).toMatchObject({ buffering: 'N' });
+  });
+
+  it('are none for a table that has none, and for an answer without them', async () => {
+    const gone = await settingsOf({
+      text: 'ADT API error: status 404: Resource does not exist.',
+      isError: true,
+    })();
+    expect(gone.settings).toBeNull();
+    expect((await settingsOf(JSON.stringify({ name: 'ZPROMO_A' }))()).settings).toBeNull();
+    expect(
+      (await settingsOf(JSON.stringify({ source: { dataClass: 'APPL1' } }))()).settings,
+    ).toBeNull();
+  });
+
+  it('are not taken for none when the read failed', async () => {
+    await expect(
+      settingsOf({ text: 'ADT API error: status 423: ZPROMO_A is locked.', isError: true })(),
+    ).rejects.toThrow('Reading the settings of ZPROMO_A failed: ');
   });
 });
 
@@ -904,6 +1290,188 @@ describe('an SAP system that gives ARC-1 no answer', () => {
       expect(saysNoAnswer(answered), answered).toBe(false);
       expect(refusalOf(answered)).toBe(answered);
     }
+  });
+});
+
+describe('what is not there', () => {
+  it('is told by the status, or by the words where there is no status', () => {
+    for (const gone of [
+      'ADT API error: status 404: Resource does not exist.',
+      'ADT API error: status 404 at /sap/bc/adt/cts/transportrequests/A4HK999999: Resource Transport Request/Task A4HK999999 does not exist.',
+      'ADT API error: status 404. Hint: Detailed SAP error text is hidden because ARC1_MINIMAL_ERRORS=true.',
+      'Request failed with status code 404',
+      'Object ZCL_GONE not found',
+      'There is no such include.',
+    ]) {
+      expect(saysNotFound(gone), gone).toBe(true);
+    }
+    for (const failed of [
+      // The digits in a number or a name are no status.
+      'SAPTransport failed: lock on A4HK900404',
+      'ADT API error: status 500 for ZCL_ORDER404',
+      // Another status decides, whatever the words say.
+      'ADT API error: status 403: The object ZCL_X does not exist in your authorisations.',
+      'ADT API error: status 423: ZCL_NOT_FOUND_HANDLER is locked by DEVELOPER.',
+      'The object ZCL_NOT_FOUND_HANDLER is locked by DEVELOPER.',
+      'ADT API error: status 503.',
+    ]) {
+      expect(saysNotFound(failed), failed).toBe(false);
+    }
+  });
+
+  it('is not what a read answers that failed on a request whose number holds 404', async () => {
+    const { system } = arc1(() => ({
+      text: 'ADT API error: status 423: Request A4HK900404 is locked by DEVELOPER.',
+      isError: true,
+    }));
+    const session = await system.open();
+    // Taken for "not there", ECF would create another request and forget this one.
+    await expect(session.request('A4HK900404')).rejects.toThrow('SAPTransport failed: ');
+    await session.close();
+  });
+});
+
+describe('a connection to ARC-1 that is lost', () => {
+  it('is opened once more for a call that reads, and the call is made again', async () => {
+    let asked = 0;
+    const { system, calls, opened } = arc1(() => {
+      asked += 1;
+      return asked === 1 ? LOST : JSON.stringify({ transportRequired: true });
+    });
+    const session = await system.open();
+    expect(await session.records('ZPROMO')).toBe(true);
+    expect(calls.map((call) => call.tool)).toEqual(['SAPTransport', 'SAPTransport']);
+    expect(opened.count).toBe(2);
+    // The session goes on with the new connection.
+    expect(await session.records('ZPROMO')).toBe(true);
+    expect(opened.count).toBe(2);
+    await session.close();
+  });
+
+  it('fails the read when the second try fails too, and tries no third time', async () => {
+    const { system, calls, opened } = arc1(() => LOST);
+    const session = await system.open();
+    await expect(session.inactive()).rejects.toThrow();
+    expect(calls).toHaveLength(2);
+    expect(opened.count).toBe(2);
+    await session.close();
+  });
+
+  it('never has a call made again that changes the system', async () => {
+    const { system, calls, opened } = arc1(() => LOST);
+    const session = await system.open();
+    const outcome = await session.writePart(
+      classObject,
+      { part: 'main', source: 'CLASS zcl_promo DEFINITION PUBLIC. ENDCLASS.\n' },
+      {},
+    );
+    // The change may have arrived: the deployment is told, and decides.
+    expect(outcome).toMatchObject({ ok: false, unknown: true });
+    expect(calls).toHaveLength(1);
+    expect(opened.count).toBe(1);
+    await session.close();
+  });
+
+  it('is not what an answer of ARC-1 is that says no, or a call that ran out of time', async () => {
+    const { system, calls, opened } = arc1(() => new Error('The tool failed.'));
+    const session = await system.open();
+    await expect(session.inactive()).rejects.toThrow('The tool failed.');
+    expect(calls).toHaveLength(1);
+    expect(opened.count).toBe(1);
+    await session.close();
+  });
+});
+
+describe('a session whose step was told to stop', () => {
+  it('still reads and writes, so that a deployment can take back what it wrote', async () => {
+    const { system, calls } = arc1((tool) =>
+      tool === 'SAPRead' ? JSON.stringify({ objects: [] }) : 'Deleted CLAS ZCL_PROMO.',
+    );
+    const stop = new AbortController();
+    const session = await system.open(stop.signal);
+    stop.abort();
+    expect(await session.inactive()).toEqual([]);
+    expect(await session.delete({ type: 'CLAS', name: 'ZCL_PROMO' }, {})).toEqual({ ok: true });
+    expect(await session.activate([{ type: 'CLAS', name: 'ZCL_PROMO' }])).toMatchObject({
+      ok: true,
+    });
+    expect(calls.map((call) => call.tool)).toEqual(['SAPRead', 'SAPWrite', 'SAPActivate']);
+    await session.close();
+  });
+
+  it('runs no check any more: those take long and change nothing', async () => {
+    const { system, calls } = arc1(() => JSON.stringify({ outcome: 'passed', summary: {} }));
+    const stop = new AbortController();
+    const session = await system.open(stop.signal);
+    stop.abort();
+    await expect(session.unitTests({ type: 'CLAS', name: 'ZCL_PROMO' })).rejects.toThrow();
+    await expect(session.atc({ type: 'CLAS', name: 'ZCL_PROMO' })).rejects.toThrow();
+    await expect(session.syntax([{ type: 'CLAS', name: 'ZCL_PROMO' }], 'active')).rejects.toThrow();
+    expect(calls).toEqual([]);
+    await session.close();
+  });
+});
+
+describe('a transport request that was created', () => {
+  it('is returned with its number when it cannot be read afterwards', async () => {
+    const { system } = arc1((_tool, input) =>
+      input.action === 'create'
+        ? 'Created transport request: A4HK900777'
+        : { text: 'ADT API error: status 503.', isError: true },
+    );
+    const session = await system.open();
+    const outcome = await session.createRequest({ description: 'REQ-1', package: 'ZPROMO' });
+    // Without the number the caller would create another request the next time.
+    expect(outcome).toEqual({
+      ok: true,
+      request: {
+        id: 'A4HK900777',
+        description: 'REQ-1',
+        owner: '',
+        modifiable: true,
+        target: null,
+        tasks: [],
+        objects: [],
+      },
+    });
+    await session.close();
+  });
+});
+
+describe('why ARC-1 could not be reached', () => {
+  it('is said with the cause Node keeps behind "fetch failed", and with what to check', () => {
+    const refusedConnection = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8090'), {
+      code: 'ECONNREFUSED',
+    });
+    const noHost = Object.assign(new Error('getaddrinfo arc1.example.com'), { code: 'ENOTFOUND' });
+    expect(reasonOf(new TypeError('fetch failed', { cause: refusedConnection }))).toBe(
+      'TypeError: fetch failed (connect ECONNREFUSED 127.0.0.1:8090)',
+    );
+    const reason = reasonOf(new TypeError('fetch failed', { cause: noHost }));
+    expect(reason).toBe('TypeError: fetch failed (ENOTFOUND getaddrinfo arc1.example.com)');
+    expect(adviceOn(reason)).toBe(
+      ' Check the address of ARC-1 and whether it runs; on SAP BTP, the destination.',
+    );
+    expect(adviceOn('Error: Error POSTing to endpoint (HTTP 401): Unauthorized')).toBe(
+      ' Check the key of ECF at ARC-1 and the profile of that key.',
+    );
+    expect(adviceOn('Error: ARC-1 answered in a form ECF does not know.')).toBe('');
+  });
+
+  it('never holds the key', async () => {
+    const system = new Arc1Deployment({
+      url: 'http://127.0.0.1:8090/mcp',
+      apiKey: 'key-for-tests',
+      label: 'A4H',
+      transport: () => {
+        throw new TypeError('fetch failed', { cause: new Error('connect ECONNREFUSED') });
+      },
+    });
+    const failure = await system.open().catch((error: Error) => error.message);
+    expect(failure).toBe(
+      'The SAP system A4H could not be reached through ARC-1: TypeError: fetch failed (connect ECONNREFUSED) Check the address of ARC-1 and whether it runs; on SAP BTP, the destination.',
+    );
+    expect(failure).not.toContain('key-for-tests');
   });
 });
 

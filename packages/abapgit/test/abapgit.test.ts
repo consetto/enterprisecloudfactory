@@ -7,7 +7,7 @@ import {
   readRepository,
   WRITE_ORDER,
 } from '../src/index.ts';
-import { classXml, progXml, promotions, settings } from './fixture.ts';
+import { classXml, packageXml, progXml, promotions, settings } from './fixture.ts';
 
 const read = (files: Map<string, string>, rootPackage = 'ZPROMO') =>
   readRepository(files, { rootPackage });
@@ -183,6 +183,76 @@ describe('reading a repository', () => {
     expect(read(files).objects.map((object) => object.name)).not.toContain('ZCL_PROMO_RULES');
   });
 
+  it('reads by the settings it is given, whatever the files of the revision say', () => {
+    // The change says its objects are in another folder, and that a folder names its package.
+    const files = promotions();
+    files.set('.abapgit.xml', settings('FULL', '/other/'));
+    files.set('other/zhr_payroll/zcl_payroll.clas.xml', classXml('ZCL_PAYROLL', 'Payroll'));
+    const own = read(files);
+    expect(own.objects.map((object) => `${object.name} in ${object.package}`)).toEqual([
+      'ZCL_PAYROLL in ZHR_PAYROLL',
+    ]);
+
+    // Read by the settings of the protected branch, nothing of that takes effect.
+    const governed = readRepository(files, { rootPackage: 'ZPROMO', settings: settings() });
+    expect(governed.settings).toMatchObject({ startingFolder: 'src', folderLogic: 'PREFIX' });
+    expect(governed.objects.map((object) => object.name)).not.toContain('ZCL_PAYROLL');
+    expect(governed.objects.find((object) => object.name === 'ZCL_PROMO_RULES')?.package).toBe(
+      'ZPROMO_UTIL',
+    );
+    expect(governed.ignored.map((remark) => remark.path)).toContain(
+      'other/zhr_payroll/zcl_payroll.clas.xml',
+    );
+  });
+
+  it('refuses a name of an object or a package that has the form of no name', () => {
+    const files = new Map([
+      ['.abapgit.xml', settings('FULL')],
+      // `%2f` is a slash and `%2e` a dot: the name would be a path.
+      ['src/x%2f%2e%2e%2fy.clas.xml', classXml('X', 'X')],
+      ['src/zcl_ok.clas.xml', classXml('ZCL_OK', 'Fine')],
+      ['src/#abc#cl_ok.clas.xml', classXml('/ABC/CL_OK', 'With a namespace')],
+      ['src/z%3fx/zcl_in.clas.xml', classXml('ZCL_IN', 'In a folder with an odd name')],
+    ]);
+    expect(read(files).problems).toEqual([
+      {
+        path: 'src/x%2f%2e%2e%2fy.clas.xml',
+        message: 'CLAS X/../Y has a name of a form that no name has.',
+      },
+      {
+        path: 'src/z%3fx/zcl_in.clas.xml',
+        message:
+          'The folder "z%3fx" stands for the package Z?X, which has a name of a form that no name has.',
+      },
+    ]);
+  });
+
+  it('lets a folder stand for a package of the project only, when it is asked to', () => {
+    const files = new Map([
+      ['.abapgit.xml', settings('FULL')],
+      ['src/package.devc.xml', packageXml('Promotions')],
+      ['src/zpromo_tools/zcl_x.clas.xml', classXml('ZCL_X', 'X')],
+      ['src/zhr_payroll/zcl_payroll.clas.xml', classXml('ZCL_PAYROLL', 'Not ours')],
+      ['src/helpers/zcl_help.clas.xml', classXml('ZCL_HELP', 'Named by the manifest')],
+    ]);
+    const options = { rootPackage: 'ZPROMO', folders: { helpers: 'ZTOOLS_PROMO' } };
+    // Read for a review or a comparison, every folder is read as abapGit reads it.
+    expect(readRepository(files, options).problems).toEqual([]);
+
+    const confined = readRepository(files, { ...options, ownPackagesOnly: true });
+    expect(confined.problems).toEqual([
+      {
+        path: 'src/zhr_payroll/zcl_payroll.clas.xml',
+        message:
+          'The folder "zhr_payroll" stands for the package ZHR_PAYROLL, which is not a package of ZPROMO by its name. The manifest of the repository has to name the folder with its package before objects in it are deployed.',
+      },
+    ]);
+    // With the folder logic PREFIX every package is one of the project by its making.
+    expect(
+      readRepository(promotions(), { rootPackage: 'ZPROMO', ownPackagesOnly: true }).problems,
+    ).toEqual([]);
+  });
+
   it('refuses a folder logic it does not know', () => {
     const files = promotions();
     files.set('.abapgit.xml', settings('MIXED'));
@@ -283,6 +353,30 @@ describe('what changed between two revisions (DEP-21)', () => {
     expect(
       changes.unsupported.map((change) => `${change.kind} ${change.type} ${change.name}`),
     ).toEqual(['create PROG ZPROMO_REPORT']);
+  });
+
+  it('writes a package before the packages in it, whatever their names are', () => {
+    const files = new Map([
+      ['.abapgit.xml', settings('FULL')],
+      ['src/package.devc.xml', packageXml('Root')],
+      ['src/zz_parent/package.devc.xml', packageXml('Parent')],
+      ['src/zz_parent/za_child/package.devc.xml', packageXml('Child')],
+    ]);
+    const head = readRepository(files, { rootPackage: 'ZROOT' });
+    const empty = readRepository(new Map([['.abapgit.xml', settings('FULL')]]), {
+      rootPackage: 'ZROOT',
+    });
+    expect(changesBetween(empty, head).writes.map((change) => change.name)).toEqual([
+      'ZROOT',
+      'ZZ_PARENT',
+      'ZA_CHILD',
+    ]);
+    // And takes them away the other way round.
+    expect(changesBetween(head, empty).deletions.map((change) => change.name)).toEqual([
+      'ZA_CHILD',
+      'ZZ_PARENT',
+      'ZROOT',
+    ]);
   });
 
   it('writes in an order in which what is used comes first', () => {

@@ -1,4 +1,5 @@
 import {
+  findStep,
   isRole,
   ROLE_NAMES,
   type RunEvent,
@@ -23,6 +24,7 @@ import { GitError } from '../git/repositories.ts';
 import { gitProvider, workItemPort } from '../ports.ts';
 import { readRunnerJobs } from '../runner/generation.ts';
 import { signOutAddress } from '../start-up-checks.ts';
+import { namedTransportProblem } from '../systems/named-transport.ts';
 import { queuedTask } from '../tasks.ts';
 import { templateOfRevision } from '../templates/templates.ts';
 import { changeOfRun } from '../ui/change.ts';
@@ -44,7 +46,7 @@ import { projectScope, saveSettings, settingsOf, type UserSettings } from '../ui
 import { markCheckedFeatures } from '../workitems/check-mark.ts';
 import { nameFeatureOfRun, SEVERAL_FEATURES } from '../workitems/feature.ts';
 import { CostError, raiseCostLimit } from './cost.ts';
-import { takeStep } from './steps.ts';
+import { startRefused, takeStep } from './steps.ts';
 import { applyRunEvent, type RunRow } from './store.ts';
 import { sweepRuns } from './sweep.ts';
 import { RunError, startRunFor } from './transitions.ts';
@@ -129,11 +131,11 @@ export class RunService extends cds.ApplicationService {
 
     this.on('overview', async (req) => {
       const projects = projectsOf(await reachOf(req.user), projectScope(req));
-      const [runs, requirements, features] = await Promise.all([
-        overviewFor(req.user, projects),
-        requirementNumbers(projects),
-        featureNumbers(projects),
-      ]);
+      // One after the other, in the transaction of this request: the numbers of the home page
+      // take one connection of the database together, not one each at the same moment.
+      const runs = await overviewFor(req.user, projects);
+      const requirements = await requirementNumbers(projects);
+      const features = await featureNumbers(projects);
       return { ...runs, ...requirements, ...features };
     });
 
@@ -168,8 +170,14 @@ export class RunService extends cds.ApplicationService {
 
     this.on('change', 'Runs', async (req) => {
       const [{ ID }] = req.params as [{ ID: string }];
-      const change = await changeOfRun(gitProvider(), ID);
-      return JSON.stringify(change);
+      try {
+        return JSON.stringify(await changeOfRun(gitProvider(), ID));
+      } catch (error) {
+        // What the git provider refused or could not do is said as it is, not as a failure
+        // of ECF.
+        if (error instanceof GitError) return req.reject(error.status, error.message);
+        throw error;
+      }
     });
 
     /** Applies what a person asked for, and says why when it changes nothing. */
@@ -191,9 +199,18 @@ export class RunService extends cds.ApplicationService {
       const run = (await cds.ql.SELECT.one.from('ecf.Runs').where({ ID })) as RunRow | undefined;
       if (!run) return req.reject(404, 'There is no such run.');
       const state = JSON.parse(run.state) as RunState;
-      const role = steeredBy(await templateOfRevision(run.revision_ID), state.stage);
+      const template = await templateOfRevision(run.revision_ID);
+      const role = steeredBy(template, state.stage);
       if (!req.user.is(role)) {
         return req.reject(403, `In the stage "${state.stage}" this needs the role ${role}.`);
+      }
+      // A step that would fail again at once is not started: agents are stopped, the run has
+      // cost what it may, or nothing is installed that runs it. The retry would use up an
+      // attempt and tell the person nothing new. A paused run says so itself.
+      if (type === 'retry' && state.failure && !state.paused && !state.end) {
+        const failed = findStep(template, state.failure.step)?.step;
+        const refused = failed ? await startRefused(run, template, failed) : undefined;
+        if (refused !== undefined) return req.reject(409, refused);
       }
       return apply(req, { type });
     };
@@ -271,10 +288,17 @@ export class RunService extends cds.ApplicationService {
       if (role !== 'development' && role !== 'sandbox') {
         return req.reject(400, 'The role of a system is "development" or "sandbox".');
       }
+      // The system is asked before the name is kept, and outside the transaction: a request
+      // it does not have, or one that is released, would fail a deployment of the run later.
+      const unusable = await namedTransportProblem(ID, role, request);
+      if (unusable) return req.reject(unusable.status, unusable.message);
       const done = await cds.tx(async () => {
         const { SELECT, UPSERT } = cds.ql;
         const run = (await SELECT.one.from('ecf.Runs').where({ ID })) as RunRow | undefined;
         if (!run) return 'There is no such run.';
+        // A run that has ended deploys nothing any more: a request named now would be kept for
+        // the work item and taken by its next run, unseen.
+        if ((JSON.parse(run.state) as RunState).end) return 'The run has ended.';
         const project = (await SELECT.one.from('ecf.Projects').where({ ID: run.project_ID })) as
           | { sapSystem: string | null; sandboxSystem: string | null }
           | undefined;
@@ -369,7 +393,14 @@ export class RunTasks extends cds.ApplicationService {
       queuedTask('sweep', async () => {
         const result = await sweepRuns();
         if (Object.values(result).some((count) => count > 0)) LOG.info('swept runs', result);
-        // The check of a feature that has ended is shown on the feature in Cloud ALM.
+      }),
+    );
+
+    // The check of a feature that has ended is shown on the feature in Cloud ALM. A task of its
+    // own: the sweep restarts steps, and does not wait for Cloud ALM.
+    this.on(
+      'markFeatures',
+      queuedTask('markFeatures', async () => {
         const marked = await markCheckedFeatures(publicUrl());
         if (marked > 0) LOG.info('marked checked features in Cloud ALM', { marked });
       }),

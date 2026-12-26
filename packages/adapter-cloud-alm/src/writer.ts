@@ -64,6 +64,7 @@ const listOf = (rows: unknown, what: string): CloudAlmRecord[] => {
 
 export class CloudAlmWriter implements WorkItemWriter {
   private readonly clients: CalmClients;
+  readonly implementationStatus = IN_IMPLEMENTATION;
 
   constructor(clients: CalmClients) {
     this.clients = clients;
@@ -148,8 +149,12 @@ export class CloudAlmWriter implements WorkItemWriter {
       // The id of the feature is a text in this entity of the Features interface.
       filter: `parent_uuid eq ${odataString(featureId)}`,
       select: 'url',
-    })) as { value?: unknown } | undefined;
+    })) as (Record<string, unknown> & { value?: unknown }) | undefined;
     const existing = listOf(page?.value, 'the links of a feature');
+    // A part of the list does not say that the link is missing: it would be added once more.
+    if (typeof page?.['@odata.nextLink'] === 'string' || typeof page?.['@nextLink'] === 'string') {
+      throw new UnexpectedResponseError('Cloud ALM returned only a part of the links of a feature');
+    }
     if (existing.some((row) => row.url === link.url)) return;
     await this.clients.create('features', `Features/${featureId}/toURLReferences`, {
       name: link.name.slice(0, 255),

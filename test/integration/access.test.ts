@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import type { GitProviderPort } from '@ecf/core';
 import cds from '@sap/cds';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { READ_RULES, readTeam, readTeams } from '../../srv/access/project-access.ts';
+import { FIXED_LISTS, READ_RULES, readTeam, readTeams } from '../../srv/access/project-access.ts';
 import { forgetOpenPullRequests } from '../../srv/git/pull-requests.ts';
 import { setGitProvider, setWorkItemPort } from '../../srv/ports.ts';
 import { FakeWorkItems } from './fake-work-items.ts';
@@ -144,6 +144,8 @@ async function seed(seeded: Seeded, tag: string) {
         status: 'failed',
         stage: 'review',
         steeredBy: 'Developer',
+        // Who can retry the failed step: what the lists and the notifications go by.
+        askedOf: 'Developer',
         state: JSON.stringify({ stage: 'review', rounds: {}, waiting: null }),
       },
     ],
@@ -178,10 +180,12 @@ async function seed(seeded: Seeded, tag: string) {
 /** Rows that are reached only over the row they belong to, with the address they are read at. */
 const OVER: Record<string, string> = { AgentToolCalls: 'AgentCalls?$expand=toolCalls' };
 
+/** The entities of the run service that hold rows of projects: all but the fixed lists. */
 const entitySets = () =>
   Object.entries(definitions())
     .filter(([name, definition]) => name.startsWith('RunService.') && definition.kind === 'entity')
     .map(([name]) => name.slice('RunService.'.length))
+    .filter((name) => !FIXED_LISTS.has(name))
     .sort();
 
 /** The rows of an entity set as a person gets them. */
@@ -235,6 +239,53 @@ describe('what the run service shows', () => {
   it('knows for every entity which project a row belongs to', () => {
     expect(entitySets().filter((set) => READ_RULES[set] === undefined)).toEqual([]);
     expect(entitySets().length).toBeGreaterThan(20);
+  });
+
+  it('opens to everyone only the fixed lists, which are in no table and name no project', async () => {
+    for (const list of FIXED_LISTS) {
+      // Not stored: nothing of a project can get into them.
+      expect(
+        (definitions()[`RunService.${list}`] as unknown as Record<string, unknown>)[
+          '@cds.persistence.skip'
+        ],
+        list,
+      ).toBe(true);
+      const rows = await rowsOf(list, 'cleo');
+      expect(rows.length, list).toBeGreaterThan(0);
+      expect(
+        rows.every((entry) => ['code,name', 'name'].includes(Object.keys(entry).sort().join())),
+        list,
+      ).toBe(true);
+      expect(await rowsOf(list, 'dora'), list).toEqual(rows);
+    }
+    expect(await rowsOf('WorkItemKinds', 'ada')).toEqual([
+      { code: 'task', name: 'Requirement' },
+      { code: 'feature', name: 'Feature' },
+    ]);
+    expect((await GET(`${RUNS}/SystemRoles('sandbox')`, as('ada'))).data).toMatchObject({
+      code: 'sandbox',
+      name: 'Sandbox',
+    });
+    // What a value help asks of a list: a part of a name, a count, a page.
+    const states = async (query: string) =>
+      (await GET(`${RUNS}/RunStates?${query}`, as('ada'))).data as {
+        '@odata.count'?: number;
+        value: { name: string }[];
+      };
+    expect((await states('$search=wait')).value.map((state) => state.name)).toEqual([
+      'Waits to be started',
+      'Waits for approval',
+      'Waits for a change',
+    ]);
+    expect(
+      (await states("$filter=contains(name,'work') or name eq 'Done'")).value.map(
+        (state) => state.name,
+      ),
+    ).toEqual(['In work', 'Done']);
+    expect(await states('$count=true&$top=2&$skip=1')).toMatchObject({
+      '@odata.count': 8,
+      value: [{ name: 'In work' }, { name: 'Waits for approval' }],
+    });
   });
 
   it('is, for a person of a team, what belongs to the projects of that team, in every entity', async () => {
@@ -304,14 +355,26 @@ describe('what the run service shows', () => {
       refused(GET(`${RUNS}/OpenPullRequests?$filter=project eq '${project}'`, as(user)));
     forgetOpenPullRequests();
     askedOfGit.length = 0;
-    expect(await open(B.project, 'ada')).toEqual({ status: 200, message: '' });
-    expect(
-      (await GET(`${RUNS}/OpenPullRequests?$filter=project eq '${B.project}'`, as('ada'))).data
-        .value,
-    ).toEqual([]);
-    expect(askedOfGit).toEqual([]);
     // For the project she reaches the read goes on, here to a project without a repository.
     expect((await open(A.project, 'ada')).status).toBe(409);
+    // Both projects with a repository: the provider would be asked for either.
+    await sql(`UPDATE ecf_Projects SET repository = 'acme/' || lower(right(name, 1))`);
+    try {
+      expect(await open(B.project, 'ada')).toEqual({ status: 200, message: '' });
+      expect(
+        (await GET(`${RUNS}/OpenPullRequests?$filter=project eq '${B.project}'`, as('ada'))).data
+          .value,
+      ).toEqual([]);
+      expect(askedOfGit).toEqual([]);
+      // For her own project it is asked, and for his by him.
+      expect((await open(A.project, 'ada')).status).toBeGreaterThanOrEqual(500);
+      expect(askedOfGit).toEqual(['acme/a']);
+      expect((await open(B.project, 'ben')).status).toBeGreaterThanOrEqual(500);
+      expect(askedOfGit).toEqual(['acme/a', 'acme/b']);
+    } finally {
+      await sql('UPDATE ecf_Projects SET repository = NULL');
+      forgetOpenPullRequests();
+    }
   });
 });
 
@@ -375,6 +438,56 @@ describe('what a person does in the run service', () => {
     expect(state.rows[0]).toMatchObject({ status: 'failed', events: 1 });
   });
 
+  it('answers more pages at once than the database has connections', async () => {
+    // A page asks Cloud ALM for its text. While it waits for the answer it holds no connection
+    // of the database: a request that kept one for its whole length, and needed a second for
+    // what it reads apart, would with enough requests at once leave none for anyone.
+    const pool = (cds.env.requires.db as { pool?: { max?: number } }).pool?.max ?? 10;
+    // A requirement and a feature of her project that ECF has read and not worked on.
+    const requirement = randomUUID();
+    const feature = randomUUID();
+    await cds.tx(async () => {
+      for (const [kind, ID, type] of [
+        ['task', requirement, 'CALMREQU'],
+        ['feature', feature, 'CALMFEAT'],
+      ] as const) {
+        await cds.ql.INSERT.into('ecf.WorkItemStates').entries(
+          row('ecf.WorkItemStates', 'c', {
+            kind,
+            ID,
+            type,
+            project_ID: A.project,
+            fields: JSON.stringify({ title: 'Read only', status: 'CREATED', tags: [] }),
+          }),
+        );
+      }
+    });
+    const read = port.readDetail.bind(port);
+    port.readDetail = async (ref) => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return read(ref);
+    };
+    try {
+      const pages = await Promise.all(
+        Array.from({ length: pool + 4 }, () =>
+          GET(`${RUNS}/Requirements('${requirement}')/page()`, as('ada')),
+        ),
+      );
+      expect(pages.map((page: { status: number }) => page.status)).toEqual(pages.map(() => 200));
+      const features = await Promise.all(
+        Array.from({ length: pool + 4 }, () =>
+          GET(`${RUNS}/Features('${feature}')/page()`, as('ada')),
+        ),
+      );
+      expect(features.map((page: { status: number }) => page.status)).toEqual(
+        features.map(() => 200),
+      );
+    } finally {
+      port.readDetail = read;
+      await sql(`DELETE FROM ecf_WorkItemStates WHERE ID IN ('${requirement}', '${feature}')`);
+    }
+  });
+
   it('starts no run for a work item of a project the person does not reach', async () => {
     const start = (user: string, workItem: string) =>
       refused(POST(`${RUNS}/start`, { kind: 'task', workItem }, as(user)));
@@ -408,6 +521,23 @@ describe('what a person does in the run service', () => {
       pullRequests: 2,
     });
     expect(await overview('cleo')).toMatchObject({ active: 0, requirements: 0, features: 0 });
+    // All numbers in one transaction, so with one connection of the database: beside it only
+    // the reading of what the person reaches, which a system admin needs not.
+    let begun = 0;
+    const count = () => {
+      begun += 1;
+    };
+    cds.db.before('BEGIN', count);
+    try {
+      await overview('system-admin');
+      expect(begun).toBe(1);
+      await overview('ada');
+      expect(begun).toBe(3);
+    } finally {
+      (cds.db as unknown as { handlers: { before: { handler: unknown }[] } }).handlers.before = (
+        cds.db as unknown as { handlers: { before: { handler: unknown }[] } }
+      ).handlers.before.filter((entry) => entry.handler !== count);
+    }
     // The selector of the UI narrows; it does not open another project.
     expect(await overview('ada', B.project)).toMatchObject({ active: 0, requirements: 0 });
     expect(await overview('system-admin', B.project)).toMatchObject({ active: 1, features: 1 });
@@ -430,17 +560,15 @@ describe('what a person does in the run service', () => {
   });
 
   it('notifies a person only of runs they reach', async () => {
-    // Both runs failed and are steered by developers; ada and ben are developers.
+    // Both runs failed and ask a developer; ada, ben and cleo are developers.
     const runsOf = async (user: string) =>
       ((await GET(`${RUNS}/notifications()`, as(user))).data.value as { run: string }[]).map(
         (entry) => entry.run,
       );
-    const all = await runsOf('system-admin');
-    const hers = await runsOf('ada');
-    expect(hers.every((run) => run === A.run)).toBe(true);
+    expect(await runsOf('ada')).toEqual([A.run]);
+    expect(await runsOf('ben')).toEqual([B.run]);
+    // A developer too, and in no team: told of nothing.
     expect(await runsOf('cleo')).toEqual([]);
-    // What a system admin with the developer's role would be told of is not less.
-    expect(all.length).toBeGreaterThanOrEqual(0);
   });
 });
 

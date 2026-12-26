@@ -40,6 +40,7 @@ import {
   type Arc1Connection,
   checkConnection,
   connect,
+  lostConnection,
   NO_ANSWER_SAID,
   reasonOf,
   refusalOf,
@@ -284,12 +285,37 @@ function valueArguments(definition: ValueDefinition): Record<string, unknown> {
   }
 }
 
+/** How a call is made. A call that changes the system is neither ended nor made again. */
+interface How {
+  /**
+   * Whether the call ends with the signal of the session. For checks only: they take long and
+   * change nothing. A call that reads or writes is never ended from outside, because a
+   * deployment that is told to stop still has to take back what it wrote.
+   */
+  readonly stops?: boolean;
+  /**
+   * Whether the call is made once more, on a new connection, when the connection was lost.
+   * For calls that only read: a change that did not return may have arrived.
+   */
+  readonly again?: boolean;
+}
+
+const READS: How = { again: true };
+const CHECKS: How = { again: true, stops: true };
+
 class Arc1Session implements AbapSession {
-  private readonly client: Client;
+  private client: Client;
+  private readonly connection: Arc1Connection;
   private readonly offered: ReadonlySet<string>;
   private readonly signal: AbortSignal | undefined;
 
-  constructor(client: Client, offered: ReadonlySet<string>, signal: AbortSignal | undefined) {
+  constructor(
+    connection: Arc1Connection,
+    client: Client,
+    offered: ReadonlySet<string>,
+    signal: AbortSignal | undefined,
+  ) {
+    this.connection = connection;
     this.client = client;
     this.offered = offered;
     this.signal = signal;
@@ -300,11 +326,26 @@ class Arc1Session implements AbapSession {
     tool: string,
     input: Record<string, unknown>,
     timeout: number,
+    how: How = {},
   ): Promise<{ failed: boolean; text: string }> {
-    const result = await this.client.callTool({ name: tool, arguments: input }, undefined, {
-      timeout,
-      ...(this.signal ? { signal: this.signal } : {}),
-    });
+    const signal = how.stops ? this.signal : undefined;
+    const ask = () =>
+      this.client.callTool({ name: tool, arguments: input }, undefined, {
+        timeout,
+        ...(signal ? { signal } : {}),
+      });
+    let result: Awaited<ReturnType<typeof ask>>;
+    try {
+      result = await ask();
+    } catch (error) {
+      if (!how.again || signal?.aborted || !lostConnection(error)) throw error;
+      // ARC-1 was started anew, or something on the way dropped the connection. What was asked
+      // changes nothing, so it is asked once more on a new connection; after that the failure
+      // stands.
+      await this.client.close().catch(() => {});
+      this.client = (await connect(this.connection, signal)).client;
+      result = await ask();
+    }
     const parts = Array.isArray(result.content) ? result.content : [];
     return {
       failed: result.isError === true,
@@ -316,8 +357,8 @@ class Arc1Session implements AbapSession {
   }
 
   /** @throws When the system could not be asked. */
-  private async read(tool: string, input: Record<string, unknown>): Promise<string> {
-    const answer = await this.call(tool, input, READ_TIMEOUT_MS);
+  private async read(tool: string, input: Record<string, unknown>, how = READS): Promise<string> {
+    const answer = await this.call(tool, input, READ_TIMEOUT_MS, how);
     if (answer.failed) throw new Error(`${tool} failed: ${refusalOf(answer.text)}`);
     return answer.text;
   }
@@ -388,6 +429,7 @@ class Arc1Session implements AbapSession {
         ...(ref.type === 'CLAS' && part !== 'main' ? { include: part } : {}),
       },
       READ_TIMEOUT_MS,
+      READS,
     );
     if (answer.failed) {
       // Only a part that is not there has no source. A read that failed says nothing about it.
@@ -511,6 +553,7 @@ class Arc1Session implements AbapSession {
       'SAPRead',
       { type: 'TABL/DTT', name: table.name },
       READ_TIMEOUT_MS,
+      READS,
     );
     if (answer.failed) {
       if (saysNotFound(answer.text)) return null;
@@ -645,7 +688,7 @@ class Arc1Session implements AbapSession {
   }
 
   async request(id: string): Promise<TransportRequest | null> {
-    const answer = await this.call('SAPTransport', { action: 'get', id }, READ_TIMEOUT_MS);
+    const answer = await this.call('SAPTransport', { action: 'get', id }, READ_TIMEOUT_MS, READS);
     if (answer.failed) {
       if (saysNotFound(answer.text)) return null;
       throw new Error(`SAPTransport failed: ${refusalOf(answer.text)}`);
@@ -709,14 +752,27 @@ class Arc1Session implements AbapSession {
     }
     if (answer.failed) return { ok: false, message: refused(answer.text) };
     const id = /Created transport request:\s*([A-Z0-9]+)/i.exec(answer.text)?.[1];
-    const created = id ? await this.request(id) : null;
-    if (!created) {
+    if (!id) {
       return {
         ok: false,
         message: `ARC-1 answered in a form ECF does not know: ${said(answer.text)}`,
       };
     }
-    return { ok: true, request: created };
+    // The request exists from here on. Its number is returned whatever the read after it does:
+    // a caller that lost it would create another request the next time.
+    const created = await this.request(id).catch(() => null);
+    return {
+      ok: true,
+      request: created ?? {
+        id,
+        description: request.description,
+        owner: '',
+        modifiable: true,
+        target: null,
+        tasks: [],
+        objects: [],
+      },
+    };
   }
 
   async syntax(
@@ -728,11 +784,15 @@ class Arc1Session implements AbapSession {
     for (let start = 0; start < checkable.length; start += SYNTAX_BATCH) {
       const batch = checkable.slice(start, start + SYNTAX_BATCH);
       const answer = jsonOf(
-        await this.read('SAPDiagnose', {
-          action: 'syntax',
-          objects: batch.map((ref) => ({ type: ref.type, name: ref.name })),
-          version,
-        }),
+        await this.read(
+          'SAPDiagnose',
+          {
+            action: 'syntax',
+            objects: batch.map((ref) => ({ type: ref.type, name: ref.name })),
+            version,
+          },
+          CHECKS,
+        ),
       ) as Json;
       for (const result of list(answer.results)) {
         const findings: Finding[] = list(result.messages).map((message) => {
@@ -775,6 +835,7 @@ class Arc1Session implements AbapSession {
       'SAPDiagnose',
       { action: 'unittest', type: ref.type, name: ref.name, resultFormat: 'structured' },
       CHECK_TIMEOUT_MS,
+      CHECKS,
     );
     if (answer.failed)
       throw new Error(`The unit tests could not be run: ${refusalOf(answer.text)}`);
@@ -841,6 +902,7 @@ class Arc1Session implements AbapSession {
         ...(variant ? { variant } : {}),
       },
       CHECK_TIMEOUT_MS,
+      CHECKS,
     );
     if (answer.failed) throw new Error(`The ATC could not be run: ${refusalOf(answer.text)}`);
     const result = jsonOf(answer.text) as Json;
@@ -903,6 +965,6 @@ export class Arc1Deployment implements AbapSystemPort {
         `ARC-1 does not offer ECF the tools a deployment to the SAP system ${this.label} needs: ${missing.join(', ')}. Check the profile of ECF's deployment key at ARC-1.`,
       );
     }
-    return new Arc1Session(client, offered, signal);
+    return new Arc1Session(this.connection, client, offered, signal);
   }
 }

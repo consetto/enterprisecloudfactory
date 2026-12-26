@@ -21,18 +21,38 @@ import {
   workItemPort,
 } from '../ports.ts';
 import { cancelAgentJobs } from '../runner/generation.ts';
+import { retryStoppedSteps } from '../runs/steps.ts';
 import { handleTransitions } from '../runs/transitions.ts';
 import { queuedTask } from '../tasks.ts';
-import { connectProject, disconnectProject, ProjectError } from './projects.ts';
+import { connectProject, disconnectProject, NEW_BASELINE_NOTE, ProjectError } from './projects.ts';
 import { readAllProjects } from './reader.ts';
 
 const LOG = cds.log('reading');
 
-/** The overlap of reads, when the installation sets another one than the default. */
-function overlapMs(): number | undefined {
+/**
+ * The least overlap of reads, in seconds. A read asks for what changed after the newest change
+ * it has seen, a little further back: Cloud ALM shows a change some time after the moment it
+ * is stamped with, and without the step back such a change is never read.
+ */
+export const MIN_OVERLAP_SECONDS = 30;
+let warnedOfOverlap = false;
+
+/**
+ * The overlap of reads, when the installation sets another one than the default
+ * (`ecf.cloudAlm.overlapSeconds`). Less than the least is the least, with a warning.
+ */
+export function overlapMs(): number | undefined {
   const seconds = (cds.env as { ecf?: { cloudAlm?: { overlapSeconds?: number } } }).ecf?.cloudAlm
     ?.overlapSeconds;
-  return typeof seconds === 'number' && seconds >= 0 ? seconds * 1000 : undefined;
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return undefined;
+  if (seconds >= MIN_OVERLAP_SECONDS) return seconds * 1000;
+  if (!warnedOfOverlap) {
+    warnedOfOverlap = true;
+    LOG.warn(
+      `ecf.cloudAlm.overlapSeconds is ${seconds}: with less than ${MIN_OVERLAP_SECONDS} seconds a change that Cloud ALM shows late is missed. ECF reads with ${MIN_OVERLAP_SECONDS} seconds.`,
+    );
+  }
+  return MIN_OVERLAP_SECONDS * 1000;
 }
 
 export class AdminService extends cds.ApplicationService {
@@ -47,7 +67,12 @@ export class AdminService extends cds.ApplicationService {
       if (!port) return req.reject(503, 'No connection to Cloud ALM is configured.');
       try {
         const { projectId } = req.data as { projectId: string };
-        const project = await connectProject(port, projectId, req.user.id);
+        // In a transaction of its own, which ends here: the entry in the audit record holds the
+        // lock of the record, and nothing else could be recorded while Cloud ALM is asked for
+        // the team below.
+        const project = await cds.tx(() => connectProject(port, projectId, req.user.id));
+        // Said to who connects it: what changed while the project was not read starts no run.
+        if (project.newBaseline) req.info(NEW_BASELINE_NOTE);
         // Its team at once: until it is read, only system admins see the project.
         const team = await readTeam(port, project.ID);
         if ('problem' in team) {
@@ -59,6 +84,82 @@ export class AdminService extends cds.ApplicationService {
         return cds.ql.SELECT.one.from('AdminService.Projects').where({ ID: project.ID });
       } catch (error) {
         return refuse(req, error);
+      }
+    });
+
+    // What a person chooses from. A list that cannot be read is refused with the reason: the
+    // page lets the person type the name then.
+    this.on('cloudAlmProjects', async (req) => {
+      const port = workItemPort();
+      if (!port) return req.reject(503, 'No connection to Cloud ALM is configured.');
+      let projects: Awaited<ReturnType<typeof port.listProjects>>;
+      try {
+        projects = await port.listProjects();
+      } catch (error) {
+        LOG.warn('the projects of Cloud ALM could not be listed', {
+          reason: (error as Error).message,
+        });
+        return req.reject(502, `Cloud ALM did not give its projects: ${(error as Error).message}`);
+      }
+      const connected = new Set(
+        (
+          (await cds.ql.SELECT.from('ecf.Projects').columns('ID').where({ active: true })) as {
+            ID: string;
+          }[]
+        ).map((project) => project.ID),
+      );
+      return projects.map((project) => ({
+        id: project.id,
+        name: project.name,
+        connected: connected.has(project.id),
+      }));
+    });
+
+    this.on('repositories', async (req) => {
+      const provider = gitProvider();
+      if (!provider) return req.reject(503, 'No connection to a git provider is configured.');
+      try {
+        const { repositories, complete } = await provider.repositories();
+        return {
+          repositories: repositories
+            .map((repository) => ({
+              name: repository.name,
+              defaultBranch: repository.defaultBranch,
+              private: repository.private,
+            }))
+            .sort((a, b) => a.name.localeCompare(b.name, 'en')),
+          complete,
+        };
+      } catch (error) {
+        LOG.warn('the repositories of the git provider could not be listed', {
+          reason: (error as Error).message,
+        });
+        return req.reject(
+          502,
+          `${provider.label} did not give its repositories: ${(error as Error).message}`,
+        );
+      }
+    });
+
+    this.on('branches', async (req) => {
+      const provider = gitProvider();
+      if (!provider) return req.reject(503, 'No connection to a git provider is configured.');
+      const name = String((req.data as { repository?: string }).repository ?? '').trim();
+      if (name === '')
+        return req.reject(400, 'The repository whose branches are asked for is missing.');
+      try {
+        const { branches, complete } = await provider.repository(name).branches();
+        return {
+          branches: branches
+            .map((branch) => ({ name: branch.name, protected: branch.protected }))
+            .sort((a, b) => a.name.localeCompare(b.name, 'en')),
+          complete,
+        };
+      } catch (error) {
+        return req.reject(
+          502,
+          `${provider.label} did not give the branches of "${name}": ${(error as Error).message}`,
+        );
       }
     });
 
@@ -222,7 +323,21 @@ export class AdminService extends cds.ApplicationService {
       }
       return changed;
     });
-    this.on('allowAgents', (req) => setAgentsStopped(false, req.user.id));
+    this.on('allowAgents', async (req) => {
+      const changed = await setAgentsStopped(false, req.user.id);
+      // The steps the switch kept from starting are started again, also when the switch was
+      // lifted before: a step may have failed for it a moment after.
+      try {
+        const retried = await retryStoppedSteps();
+        if (retried > 0)
+          LOG.info('started the steps again that agents were stopped for', { retried });
+      } catch (error) {
+        LOG.warn('the steps that agents were stopped for could not be started again', {
+          reason: (error as Error).message,
+        });
+      }
+      return changed;
+    });
 
     this.on('access', 'Projects', (req) => accessOf((req.params as [{ ID: string }])[0].ID));
 

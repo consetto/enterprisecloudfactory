@@ -19,7 +19,6 @@ describe('the account an agent gives of its change', () => {
   it('is refused with the place of what is wrong', () => {
     const faults: [Record<string, unknown>, RegExp][] = [
       [{ summary: '' }, /summary is empty/],
-      [{ summary: 'x'.repeat(4001) }, /summary is longer/],
       [{ changedObjects: 'none' }, /changedObjects is not a list/],
       [{ changedObjects: [{ type: 'CLAS', name: 'Z', change: 'renamed' }] }, /change is none of/],
       [{ changedObjects: [{ type: 'CLAS', name: 'Z' }] }, /lacks "change"/],
@@ -34,6 +33,20 @@ describe('the account an agent gives of its change', () => {
       expect('fault' in read ? read.fault : 'accepted', JSON.stringify(change)).toMatch(expected);
     }
     expect(readCodeChange(null)).toEqual({ fault: 'The answer is not an object.' });
+  });
+
+  it('cuts a text that is too long: a change that was paid for is not lost for its account', () => {
+    const read = readCodeChange(
+      answer({
+        summary: 'x'.repeat(4001),
+        changedObjects: [{ type: 'Customizing activity '.repeat(8), name: 'Z', change: 'changed' }],
+      }),
+    );
+    if (!('change' in read)) throw new Error(read.fault);
+    expect(read.change.summary).toHaveLength(4000);
+    expect(read.change.changedObjects[0]?.type).toHaveLength(80);
+    expect(read.change.changedObjects[0]?.type.endsWith('…')).toBe(true);
+    expect(read.cut).toHaveLength(2);
   });
 
   it('has a schema that names every part the reader asks for', () => {

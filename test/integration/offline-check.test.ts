@@ -10,13 +10,12 @@ import {
   setTemplateSource,
   setWorkItemPort,
 } from '../../srv/ports.ts';
-import { readAllProjects } from '../../srv/reading/reader.ts';
 import { readRunnerJobs } from '../../srv/runner/generation.ts';
 import { handleTransitions } from '../../srv/runs/transitions.ts';
 import { SystemCheckExecutor } from '../../srv/systems/system-check.ts';
 import { FakeWorkItems } from './fake-work-items.ts';
 import { commitOf, MemoryGit, REPOSITORY } from './memory-git.ts';
-import { MemoryTemplates, until } from './stand-ins.ts';
+import { MemoryTemplates, readProjects, until } from './stand-ins.ts';
 import { as, backend } from './support.ts';
 
 const ABAPGIT =
@@ -161,7 +160,7 @@ async function run(
     fields: { title: 'Tax on an amount', status: 'CIPREQUINP', tags: [] },
   };
   port.put(item);
-  await readAllProjects(port);
+  await readProjects(port, projectId);
   await POST(
     '/odata/v4/template/activate',
     { project: projectId, template: 'offline' },
@@ -172,7 +171,7 @@ async function run(
     fields: { ...item.fields, tags: ['ecf-offline'] },
     changedAt: `2026-12-09T11:00:${String(counter % 60).padStart(2, '0')}.000000Z`,
   });
-  await readAllProjects(port);
+  await readProjects(port, projectId);
   await handleTransitions(port);
   const waiting = await runOf(item, 'failed');
   const number = 300 + counter;
@@ -430,6 +429,38 @@ describe('the unit tests of a commit, without a system', () => {
     expect(check?.summary).toContain(
       '**Not checked without a system** (shown, and not counted as passed)',
     );
+  });
+
+  it('are not shown as passed where none ran: code without tests, or tests that all need a system', async () => {
+    const without = await run(changed(), 'awaiting-step', { checks: 'unit-tests' });
+    const first = await jobOf(without.run.ID);
+    git.finish(first.pipelinerun as string, {
+      'result.json': testsOf(first.pipelinerun as string, []),
+    });
+    await readRunnerJobs(git);
+    await runOf(without.item, 'awaiting-decision');
+    expect((await kept(without.run.ID))[0].checks).toEqual([
+      {
+        check: 'unit-tests',
+        status: 'no-tests',
+        detail: '0 passed, 0 failed, 0 not run without a system, abaplint transpiler 2.14.15',
+      },
+    ]);
+
+    const needing = await run(changed(), 'awaiting-step', { checks: 'unit-tests' });
+    const second = await jobOf(needing.run.ID);
+    git.finish(second.pipelinerun as string, {
+      'result.json': testsOf(second.pipelinerun as string, [NOT_RUN]),
+    });
+    await readRunnerJobs(git);
+    await runOf(needing.item, 'awaiting-decision');
+    expect((await kept(needing.run.ID))[0].checks).toEqual([
+      {
+        check: 'unit-tests',
+        status: 'not-run',
+        detail: '0 passed, 0 failed, 1 not run without a system, abaplint transpiler 2.14.15',
+      },
+    ]);
   });
 
   it('stop the stage for a test that needs a system where the template says so', async () => {

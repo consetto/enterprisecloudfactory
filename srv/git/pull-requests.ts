@@ -17,6 +17,7 @@ import {
   type MappedAccount,
   openGate,
   type PullRequest,
+  personKey,
   pullRequestNaming,
   type RunState,
 } from '@ecf/core';
@@ -26,7 +27,7 @@ import { type Actor, applyRunEvent, ENGINE, inTransaction, type RunRow } from '.
 import { lacksPullRequest } from '../systems/system-check.ts';
 import { templateOfRevision } from '../templates/templates.ts';
 import { baseOf } from './own-changes.ts';
-import { GitError, mappedAccounts } from './repositories.ts';
+import { asksToWait, GitError, mappedAccounts } from './repositories.ts';
 
 const RUNS = 'ecf.Runs';
 const PROJECTS = 'ecf.Projects';
@@ -73,7 +74,8 @@ export async function readOpenPullRequests(
   }
   const repository = provider.repository(project.repository);
   const branch = project.branch ?? (await repository.info()).defaultBranch;
-  const { pulls } = await repository.openPullRequests(branch);
+  // Not those from a fork: a run cannot take one (see `attachPullRequest`), so none is offered.
+  const pulls = (await repository.openPullRequests(branch)).pulls.filter((pull) => !pull.fromFork);
   const readAt = new Date(now).toISOString();
   await cds.tx(async () => {
     // Written over what is there, so that two readings at the same time do not collide.
@@ -98,6 +100,14 @@ export async function readOpenPullRequests(
     }
   });
   openReadings().set(projectId, now);
+}
+
+/**
+ * Whether a pull request has ended without reaching the branch of the project: closed without a
+ * merge, or merged into another branch. Nothing more will be decided in it.
+ */
+export function hasEnded(pull: PullRequest, target: string): boolean {
+  return pull.state === 'closed' || (pull.state === 'merged' && pull.base.branch !== target);
 }
 
 interface LinkRow {
@@ -127,35 +137,48 @@ export async function attachPullRequest(
   const state = JSON.parse(run.state) as RunState;
   if (state.end) throw new GitError(409, 'The run has ended.');
   const existing = (await cds.tx(() =>
-    SELECT.one.from(LINKS).columns('number').where({ run_ID: runId }),
-  )) as { number: number } | undefined;
-  if (existing && existing.number !== number) {
-    throw new GitError(
-      409,
-      `The run already has the pull request ${existing.number}. A run has one pull request.`,
-    );
-  }
+    SELECT.one.from(LINKS).columns('number', 'repository').where({ run_ID: runId }),
+  )) as { number: number; repository: string } | undefined;
   const project = (await cds.tx(() => SELECT.one.from(PROJECTS).where({ ID: run.project_ID }))) as
     | { repository: string | null; branch: string | null }
     | undefined;
   if (!project?.repository) {
     throw new GitError(409, 'The project of the run has no repository connected.');
   }
-  const pull = await provider.repository(project.repository).pullRequest(number);
+  const repository = provider.repository(project.repository);
+  const target = project.branch ?? (await repository.info()).defaultBranch;
+  // A run has one pull request. One that has ended without reaching the branch of the project
+  // decides nothing any more: another may take its place.
+  let replaces: number | undefined;
+  if (existing && existing.number !== number) {
+    const before = await provider.repository(existing.repository).pullRequest(existing.number);
+    if (before && !hasEnded(before, target)) {
+      throw new GitError(
+        409,
+        `The run already has the pull request ${existing.number}. A run has one pull request.`,
+      );
+    }
+    replaces = existing.number;
+  }
+  const pull = await repository.pullRequest(number);
   if (!pull) throw new GitError(404, `${project.repository} has no pull request ${number}.`);
   if (pull.state !== 'open') throw new GitError(409, `The pull request ${number} is not open.`);
-  if (project.branch && pull.base.branch !== project.branch) {
+  if (pull.base.branch !== target) {
     throw new GitError(
       409,
-      `The pull request ${number} goes to ${pull.base.branch}, not to ${project.branch}.`,
+      `The pull request ${number} goes to ${pull.base.branch}, not to ${target}.`,
     );
   }
-  if (existing) return;
-  const base = await baseOf(
-    provider.repository(project.repository),
-    pull.base.branch,
-    pull.head.commit,
-  );
+  // ECF writes to the branch of the run's pull request, and cannot write to a fork: it would
+  // write to a branch of the same name in this repository, which is another branch.
+  if (pull.fromFork) {
+    throw new GitError(
+      409,
+      `The pull request ${number} comes from a fork. A run takes a pull request from a branch of ${project.repository} itself.`,
+    );
+  }
+  if (existing && replaces === undefined) return;
+  const base = await baseOf(repository, pull.base.branch, pull.head.commit);
   await cds.tx(async () => {
     await UPSERT.into(LINKS).entries({
       run_ID: runId,
@@ -170,6 +193,9 @@ export async function attachPullRequest(
       attachedBy: by.id,
       readAt: null,
       note: null,
+      waitsFor: null,
+      // The comment ECF keeps up to date was in the pull request before this one.
+      ...(replaces === undefined ? {} : { commentId: null }),
     });
     await recordAuditEvent({
       actor: by,
@@ -182,6 +208,7 @@ export async function attachPullRequest(
         commit: pull.head.commit,
         // ECF chose it because it names the work item; a person chose it otherwise.
         ...(named === undefined ? {} : { named }),
+        ...(replaces === undefined ? {} : { replaces }),
       },
     });
   });
@@ -221,7 +248,8 @@ export async function attachNamedPullRequest(
     if (!project?.repository) return undefined;
     const repository = provider.repository(project.repository);
     const branch = project.branch ?? (await repository.info()).defaultBranch;
-    pulls = (await repository.openPullRequests(branch)).pulls;
+    // One from a fork is not taken for a run, whatever it names.
+    pulls = (await repository.openPullRequests(branch)).pulls.filter((pull) => !pull.fromFork);
     open.set(run.project_ID, pulls);
   }
   const found = pullRequestNaming(pulls, run.displayId);
@@ -283,6 +311,8 @@ export async function attachNamedPullRequests(
         run: run.ID,
         error: (error as Error).message,
       });
+      // Asked to wait: the runs after this one would be told the same.
+      if (asksToWait(error)) break;
     }
   }
   return attached;
@@ -338,8 +368,10 @@ export async function readSettledPullRequests(
           .where({ run_ID: link.run_ID }),
       );
       read += 1;
-    } catch {
-      // The provider did not answer for this one; the next pass asks again.
+    } catch (error) {
+      // The provider did not answer for this one; the next pass asks again. Asked to wait, it
+      // would answer the others the same.
+      if (asksToWait(error)) break;
     }
   }
   return read;
@@ -355,11 +387,12 @@ async function ownWork(
   number: number,
   run: RunRow,
   accounts: ReadonlyMap<string, MappedAccount>,
-): Promise<{ persons: Map<string, string>; complete: boolean }> {
+): Promise<{ persons: Map<string, string>; complete: boolean; unattributed: number }> {
   const { SELECT } = cds.ql;
+  // By person as ECF compares persons: a mapping is typed by hand, a sign-in has its own case.
   const persons = new Map<string, string>();
   const add = (person: string | null | undefined, did: string) => {
-    if (person && !persons.has(person)) persons.set(person, did);
+    if (person && !persons.has(personKey(person))) persons.set(personKey(person), did);
   };
   const writers = await repository.writers(number);
   for (const account of writers.accounts) {
@@ -382,7 +415,7 @@ async function ownWork(
   }
   const { startedBy } = run as RunRow & { startedBy?: string };
   if (startedBy && startedBy !== 'transition') add(startedBy, 'started the run');
-  return { persons, complete: writers.complete };
+  return { persons, complete: writers.complete, unattributed: writers.unattributed ?? 0 };
 }
 
 export async function readPullRequests(
@@ -412,7 +445,8 @@ export async function readPullRequests(
       if (!run || run.status === 'completed' || run.status === 'stopped') continue;
       const state = JSON.parse(run.state) as RunState;
       const template = await templateOfRevision(run.revision_ID);
-      const approval = openGate(template, state)?.approval;
+      const gate = openGate(template, state);
+      const approval = gate?.approval;
       const decides = approval?.channel === 'pull-request' ? approval : undefined;
       // A run that neither has a review to keep valid nor waits for the pull request needs no call.
       if (link.reviewedCommit === null && !decides) continue;
@@ -421,14 +455,15 @@ export async function readPullRequests(
       const pull = await repository.pullRequest(link.number);
       if (!pull) continue;
       result.read += 1;
-      const note = async (text: string | null) =>
+      const note = async (text: string | null, waitsFor: 'approval' | 'merge' | null = null) =>
         cds.tx(() =>
           UPDATE.entity(LINKS)
             .set({
               state: pull.state,
               headCommit: pull.head.commit,
               readAt: new Date().toISOString(),
-              note: text,
+              note: text?.slice(0, 500) ?? null,
+              waitsFor,
             })
             .where({ run_ID: link.run_ID }),
         );
@@ -447,24 +482,19 @@ export async function readPullRequests(
           continue;
         }
       }
-      if (!decides) {
+      if (!gate || !decides) {
         await note(null);
         continue;
       }
 
-      const reviews = await repository.reviews(link.number);
+      const read = await repository.reviewsOf(link.number);
+      const { reviews } = read;
       // Whose own work the change is matters once somebody approved it; until then it is not asked.
       const strict = decides.separation !== 'author';
       const own =
         strict && reviews.some((review) => review.state === 'approved')
           ? await ownWork(repository, link.number, run, accounts)
           : undefined;
-      if (own && !own.complete) {
-        await note(
-          'The pull request has more commits than the provider lists, so ECF cannot tell who wrote them all. An approval does not count until it can.',
-        );
-        continue;
-      }
       const project = (await cds.tx(() =>
         SELECT.one.from(PROJECTS).columns('branch').where({ ID: run.project_ID }),
       )) as { branch: string | null } | undefined;
@@ -474,12 +504,69 @@ export async function readPullRequests(
         accounts,
         role: decides.by,
         count: decides.count ?? 1,
-        ...(project?.branch ? { target: project.branch } : {}),
+        // Always said: a pull request that goes elsewhere decides nothing, whoever approved it.
+        target: project?.branch ?? (await repository.info()).defaultBranch,
         ...(own ? { own: own.persons } : {}),
       });
-      if (verdict.outcome === 'waiting') {
-        await note(verdict.reason);
+      // A pull request that has ended is judged by that alone. Everything else is judged by
+      // its reviews, and decides nothing while ECF does not know them all.
+      const ended = verdict.outcome === 'rejected' && verdict.asks === undefined;
+      if (!read.complete && !ended) {
+        await note(
+          'The pull request has more reviews than ECF reads, so ECF cannot tell what every reviewer said last, and decides nothing. A new pull request for the branch starts afresh.',
+        );
         continue;
+      }
+      // Whether an approval counts depends on who wrote the change. A request for changes does not.
+      if (own && verdict.outcome !== 'rejected') {
+        if (!own.complete) {
+          await note(
+            'The pull request has more commits than the provider lists, so ECF cannot tell who wrote them all. An approval does not count until it can.',
+            'approval',
+          );
+          continue;
+        }
+        if (own.unattributed > 0) {
+          await note(
+            `${own.unattributed} ${own.unattributed === 1 ? 'commit of the pull request names' : 'commits of the pull request name'} no account of ${provider.label}, so ECF cannot tell who wrote ${own.unattributed === 1 ? 'it' : 'them'}. An approval does not count until every commit names an account, or the template says "separation: author" for this approval.`,
+            'approval',
+          );
+          continue;
+        }
+      }
+      if (verdict.outcome === 'waiting') {
+        await note(verdict.reason, verdict.awaits ?? null);
+        continue;
+      }
+      if (verdict.outcome === 'rejected') {
+        // A rejection that sends the run back is acted on once for its commit. A run that came
+        // back to the gate with the same commit, because nothing was changed, waits for
+        // people: taking the rejection again would send it round until its rounds are used up.
+        const way =
+          (verdict.asks === 'changes' ? gate.onChangeRequest : undefined) ??
+          gate.onReject ??
+          'stop';
+        const taken =
+          way === 'stop'
+            ? undefined
+            : ((await cds.tx(() =>
+                SELECT.one.from('ecf.Decisions').columns('ID').where({
+                  run_ID: run.ID,
+                  stage: state.stage,
+                  channel: 'pull-request',
+                  outcome: 'rejected',
+                  revision: verdict.revision,
+                }),
+              )) as { ID: string } | undefined);
+        if (taken) {
+          const commit = verdict.revision.slice(0, 10);
+          await note(
+            verdict.asks === 'changes'
+              ? `Changes were requested for the commit ${commit}, and the run went back for them once. It waits for another commit, for an approval by the reviewer who asked, for the request to be dismissed, or for the merge.`
+              : `${verdict.reason} The run went back for that once, with the commit ${commit}. It waits for a pull request that is open: this one opened again, or another one attached.`,
+          );
+          continue;
+        }
       }
       if (verdict.outcome === 'approved' && unreviewed) {
         await note(
@@ -499,6 +586,7 @@ export async function readPullRequests(
             stage: state.stage,
             round: state.rounds[state.stage] ?? 0,
             outcome: verdict.outcome,
+            ...(verdict.outcome === 'rejected' && verdict.asks ? { asks: verdict.asks } : {}),
             by: verdict.outcome === 'approved' ? verdict.by.join(', ') : verdict.by,
             channel: 'pull-request',
           },
@@ -559,6 +647,9 @@ export async function readPullRequests(
         number: link.number,
         error: (error as Error).message,
       });
+      // The provider asks to wait: it would answer the same for every pull request after
+      // this one, and counts each call against ECF. The next reading goes on.
+      if (asksToWait(error)) break;
     }
   }
   return result;

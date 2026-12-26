@@ -12,7 +12,7 @@
       <MessageStrip
         id="adminNotAllowed"
         class="sapUiSmallMargin"
-        type="Information"
+        type="{= ${admin>/incomplete} ? 'Warning' : 'Information' }"
         showIcon="true"
         text="{admin>/state}"
         visible="{= !!${admin>/state} }"
@@ -42,11 +42,11 @@
           <columns>
             <Column id="colProject"><Text id="hProject" text="{i18n>project}" /></Column>
             <Column id="colRepository" visible="{admin>/isAdmin}"><Text id="hRepository" text="{i18n>adminRepository}" /></Column>
-            <Column id="colSystems" visible="{admin>/isAdmin}"><Text id="hSystems" text="{i18n>adminSystems}" /></Column>
-            <Column id="colTemplate" visible="{admin>/isOwner}"><Text id="hTemplate" text="{i18n>adminTemplate}" /></Column>
-            <Column id="colReading" visible="{admin>/isAdmin}"><Text id="hReading" text="{i18n>adminReading}" /></Column>
-            <Column id="colAccess" visible="{admin>/isAdmin}"><Text id="hAccess" text="{i18n>adminAccess}" /></Column>
-            <Column id="colActions" hAlign="End" width="3rem"><Text id="hActions" text="" /></Column>
+            <Column id="colSystems" visible="{admin>/isAdmin}" minScreenWidth="Tablet" demandPopin="true"><Text id="hSystems" text="{i18n>adminSystems}" /></Column>
+            <Column id="colTemplate" visible="{admin>/isOwner}" minScreenWidth="Tablet" demandPopin="true"><Text id="hTemplate" text="{i18n>adminTemplate}" /></Column>
+            <Column id="colReading" visible="{admin>/isAdmin}" minScreenWidth="Desktop" demandPopin="true"><Text id="hReading" text="{i18n>adminReading}" /></Column>
+            <Column id="colAccess" visible="{admin>/isAdmin}" minScreenWidth="Desktop" demandPopin="true"><Text id="hAccess" text="{i18n>adminAccess}" /></Column>
+            <Column id="colActions" hAlign="End" width="3rem"><core:InvisibleText id="hActions" text="{i18n>adminActions}" /></Column>
           </columns>
           <items>
             <ColumnListItem id="projectRow" vAlign="Middle">
@@ -105,8 +105,8 @@
             <Column id="colLogin"><Text id="hLogin" text="{i18n>adminLogin}" /></Column>
             <Column id="colPerson"><Text id="hPerson" text="{i18n>adminPerson}" /></Column>
             <Column id="colRoles"><Text id="hRoles" text="{i18n>adminRoles}" /></Column>
-            <Column id="colMapped"><Text id="hMapped" text="{i18n>adminMapped}" /></Column>
-            <Column id="colAccountActions" hAlign="End" width="3rem"><Text id="hAccountActions" text="" /></Column>
+            <Column id="colMapped" minScreenWidth="Tablet" demandPopin="true"><Text id="hMapped" text="{i18n>adminMapped}" /></Column>
+            <Column id="colAccountActions" hAlign="End" width="3rem"><core:InvisibleText id="hAccountActions" text="{i18n>adminActions}" /></Column>
           </columns>
           <items>
             <ColumnListItem id="accountRow" vAlign="Middle">
@@ -166,7 +166,7 @@
           <columns>
             <Column id="colConnection"><Text id="hConnection" text="{i18n>adminConnection}" /></Column>
             <Column id="colConnectionState"><Text id="hConnectionState" text="{i18n>adminConnectionState}" /></Column>
-            <Column id="colConnectionDetail"><Text id="hConnectionDetail" text="{i18n>adminConnectionDetail}" /></Column>
+            <Column id="colConnectionDetail" minScreenWidth="Tablet" demandPopin="true"><Text id="hConnectionDetail" text="{i18n>adminConnectionDetail}" /></Column>
           </columns>
           <items>
             <ColumnListItem id="connectionRow" vAlign="Middle">
@@ -196,7 +196,7 @@
             <Column id="colQueueWhat"><Text id="hQueueWhat" text="{i18n>adminQueueWhat}" /></Column>
             <Column id="colQueueDue"><Text id="hQueueDue" text="{i18n>adminQueueDue}" /></Column>
             <Column id="colQueueState"><Text id="hQueueState" text="{i18n>adminQueueState}" /></Column>
-            <Column id="colQueueError"><Text id="hQueueError" text="{i18n>adminQueueError}" /></Column>
+            <Column id="colQueueError" minScreenWidth="Tablet" demandPopin="true"><Text id="hQueueError" text="{i18n>adminQueueError}" /></Column>
           </columns>
           <items>
             <ColumnListItem id="queueRow" vAlign="Middle">

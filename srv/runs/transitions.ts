@@ -193,9 +193,48 @@ export interface TransitionsHandled {
   failed: number;
 }
 
+/** How often looking at a transition may fail before it is given up. */
+const MAX_ATTEMPTS = 10;
+
+/**
+ * Counts a failure on a transition, and gives the transition up when it has failed every time:
+ * it is noted as ignored, with the error as the reason. One that can never be handled, for a
+ * value nobody can read or a version of a template that is gone, would otherwise be tried every
+ * minute for good, with an error in the log each time.
+ *
+ * @returns Whether the transition was given up.
+ */
+async function countFailure(id: string, error: unknown): Promise<boolean> {
+  const { SELECT, UPDATE } = cds.ql;
+  return cds.tx(async () => {
+    const row = (await SELECT.one
+      .from(TRANSITIONS)
+      .columns('attempts', 'handledAt')
+      .where({ ID: id })
+      .forUpdate()) as { attempts: number | null; handledAt: string | null } | undefined;
+    if (!row || row.handledAt !== null) return false;
+    const attempts = (row.attempts ?? 0) + 1;
+    if (attempts < MAX_ATTEMPTS) {
+      await UPDATE.entity(TRANSITIONS).set({ attempts }).where({ ID: id });
+      return false;
+    }
+    const message = (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ');
+    await UPDATE.entity(TRANSITIONS)
+      .set({
+        attempts,
+        handledAt: new Date().toISOString(),
+        outcome: 'ignored',
+        reason: `Given up after ${attempts} attempts. The last error: ${message}`.slice(0, 255),
+      })
+      .where({ ID: id });
+    return true;
+  });
+}
+
 /**
  * Looks at the transitions nobody has looked at yet, oldest first. Each one is handled in a
- * transaction of its own; one that fails stays for the next time and holds up no other.
+ * transaction of its own; one that fails stays for the next time and holds up no other. One
+ * that has failed ten times is given up.
  */
 export async function handleTransitions(
   port: WorkItemPort,
@@ -218,9 +257,37 @@ export async function handleTransitions(
     } catch (error) {
       result.failed += 1;
       LOG.error('handling a transition failed', { transition: ID, error });
+      try {
+        if (await countFailure(ID, error)) {
+          LOG.error('a transition failed every time and is given up', {
+            transition: ID,
+            attempts: MAX_ATTEMPTS,
+          });
+        }
+      } catch {
+        // The database is what failed: nothing is counted, and the transition stays.
+      }
     }
   }
   return result;
+}
+
+/**
+ * The approval in Cloud ALM that holds a rejection of this work item already: a run would do
+ * the work of its stage, with what it costs, and stop when the gate opens (CALM-13).
+ */
+function rejectedAlready(
+  template: Template,
+  fields: WorkItemFields,
+): { stage: string; field: string; value: string } | undefined {
+  for (const stage of template.stages) {
+    const approval = stage.gate?.approval;
+    if (approval?.channel !== 'cloud-alm' || approval.rejected === undefined) continue;
+    if (hasValue(fields[approval.field], approval.rejected)) {
+      return { stage: stage.id, field: approval.field, value: approval.rejected };
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -233,6 +300,9 @@ export async function startRunFor(
   workItemId: string,
   person: Actor,
 ): Promise<string> {
+  // The work item as Cloud ALM holds it now, read before the work item is locked: what ECF
+  // stored can be a minute old. Where Cloud ALM does not answer, what is stored counts.
+  const now = await port.readDetail({ kind, id: workItemId }).catch(() => undefined);
   return inTransaction(async () => {
     const item = await lockWorkItem(kind, workItemId);
     if (!item) {
@@ -240,6 +310,16 @@ export async function startRunFor(
     }
     const active = await activeTemplate(port, item);
     if (!active) throw new RunError(409, 'No template is active for this work item.');
+    const rejected = rejectedAlready(
+      active.template,
+      now?.item.fields ?? (JSON.parse(item.fields) as WorkItemFields),
+    );
+    if (rejected) {
+      throw new RunError(
+        409,
+        `The work item is rejected in Cloud ALM (${rejected.field} is ${rejected.value}): a run would stop at the approval of its stage "${rejected.stage}". Take the rejection back in Cloud ALM, then start the run.`,
+      );
+    }
     const runs = await activeRuns(kind, workItemId);
     if (runs.some((run) => run.activeKey === runKey(active.template.id, kind, workItemId))) {
       throw new RunError(409, 'A run is already active for this work item.');

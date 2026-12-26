@@ -35,6 +35,10 @@ const url =
 const apiKey = process.env[`ECF_ARC1_DEPLOY_KEY_${systemName}`];
 const configured = Boolean(systemName && devclass && url && apiKey);
 if (!configured) {
+  // Where the contract tests are asked for, as before a release, skipping them is a failure.
+  if (process.env.ECF_CONTRACT_REQUIRED === '1') {
+    throw new Error('ECF_CONTRACT_REQUIRED is set, and no SAP system behind ARC-1 is configured.');
+  }
   console.warn(
     'Contract tests of the deployment through ARC-1 are SKIPPED: no system is configured.',
   );

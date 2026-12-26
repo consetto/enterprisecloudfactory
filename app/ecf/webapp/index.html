@@ -10,6 +10,7 @@
     <script
       id="sap-ui-bootstrap"
       src="https://ui5.sap.com/1.148.13/resources/sap-ui-core.js"
+      data-sap-ui-libs="sap.m,sap.ui.layout,sap.fe.core,sap.fe.templates,sap.fe.macros"
       data-sap-ui-resource-roots='{"ecf.ui": "./"}'
       data-sap-ui-on-init="module:ecf/ui/shell/init"
       data-sap-ui-compat-version="edge"
@@ -17,6 +18,8 @@
       data-sap-ui-frame-options="deny"
       data-sap-ui-flexibility-services="[]"
     ></script>
+    <!-- The modules of ECF in one file, there before the frame of the page starts. -->
+    <script src="Component-preload.js"></script>
   </head>
   <body class="sapUiBody sapUiSizeCompact" id="content"></body>
 </html>

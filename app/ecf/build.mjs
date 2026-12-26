@@ -53,11 +53,13 @@ for (const path of files(source)) {
     sourceMaps: false,
   });
   writeFileSync(target.replace(/\.ts$/, '.js'), `${result.code}\n`);
-  // The frame of the page is loaded before the component and is not part of its bundle.
-  if (!name.startsWith('shell/'))
-    bundled(name.replace(/\.ts$/, '.js'), `function(){${result.code}\n}`);
+  // The frame of the page too: the page loads the bundle itself, before the frame starts, so
+  // that the frame and what it needs come in one file and not one by one.
+  bundled(name.replace(/\.ts$/, '.js'), `function(){${result.code}\n}`);
   modules += 1;
 }
+// The bundle names itself: UI5 asks for it when it creates the component, and finds it loaded.
+bundled('Component-preload.js', 'function(){}');
 writeFileSync(
   join(out, 'Component-preload.js'),
   `//@ui5-bundle ecf/ui/Component-preload.js\nsap.ui.require.preload({\n${bundle.join(',\n')}\n});\n`,

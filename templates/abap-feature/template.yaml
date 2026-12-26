@@ -21,8 +21,9 @@
 # agents write there.
 #
 # What the installation needs: a key for the Claude API; the GitHub App with the repository of
-# the project; the two pipelines ECF delivers on the default branch of the repository, with a
-# model key as a secret; the manifest .ecf/manifest.yaml on the governing branch; the development
+# the project; the pipelines ECF delivers on the default branch of the repository, two for the
+# agent and two for the unit tests, with a model key as a secret of the environment "ecf-agent"
+# of the repository; the manifest .ecf/manifest.yaml on the governing branch; the development
 # system of the project, named by a system admin. Adapt the files next to this one to your
 # project.
 schema: ecf/template/v1
@@ -70,6 +71,8 @@ stages:
   - id: design
     name: Technical design
     accountable: { from: assignee, role: Developer }
+    # How often a design is drafted at most: once, and twice more for reviews that ask for changes.
+    maxRounds: 3
     steps:
       - id: draft
         name: Draft the design
@@ -88,11 +91,15 @@ stages:
         # Where the design file goes. The step may write this file and no other.
         artifact: { store: git, path: "docs/design/{workItem.displayId}.md" }
         limits: { time: 20m, cost: 4.00, turns: 20 }
-    # Merging the pull request of the design approves it. Reviewers comment on its lines or
-    # change the file there first. Closing it without a merge stops the run.
+    # Merging the pull request of the design approves it, with the approval of a reviewer.
+    # Reviewers comment on its lines or change the file there first. A review that requests
+    # changes sends the design back to the agent, which reworks it from what the reviewers wrote
+    # in their reviews; without this line it would stop the run. Closing the pull request
+    # without a merge stops the run.
     gate:
       approval: { channel: pull-request, by: Reviewer, count: 1 }
       onReject: stop
+      onChangeRequest: { returnTo: design }
       timeLimit: 14d
 
   # The feature in Cloud ALM the run works for: transport requests and deployments hang on
@@ -184,9 +191,18 @@ stages:
     # An approval counts from a reviewer whose own work the change is not: not from who opened
     # the pull request, wrote one of its commits, started a stage of this run or answers for one.
     # For a team too small for that, add "separation: author" to the approval.
+    #
+    # A review that requests changes sends the code back to the agent that wrote it, with what
+    # the reviewers wrote in their reviews; the new commit is reviewed and checked again before
+    # people are asked. Without that line it would stop the run. A review that asks for changes
+    # needs words: the agent works from them. Where the agent changes nothing, it says so in the
+    # pull request, and the run waits here for a person to change the code or to approve.
+    # "maxRounds" of the implementation bounds how often the code goes back. Closing the pull
+    # request without a merge stops the run.
     gate:
       approval: { channel: pull-request, by: Reviewer, count: 1 }
       onReject: stop
+      onChangeRequest: { returnTo: implementation }
       timeLimit: 14d
 
   # The approved code goes into the development system: only the commit that people approved and

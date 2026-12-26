@@ -6,6 +6,7 @@
 import type { Stage, Step, StepExecutor, StepRequest, StepResult } from '@ecf/core';
 import { CODE_REVIEW, type CodeReviewExecutor } from './code-review.ts';
 import { DESIGN, type DesignExecutor } from './design.ts';
+import { KeptUnreadable } from './material.ts';
 import type { RequirementReviewExecutor } from './requirement-review.ts';
 import { TRANSPORT_REVIEW, type TransportReviewExecutor } from './transport-review.ts';
 
@@ -40,7 +41,14 @@ export class BackendAgents implements StepExecutor {
     return this.of(step).problems(step, stage);
   }
 
-  execute(request: StepRequest): Promise<StepResult | 'accepted'> {
-    return this.of(request.step).execute(request);
+  async execute(request: StepRequest): Promise<StepResult | 'accepted'> {
+    try {
+      return await this.of(request.step).execute(request);
+    } catch (error) {
+      // What ECF kept of earlier work cannot be read: the step fails with what that is, in
+      // place of an error of the parser that names no cause.
+      if (error instanceof KeptUnreadable) return { outcome: 'failed', reason: error.message };
+      throw error;
+    }
   }
 }

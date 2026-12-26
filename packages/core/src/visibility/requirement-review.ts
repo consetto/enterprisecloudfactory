@@ -59,10 +59,12 @@ export interface ReviewEntryContext {
 
 /**
  * The line by which ECF finds its entry again, to change it in place and never write it twice
- * (VIS-08, CALM-11).
+ * (VIS-08, CALM-11). It ends with a full stop, which no id of a stage holds: the mark of the
+ * stage "review" is then no part of the mark of a stage "review-2", and looking for the one
+ * does not find the entry of the other.
  */
 export function entryMark(runId: string, stage: string): string {
-  return `ECF run ${runId}, stage ${stage}`;
+  return `ECF run ${runId}, stage ${stage}.`;
 }
 
 const paragraph = (label: string, text: string) =>
@@ -131,4 +133,49 @@ export function renderReviewEntry(review: RequirementReview, context: ReviewEntr
       : `<p><a href="${escapeHtml(context.runUrl)}">Open the run in ECF</a> · ${mark}</p>`,
   );
   return parts.filter((part) => part !== '').join('');
+}
+
+/**
+ * What a developer can do about a review the model declined, in one sentence: for the run, and
+ * for the entry on the requirement.
+ */
+export const AFTER_DECLINED =
+  'Asking again may be answered, and costs again. Otherwise a person reviews the requirement, and a developer cancels the run.';
+
+/**
+ * The entry for a requirement no model would review. It is written where the review would be,
+ * so that who asked for the review learns that there is none, and a review that follows takes
+ * its place. It names no reason: the model gives none beyond a category, which is no judgement
+ * of the requirement and would read as one.
+ */
+export function renderDeclinedEntry(
+  context: Pick<ReviewEntryContext, 'runId' | 'stage' | 'runUrl'> & {
+    readonly agent: { readonly product: string };
+    /**
+     * Whether the entry takes the place of a review this stage wrote before, for the
+     * requirement as it was then. The reader is told that there was one and where it is.
+     */
+    readonly replacesReview?: boolean;
+  },
+): string {
+  const mark = escapeHtml(entryMark(context.runId, context.stage));
+  return [
+    '<p><strong>Requirement review by ECF</strong> · not made</p>',
+    paragraph(
+      'No review:',
+      `The AI model (${context.agent.product}) declined to review this requirement and gave no reason. This is no judgement of the requirement.`,
+    ),
+    context.replacesReview
+      ? paragraph(
+          'Earlier review:',
+          'A review that ECF made of this requirement as it was before stood here. It does not hold for the requirement as it is now, and is kept with the run in ECF.',
+        )
+      : '',
+    paragraph('Next:', `${AFTER_DECLINED} Nothing is decided by this entry.`),
+    context.runUrl === undefined
+      ? `<p>${mark}</p>`
+      : `<p><a href="${escapeHtml(context.runUrl)}">Open the run in ECF</a> · ${mark}</p>`,
+  ]
+    .filter((part) => part !== '')
+    .join('');
 }

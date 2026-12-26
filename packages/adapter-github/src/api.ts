@@ -10,7 +10,9 @@
  *     that writes is repeated only when GitHub did not take it: it answered with a rate limit,
  *     or no connection came about. A write that may have been carried out is never repeated.
  *   - A rate limit is waited for as long as GitHub says, up to a minute. Beyond that the call
- *     fails and says when to come again.
+ *     fails and says when to come again. Until then no call with that token goes out at all:
+ *     GitHub blocks a client that keeps calling while it is asked to wait.
+ *   - A token GitHub no longer takes is replaced once, and the call made again.
  *   - Writes go out one after the other, with a pause between them, as GitHub asks of clients
  *     that write: many writes at once bring the rate limit down on the whole installation.
  *   - What a reading call returned is kept with the mark GitHub gave it, and the next call for
@@ -62,10 +64,17 @@ export class GitHubError extends Error {
     this.retryAfter = retryAfter;
   }
 
-  /** GitHub gave no answer at all: it was not reached, or took too long. */
-  static unanswered(status: 503 | 504, message: string): GitHubError {
+  /** GitHub gave no answer ECF can use: it was not reached, took too long, or sent no JSON. */
+  static unanswered(status: 502 | 503 | 504, message: string): GitHubError {
     const error = new GitHubError(status, '');
     error.message = message;
+    return error;
+  }
+
+  /** GitHub asked to wait, and ECF does: the call was not made. */
+  static waiting(seconds: number): GitHubError {
+    const error = new GitHubError(429, '', seconds);
+    error.message = `GitHub asked ECF to wait: its rate limit is reached. ECF calls again in ${seconds} seconds.`;
     return error;
   }
 }
@@ -91,6 +100,18 @@ export interface Call {
   readonly signal?: AbortSignal;
   /** For a write that creates nothing in a repository, such as asking for a token: not paced. */
   readonly unpaced?: boolean;
+  /**
+   * Gives another token when GitHub no longer takes this one, as after the App was installed
+   * anew. The call is then made once more.
+   *
+   * @param refused The token GitHub did not take.
+   */
+  readonly renew?: (refused: string) => Promise<string>;
+  /**
+   * Whose answer this is, where the address does not say: one address answers differently for
+   * each installation of the App. Answers are kept by address and by this.
+   */
+  readonly whose?: string;
 }
 
 export interface Answer<T> {
@@ -98,12 +119,14 @@ export interface Answer<T> {
   readonly body: T;
   /** The address of the next page of a list, when there is one. */
   readonly next: string | undefined;
+  /** The address of the last page of a list, when GitHub names one. */
+  readonly last: string | undefined;
 }
 
-const nextOf = (link: string | null): string | undefined =>
+const linked = (link: string | null, relation: 'next' | 'last'): string | undefined =>
   link
     ?.split(',')
-    .map((part) => /<([^>]+)>;\s*rel="next"/.exec(part)?.[1])
+    .map((part) => new RegExp(`<([^>]+)>;\\s*rel="${relation}"`).exec(part)?.[1])
     .find((address) => address !== undefined);
 
 /** A path of the interface from its segments, each written safely. */
@@ -139,12 +162,23 @@ export class Api {
   private readonly downloadLimitBytes: number;
   /** The writes that wait for their turn end here. */
   private writes: Promise<void> = Promise.resolve();
+  /** The large readings that wait for their turn end here. */
+  private large: Promise<void> = Promise.resolve();
   private lastWrite = Number.NEGATIVE_INFINITY;
   /** Answers of reading calls by address, each with the mark GitHub gave it. Oldest first. */
   private readonly answers = new Map<
     string,
-    { etag: string; text: string; next: string | undefined }
+    {
+      etag: string;
+      text: string;
+      next: string | undefined;
+      last: string | undefined;
+      /** A page of a list that is full and the last one: the next entry opens a page after it. */
+      fullLastPage: boolean;
+    }
   >();
+  /** Until when GitHub asked not to be called, by the token it said so to. */
+  private readonly blocked = new Map<string, number>();
 
   constructor(base: string, fetcher: Fetch, options: ApiOptions = {}) {
     this.base = base.replace(/\/+$/, '');
@@ -164,9 +198,33 @@ export class Api {
 
   private address(target: string, query?: Call['query']): string {
     const url = new URL(/^https?:/.test(target) ? target : `${this.base}${target}`);
+    // A token travels with the call: the address of a next page is followed at GitHub only.
+    if (url.origin !== new URL(this.base).origin) {
+      throw new Error(
+        `GitHub named an address that is not its own, ${url.origin}. ECF does not call it.`,
+      );
+    }
     for (const [name, value] of Object.entries(query ?? {}))
       url.searchParams.set(name, String(value));
     return url.toString();
+  }
+
+  /**
+   * Carries work out when the work given here before it is done, whether that ended well or
+   * not: for readings that hold much in memory, of which two at once are too much.
+   */
+  async oneAtATime<T>(work: () => Promise<T>): Promise<T> {
+    const before = this.large;
+    let done: () => void = () => undefined;
+    this.large = new Promise<void>((resolve) => {
+      done = resolve;
+    });
+    await before;
+    try {
+      return await work();
+    } finally {
+      done();
+    }
   }
 
   /** Carries a write out when the writes before it are done, and no sooner than the pause allows. */
@@ -187,15 +245,34 @@ export class Api {
     }
   }
 
+  /** How long calls with this token are still held back, in milliseconds. None: zero. */
+  private heldBack(token: string): number {
+    const until = this.blocked.get(token);
+    if (until === undefined) return 0;
+    const left = until - this.now();
+    if (left <= 0) this.blocked.delete(token);
+    return Math.max(0, left);
+  }
+
+  /** GitHub asked to wait: no call with this token goes out before the time it named. */
+  private holdBack(token: string, ms: number): void {
+    const now = this.now();
+    for (const [held, until] of this.blocked) if (until <= now) this.blocked.delete(held);
+    this.blocked.set(token, Math.max(this.blocked.get(token) ?? 0, now + ms));
+  }
+
   /**
    * How long GitHub asks to wait before the call is made again, in milliseconds: for a rate
    * limit as it says, for a reading call also when it is unwell. Nothing when the answer is
    * the answer.
+   *
+   * @param token The token of the call: a rate limit holds back every call with it.
    */
   private async waitAsked(
     response: Response,
     reads: boolean,
     attempt: number,
+    token: string,
   ): Promise<number | 'too-long' | undefined> {
     const { status, headers } = response;
     if (status === 429 || status === 403) {
@@ -215,6 +292,7 @@ export class Api {
         if (/rate limit/i.test(said)) wait = LONGEST_WAIT_MS;
       }
       if (wait === undefined) return undefined;
+      this.holdBack(token, wait);
       return wait <= LONGEST_WAIT_MS ? wait : 'too-long';
     }
     // Unwell. Repeating is safe for a call that only reads.
@@ -231,12 +309,16 @@ export class Api {
   ): Promise<Response> {
     const method = call.method ?? 'GET';
     const reads = method === 'GET';
+    let token = call.token;
+    // Whether this call waited as GitHub asked: then it is its turn, whatever others were told.
+    let waited = false;
+    let renewed = false;
     const once = () =>
       this.fetch(this.address(target, call.query), {
         method,
         headers: {
           Accept: accept,
-          Authorization: `Bearer ${call.token}`,
+          Authorization: `Bearer ${token}`,
           'User-Agent': USER_AGENT,
           'X-GitHub-Api-Version': API_VERSION,
           ...(unlessMarked === undefined ? {} : { 'If-None-Match': unlessMarked }),
@@ -250,6 +332,9 @@ export class Api {
       });
     for (let attempt = 1; ; attempt += 1) {
       let response: Response;
+      // GitHub asked to wait: a call that goes out all the same counts against ECF.
+      const held = waited ? 0 : this.heldBack(token);
+      if (held > 0) throw GitHubError.waiting(Math.ceil(held / 1000));
       try {
         response = reads || call.unpaced ? await once() : await this.inTurn(once);
       } catch (error) {
@@ -263,10 +348,19 @@ export class Api {
         }
         throw Api.unanswered(error, timeoutMs);
       }
-      const wait = await this.waitAsked(response, reads, attempt);
+      // The token is no longer taken: nothing was carried out, so another one may try, once.
+      if (response.status === 401 && call.renew && !renewed) {
+        renewed = true;
+        await response.body?.cancel();
+        token = await call.renew(token);
+        attempt -= 1;
+        continue;
+      }
+      const wait = await this.waitAsked(response, reads, attempt, token);
       if (typeof wait === 'number' && attempt < ATTEMPTS) {
         await response.body?.cancel();
         await this.pause(wait);
+        waited = true;
         continue;
       }
       return response;
@@ -300,7 +394,8 @@ export class Api {
     }
   }
 
-  private static async failure(response: Response): Promise<GitHubError> {
+  /** @param token The token of the call, to say how long calls with it are held back. */
+  private async failure(response: Response, token: string): Promise<GitHubError> {
     const text = await response.text().catch(() => '');
     let message = text.slice(0, 300);
     try {
@@ -334,8 +429,10 @@ export class Api {
       Number.isFinite(after)
         ? after
         : limited
-          ? Math.max(1, Math.ceil(reset - Date.now() / 1000))
-          : undefined,
+          ? Math.max(1, Math.ceil(reset - this.now() / 1000))
+          : (response.status === 403 || response.status === 429) && this.heldBack(token) > 0
+            ? Math.ceil(this.heldBack(token) / 1000)
+            : undefined,
     );
   }
 
@@ -349,67 +446,128 @@ export class Api {
   async json<T>(target: string, call: Call, expected: readonly number[] = []): Promise<Answer<T>> {
     // A reading call asks only whether what it got last time has changed.
     const address = (call.method ?? 'GET') === 'GET' ? this.address(target, call.query) : undefined;
-    const known = address === undefined ? undefined : this.answers.get(address);
+    const key = address === undefined ? undefined : `${call.whose ?? ''} ${address}`;
+    const known = key === undefined ? undefined : this.answers.get(key);
     const response = await this.send(
       target,
       call,
       'application/vnd.github+json',
       this.callTimeoutMs,
-      known?.etag,
+      // A full last page is asked for anew: the entry after it opens a next page, which the
+      // page itself does not show, and "not changed" would hide it.
+      known?.fullLastPage ? undefined : known?.etag,
     );
-    if (response.status === 304 && known !== undefined && address !== undefined) {
+    const link = response.headers.get('link');
+    if (response.status === 304 && known !== undefined && key !== undefined) {
       await response.body?.cancel();
       // Used now: to the end of the order.
-      this.answers.delete(address);
-      this.answers.set(address, known);
-      return { status: 200, body: JSON.parse(known.text) as T, next: known.next };
+      this.answers.delete(key);
+      this.answers.set(key, known);
+      return {
+        status: 200,
+        body: JSON.parse(known.text) as T,
+        // Where the pages go on is taken from this answer when it says so.
+        next: link === null ? known.next : linked(link, 'next'),
+        last: link === null ? known.last : linked(link, 'last'),
+      };
     }
-    if (!response.ok && !expected.includes(response.status)) throw await Api.failure(response);
+    if (!response.ok && !expected.includes(response.status)) {
+      throw await this.failure(response, call.token);
+    }
     const text = await this.read(() => response.text(), call, this.callTimeoutMs);
-    const next = nextOf(response.headers.get('link'));
+    let body: unknown;
+    try {
+      body = text === '' ? undefined : JSON.parse(text);
+    } catch {
+      // Nothing of what was sent goes into the message: it may be a page of something in
+      // between, or an answer that was cut off.
+      throw GitHubError.unanswered(502, `GitHub answered ${response.status} with what is no JSON.`);
+    }
+    const next = linked(link, 'next');
+    const last = linked(link, 'last');
     const etag = response.headers.get('etag');
-    if (address !== undefined) {
-      this.answers.delete(address);
+    if (key !== undefined && address !== undefined) {
+      this.answers.delete(key);
       if (response.status === 200 && etag && text !== '' && text.length <= KEPT_ANSWER_CHARACTERS) {
-        this.answers.set(address, { etag, text, next });
+        const perPage = Number(new URL(address).searchParams.get('per_page') ?? Number.NaN);
+        const fullLastPage = next === undefined && Array.isArray(body) && body.length >= perPage;
+        this.answers.set(key, { etag, text, next, last, fullLastPage });
         for (const oldest of this.answers.keys()) {
           if (this.answers.size <= KEPT_ANSWERS) break;
           this.answers.delete(oldest);
         }
       }
     }
-    return {
-      status: response.status,
-      body: (text === '' ? undefined : JSON.parse(text)) as T,
-      next,
-    };
+    return { status: response.status, body: body as T, next, last };
   }
 
   /**
    * All entries of a list, page by page.
    *
    * @param limit Reading stops after this many entries; `complete` then says that more exist.
+   * @param pick Where a page is no list itself: takes the entries out of it.
    */
   async list<T>(
     target: string,
     call: Call,
     limit = 1000,
+    pick: (page: unknown) => unknown = (page) => page,
   ): Promise<{ entries: T[]; complete: boolean }> {
     const entries: T[] = [];
     let next: string | undefined = target;
     let query: Call['query'] | undefined = { per_page: 100, ...call.query };
     while (next !== undefined) {
-      const page: Answer<T[]> = await this.json<T[]>(next, {
+      const page: Answer<unknown> = await this.json<unknown>(next, {
         ...call,
         ...(query === undefined ? { query: {} } : { query }),
       });
-      entries.push(...page.body);
+      const found = pick(page.body);
+      if (Array.isArray(found)) entries.push(...(found as T[]));
       next = page.next;
       // The address of the next page carries the query already.
       query = undefined;
       if (entries.length >= limit && next !== undefined) return { entries, complete: false };
     }
     return { entries, complete: true };
+  }
+
+  /**
+   * The pages of a list from its end: the last page first, then the one before it, each read
+   * when it is asked for. For a list GitHub gives oldest first only, where the newest entries
+   * are wanted.
+   *
+   * @param pages The most pages to read from the end.
+   * @returns The pages one by one, each in GitHub's order.
+   */
+  async *pagesFromEnd<T>(target: string, call: Call, pages = 10): AsyncGenerator<T[]> {
+    const query = { per_page: 100, ...call.query };
+    const page = (answer: Answer<unknown>): T[] =>
+      Array.isArray(answer.body) ? (answer.body as T[]) : [];
+    const first = await this.json<unknown>(target, { ...call, query });
+    if (first.next === undefined) {
+      yield page(first);
+      return;
+    }
+    // To the end: the page GitHub calls the last, and on from it while one follows.
+    let endAt = first.last ?? first.next;
+    let end = await this.json<unknown>(endAt, { ...call, query: {} });
+    while (end.next !== undefined) {
+      endAt = end.next;
+      end = await this.json<unknown>(endAt, { ...call, query: {} });
+    }
+    yield page(end);
+    const address = new URL(endAt);
+    const number = Number.parseInt(address.searchParams.get('page') ?? '', 10);
+    // Pages GitHub does not number cannot be walked back: what was read is all that is known.
+    if (!Number.isFinite(number)) return;
+    for (let at = number - 1, read = 1; at >= 1 && read < pages; at -= 1, read += 1) {
+      if (at === 1) {
+        yield page(first);
+      } else {
+        address.searchParams.set('page', String(at));
+        yield page(await this.json<unknown>(address.toString(), { ...call, query: {} }));
+      }
+    }
   }
 
   /** One call that answers in bytes, following where GitHub sends it. */
@@ -420,7 +578,7 @@ export class Api {
       'application/vnd.github+json',
       this.downloadTimeoutMs,
     );
-    if (!response.ok) throw await Api.failure(response);
+    if (!response.ok) throw await this.failure(response, call.token);
     // Taken piece by piece, and given up as soon as it is more than ECF reads: the size
     // GitHub announces is not relied on, and nothing larger is ever held in memory.
     const limit = this.downloadLimitBytes;

@@ -8,6 +8,7 @@ import {
   laterTimestamp,
   sameValue,
   stateHash,
+  TAG_ADDED,
   timestampBefore,
   type WorkItemFields,
 } from '../src/index.ts';
@@ -53,12 +54,17 @@ describe('change times of Cloud ALM', () => {
       '2026-11-29',
       '2026-11-29T19:58:56+01:00',
       '2026-13-45T00:00:00Z',
+      // A day its month does not have, which the platform would read as a day of the next.
+      '2026-02-30T00:00:00Z',
+      '2026-04-31T12:00:00.5Z',
+      '2026-11-29T24:00:00Z',
     ]) {
       expect(isTimestamp(value), value).toBe(false);
       expect(() => compareTimestamps(value, '2026-11-29T19:58:56Z'), value).toThrow(TypeError);
     }
     expect(isTimestamp(undefined)).toBe(false);
     expect(isTimestamp('2026-11-29T19:58:56.123456789Z')).toBe(true);
+    expect(isTimestamp('2028-02-29T23:59:59Z')).toBe(true);
   });
 });
 
@@ -165,6 +171,40 @@ describe('own writes', () => {
       { ...transitions[0], origin: 'external' },
       { ...transitions[1], origin: 'ecf', expectedWriteId: 'w1' },
     ]);
+  });
+
+  it('takes a work item ECF created for its own when it appears, whatever its type', () => {
+    const appeared = [{ field: APPEARED, from: null, to: 'CALMFEAT' }];
+    expect(attributeTransitions(appeared, [{ id: 'w1', field: APPEARED, value: null }])).toEqual([
+      { ...appeared[0], origin: 'ecf', expectedWriteId: 'w1' },
+    ]);
+    // An expectation of a value of another field says nothing of it.
+    expect(
+      attributeTransitions(appeared, [{ id: 'w1', field: 'status', value: null }])[0]?.origin,
+    ).toBe('external');
+  });
+
+  it('takes a tag ECF added for its own, whatever the other tags are by then', () => {
+    const write = [{ id: 'w1', field: TAG_ADDED, value: 'ECF' }];
+    const origin = (from: string[] | null, to: string[]) =>
+      attributeTransitions([{ field: 'tags', from, to }], write)[0]?.origin;
+    expect(origin(['Wave 1'], ['Wave 1', 'ECF'])).toBe('ecf');
+    expect(origin(null, ['ecf'])).toBe('ecf');
+    // A person changed the tags as well: that is theirs, and may start something.
+    expect(origin(['Wave 1'], ['Wave 2', 'ECF'])).toBe('external');
+    expect(origin(['Wave 1'], ['Wave 1', 'ECF', 'Urgent'])).toBe('external');
+    expect(origin(['Wave 1'], ['Wave 1', 'Urgent'])).toBe('external');
+    // It explains tags only, and one change of them.
+    expect(
+      attributeTransitions(
+        [
+          { field: 'customField1', from: null, to: 'ECF' },
+          { field: 'tags', from: [], to: ['ECF'] },
+          { field: 'tags', from: [], to: ['ECF'] },
+        ],
+        write,
+      ).map((transition) => transition.origin),
+    ).toEqual(['external', 'ecf', 'external']);
   });
 
   it('attributes a transition to someone else when the value is not the one ECF wrote', () => {

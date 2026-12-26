@@ -81,6 +81,10 @@ export interface OfflineCheckRecord {
   readonly outcome: CheckOutcome;
   readonly blocking: readonly Severity[];
   /** Each check the step names, and how it went: `passed`, `blocked` or `not-run`. */
+  /**
+   * The status of a check: `passed`, `blocked`, `not-run`, and for the unit tests `no-tests`
+   * where the code has none.
+   */
   readonly checks: readonly { check: string; status: string; detail: string }[];
   /** What counts: findings in files the change touches, and tests that failed. */
   readonly findings: readonly Finding[];
@@ -311,15 +315,20 @@ async function settle(
     }
     notRun.push(...tests.notRun.map((reason) => `unit tests: ${reason}`));
     const failedTests = of('failed').length;
+    const passedTests = of('passed').length;
     checks.push({
       check: 'unit-tests',
+      // Only a test that ran and passed makes the check passed. Where none could run it did
+      // not run, and where the code has none it has no tests: neither is shown as a pass.
       status:
         failedTests > 0
           ? 'blocked'
-          : tests.tests.length === 0 && tests.notRun.length > 0
-            ? 'not-run'
-            : 'passed',
-      detail: `${of('passed').length} passed, ${failedTests} failed, ${of('not-run').length} not run without a system, ${tests.tool}`,
+          : passedTests > 0
+            ? 'passed'
+            : of('not-run').length > 0 || tests.notRun.length > 0
+              ? 'not-run'
+              : 'no-tests',
+      detail: `${passedTests} passed, ${failedTests} failed, ${of('not-run').length} not run without a system, ${tests.tool}`,
     });
     // Tests that need a system stop the stage only where the template says so.
     if (pending.notRunBlocks && (of('not-run').length > 0 || tests.notRun.length > 0)) {

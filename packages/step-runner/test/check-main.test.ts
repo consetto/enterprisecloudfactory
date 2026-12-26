@@ -55,7 +55,7 @@ function commit(): string {
   return git('rev-parse', 'HEAD');
 }
 
-function run(head: string): CheckRunResult {
+function run(head: string, more: Record<string, string> = {}): CheckRunResult {
   const done = spawnSync(process.execPath, [PROGRAM], {
     encoding: 'utf8',
     env: {
@@ -72,6 +72,7 @@ function run(head: string): CheckRunResult {
       ECF_LIB: join(root, 'library'),
       // Where the tests are not kept from the network, the program runs them only when told.
       ECF_UNIT_TESTS_UNPROTECTED: 'yes',
+      ...more,
     },
   });
   if (done.status !== 0) throw new Error(`The program wrote no result: ${done.stderr}`);
@@ -98,6 +99,40 @@ export class ltc {
 }
 `;
 
+/**
+ * Puts the stand-in of the transpiler into the job: it writes the module of the test class and
+ * lists its methods, as the transpiler does.
+ */
+function transpiler(
+  tests = TESTS,
+  methods: readonly string[] = ['holds', 'fails', 'runs_text', 'forges'],
+): void {
+  program(
+    join(job, 'node_modules', '.bin', 'abap_transpile'),
+    `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const ROOT = ${JSON.stringify(root)};
+const config = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+fs.writeFileSync(path.join(ROOT, 'translated'), '');
+const out = config.output_folder;
+fs.mkdirSync(path.join(out, 'project'), { recursive: true });
+fs.writeFileSync(path.join(out, 'init.mjs'), '');
+fs.writeFileSync(path.join(out, 'index.mjs'), [
+  '  ret.push({objectName: "ZCL_A",',
+  '            localClass: "ltc",',
+  '            methods: ' + ${JSON.stringify(JSON.stringify(methods.map((name) => ({ name, skip: false }))))} + ',',
+  '            riskLevel: "HARMLESS",',
+  '            filename: "./project/zcl_a.clas.testclasses.mjs"});',
+].join('\\n'));
+fs.writeFileSync(
+  path.join(out, 'project', 'zcl_a.clas.testclasses.mjs'),
+  ${JSON.stringify(tests)}.replaceAll('ROOT', JSON.stringify(ROOT)),
+);
+`,
+  );
+}
+
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'ecf-check-'));
   work = join(root, 'work');
@@ -122,30 +157,7 @@ done
 exec "$@"
 `,
   );
-  program(
-    join(job, 'node_modules', '.bin', 'abap_transpile'),
-    `#!/usr/bin/env node
-const fs = require('node:fs');
-const path = require('node:path');
-const ROOT = ${JSON.stringify(root)};
-const config = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-fs.writeFileSync(path.join(ROOT, 'translated'), '');
-const out = config.output_folder;
-fs.mkdirSync(path.join(out, 'project'), { recursive: true });
-fs.writeFileSync(path.join(out, 'init.mjs'), '');
-fs.writeFileSync(path.join(out, 'index.mjs'), [
-  '  ret.push({objectName: "ZCL_A",',
-  '            localClass: "ltc",',
-  '            methods: [{"name":"holds","skip":false},{"name":"fails","skip":false},{"name":"runs_text","skip":false},{"name":"forges","skip":false}],',
-  '            riskLevel: "HARMLESS",',
-  '            filename: "./project/zcl_a.clas.testclasses.mjs"});',
-].join('\\n'));
-fs.writeFileSync(
-  path.join(out, 'project', 'zcl_a.clas.testclasses.mjs'),
-  ${JSON.stringify(TESTS)}.replaceAll('ROOT', JSON.stringify(ROOT)),
-);
-`,
-  );
+  transpiler();
   git('init', '-q', '-b', 'main');
   writeFileSync(join(work, 'src/zcl_a.clas.abap'), 'CLASS zcl_a DEFINITION PUBLIC.\nENDCLASS.\n');
 });
@@ -163,6 +175,57 @@ describe('the program of the unit test job', () => {
     ]);
     expect(result.tests[0]?.file).toBe('src/zcl_a.clas.testclasses.abap');
   });
+
+  it('reports no test, and says why, when the code cannot be translated', () => {
+    program(
+      join(job, 'node_modules', '.bin', 'abap_transpile'),
+      '#!/bin/sh\necho "zcl_a.clas.abap:  Statement does not exist" >&2\nexit 1\n',
+    );
+    const result = run(commit());
+    expect(result.tests).toEqual([]);
+    // Not run is never passed: the stage does not go on for a check without a result.
+    expect(result.notRun).toEqual([
+      'The code could not be translated to run its tests without an SAP system: zcl_a.clas.abap: Statement does not exist',
+    ]);
+  });
+
+  it('counts no test as passed that was not reached when the run of the tests broke off', () => {
+    transpiler(
+      `export class ltc {
+  async constructor_() { this.FRIENDS_ACCESS_INSTANCE = this; return this; }
+  async holds() {}
+  async leaves() { process.exit(3); }
+  async after() {}
+}
+`,
+      ['holds', 'leaves', 'after'],
+    );
+    const result = run(commit());
+    expect(result.notRun).toEqual(['The run of the tests broke off: exit code 3']);
+    expect(result.tests.map((test) => [test.method, test.state])).toEqual([
+      ['holds', 'passed'],
+      ['leaves', 'not-run'],
+      ['after', 'not-run'],
+    ]);
+    expect(result.tests[2]?.message).toBe(
+      'The run of the tests ended before this test was reached.',
+    );
+  });
+
+  // On Linux the tests always run, kept from the network; there is no such refusal there.
+  it.skipIf(process.platform === 'linux')(
+    'runs no test where the tests cannot be kept from the network, unless it is told to',
+    () => {
+      const result = run(commit(), { ECF_UNIT_TESTS_UNPROTECTED: '' });
+      expect(result.tests).toEqual([]);
+      expect(result.notRun).toEqual([
+        'The tests are run on Linux only, where they can be kept from the network.',
+      ]);
+      // The code was translated, and nothing of it was started.
+      expect(existsSync(join(root, 'translated'))).toBe(true);
+      expect(existsSync(join(root, 'started-with'))).toBe(false);
+    },
+  );
 
   it('starts the tests so that no text is run as program code', () => {
     const result = run(commit());

@@ -188,6 +188,118 @@ describe('reading changed work items', () => {
     expect(read.items).toHaveLength(3);
   });
 
+  it('goes on behind the rows that came when Cloud ALM gives fewer than it was asked for', async () => {
+    // Asked for 100 a page, the interface gives 60 at most: a page that is not full is not
+    // the last one then, and the next starts where this one ended.
+    const capped = new CloudAlmWorkItems(
+      createCloudAlmClients(
+        { tenant: 'acme', region: 'eu10', clientId: 'id', clientSecret: 'secret' },
+        { dispatcher: agent },
+      ),
+      { pageSize: 100 },
+    );
+    const rows = Array.from({ length: 130 }, (_, n) =>
+      task(n + 1, { lastChangedTimestamp: `2026-10-28T20:${String(n % 60).padStart(2, '0')}:00Z` }),
+    );
+    const asked: number[] = [];
+    agent
+      .get(API)
+      .intercept({ path: (path) => path.startsWith('/api/calm-tasks/v1/tasks?') })
+      .reply(200, (request) => {
+        const offset = Number(new URL(String(request.path), API).searchParams.get('offset'));
+        asked.push(offset);
+        return rows.slice(offset, offset + 60);
+      })
+      .times(6);
+    const read = await capped.readChanged('task', PROJECT);
+    expect(asked).toEqual([0, 60, 120, 0, 60, 120]);
+    expect(read.complete).toBe(true);
+    expect(read.items).toHaveLength(130);
+  });
+
+  it('ends with an error when Cloud ALM returns the same rows wherever it is asked to start', async () => {
+    tasksPage(0, undefined, [task(1), task(2)]);
+    tasksPage(2, undefined, [task(1), task(2)]);
+    await expect(port.readChanged('task', PROJECT)).rejects.toThrow(
+      'holds nothing the pages before did not hold',
+    );
+  });
+
+  it('takes a link to a next page of features for more, whatever the number of rows', async () => {
+    const feature = (n: number) => ({
+      uuid: `e0e04d33-598b-4d0e-92eb-${String(n).padStart(12, '0')}`,
+      displayId: `6-${n}`,
+      title: 'F',
+      projectId: PROJECT,
+      modifiedAt: `2026-11-29T19:58:0${n}Z`,
+      statusCode: 'CREATED',
+      type: 'CALMFEAT',
+      tags: [],
+    });
+    const skips: string[] = [];
+    agent
+      .get(API)
+      .intercept({ path: (path) => path.startsWith('/api/calm-features/v1/Features?') })
+      .reply(200, (request) => {
+        const skip = new URL(String(request.path), API).searchParams.get('$skip') ?? '';
+        skips.push(skip);
+        return skip === '0'
+          ? { value: [feature(1)], '@nextLink': 'Features?$skiptoken=1' }
+          : { value: [feature(2)] };
+      })
+      .times(4);
+    const read = await port.readChanged('feature', PROJECT);
+    expect(skips).toEqual(['0', '1', '0', '1']);
+    expect(read.items.map((item) => item.displayId)).toEqual(['6-1', '6-2']);
+    expect(read.complete).toBe(true);
+  });
+
+  it('leaves out a record it cannot read, names it, and gives the others', async () => {
+    const bad = task(2, { customField3: { nested: 'the text of a person' } });
+    tasksPage(0, undefined, [task(1), bad]);
+    tasksPage(2, undefined, [task(3), { ...task(4), type: undefined }]);
+    tasksPage(4, undefined, []);
+    tasksPage(0, undefined, [task(1), bad]);
+    tasksPage(2, undefined, [task(3), { ...task(4), type: undefined }]);
+    tasksPage(4, undefined, []);
+    const read = await port.readChanged('task', PROJECT);
+    expect(read.items.map((item) => item.displayId)).toEqual(['3-1', '3-3']);
+    // The two passes agree on what could be read. The key and the field are named, and
+    // nothing of what the record says.
+    expect(read.complete).toBe(true);
+    expect(read.unreadable).toEqual([
+      'task 00000000-0000-0000-0000-000000000002: field "customField3" has a value ECF cannot watch',
+      'task 00000000-0000-0000-0000-000000000004: "type" is missing',
+    ]);
+    // An answer without such a record has no list of them.
+    tasksPage(0, undefined, [task(1)]);
+    expect(await port.readChanged('task', PROJECT)).toEqual({
+      items: [expect.objectContaining({ displayId: '3-1' })],
+      complete: true,
+    });
+  });
+
+  it('lists the projects Cloud ALM shows, by name, and leaves out what has no id of one', async () => {
+    agent
+      .get(API)
+      .intercept({ path: '/api/calm-projects/v1/projects' })
+      .reply(200, [
+        { id: OTHER_PROJECT, name: 'Rollout' },
+        { id: PROJECT, name: ' Finance ' },
+        { id: '33333333-3333-3333-3333-333333333333' },
+        { id: 'no id', name: 'x' },
+        null,
+      ]);
+    expect(await port.listProjects()).toEqual([
+      // A project without a name is shown by its id.
+      { id: '33333333-3333-3333-3333-333333333333', name: '33333333-3333-3333-3333-333333333333' },
+      { id: PROJECT, name: 'Finance' },
+      { id: OTHER_PROJECT, name: 'Rollout' },
+    ]);
+    agent.get(API).intercept({ path: '/api/calm-projects/v1/projects' }).reply(200, { value: [] });
+    await expect(port.listProjects()).rejects.toThrow('did not return a list of projects');
+  });
+
   it('asks for the features of the project in a fixed order', async () => {
     const since = '2026-11-29T19:00:00Z';
     agent

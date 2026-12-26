@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ArchiveFiles } from '../src/archive.ts';
 import { RevisionCache } from '../src/revision-cache.ts';
 
@@ -58,11 +58,57 @@ describe('the revisions that were read lately', () => {
     expect(kept.size).toBe(2);
   });
 
-  it('drop a revision nobody asked for in a while', async () => {
-    const { kept, get } = cache(20);
-    await get(commit('a'));
-    expect(kept.size).toBe(1);
-    await new Promise((resolve) => setTimeout(resolve, 60));
+  it('drop a revision nobody asked for in a while, counted from its last use', async () => {
+    // The clock of the test: no machine is too slow or too fast for it.
+    vi.useFakeTimers();
+    try {
+      const { kept, read, get } = cache(1000);
+      await get(commit('a'));
+      await get(commit('b'));
+      vi.advanceTimersByTime(600);
+      // Used again: its while starts anew.
+      await get(commit('a'));
+      vi.advanceTimersByTime(600);
+      expect(kept.size).toBe(1);
+      await get(commit('a'));
+      expect(read).toEqual([commit('a'), commit('b')]);
+      vi.advanceTimersByTime(999);
+      expect(kept.size).toBe(1);
+      vi.advanceTimersByTime(1);
+      expect(kept.size).toBe(0);
+      await get(commit('a'));
+      expect(read).toEqual([commit('a'), commit('b'), commit('a')]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('read a revision once for all who ask while it is read, and keep none whose reading failed', async () => {
+    const kept = new RevisionCache({ characters: 100, revisions: 3, idleMs: 60_000 });
+    let reads = 0;
+    let fail = true;
+    const read = async () => {
+      reads += 1;
+      await Promise.resolve();
+      if (fail) throw new Error('GitHub answered 503');
+      return revision(10);
+    };
+    const both = await Promise.allSettled([
+      kept.get(commit('a'), read),
+      kept.get(commit('a'), read),
+    ]);
+    expect(both.map((each) => each.status)).toEqual(['rejected', 'rejected']);
+    expect(reads).toBe(1);
     expect(kept.size).toBe(0);
+    // The next one who asks reads again, and that is kept.
+    fail = false;
+    const [first, second] = await Promise.all([
+      kept.get(commit('a'), read),
+      kept.get(commit('a'), read),
+    ]);
+    expect(first).toBe(second);
+    expect(reads).toBe(2);
+    await kept.get(commit('a'), read);
+    expect(reads).toBe(2);
   });
 });

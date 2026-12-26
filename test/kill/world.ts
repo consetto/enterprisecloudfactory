@@ -5,8 +5,10 @@
  * a call from the backend is carried out, or after it, before the backend learns the answer.
  */
 import { type ChildProcess, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deserialize, serialize } from 'node:v8';
 import { deploy, planDeployment } from '@ecf/abap-deploy';
@@ -15,10 +17,17 @@ import type { CodeReview, RequirementReview, WorkItem } from '@ecf/core';
 import { CHECK_RESULT_SCHEMA, decodeCheckTask, decodeTask, RESULT_SCHEMA } from '@ecf/step-runner';
 import { FakeSystem } from '../../packages/abap-deploy/test/fake-system.ts';
 import { classXml, packageXml, settings } from '../../packages/abapgit/test/fixture.ts';
+import { withoutConnections } from '../environment.ts';
 import { FakeWorkItems } from '../integration/fake-work-items.ts';
 import { BASE, MemoryGit, REPOSITORY } from '../integration/memory-git.ts';
 
 export const ROOT = join(import.meta.dirname, '..', '..');
+
+/**
+ * Where the sockets of the worlds lie. The path of a socket is short (104 characters on macOS),
+ * and the folder for temporary files of a user can be long.
+ */
+const SOCKETS = tmpdir().length <= 60 ? tmpdir() : '/tmp';
 
 export const PROJECT = '00000000-0000-0000-0011-000000000001';
 export const ITEM = '00000000-0000-0000-0011-000100000001';
@@ -129,9 +138,18 @@ interface Call {
   args: unknown[];
 }
 
+/** The header in which a backend process of the kill test says which one it is: see `Instance.mark`. */
+export const MARK_HEADER = 'x-ecf-kill';
+
 export interface Instance {
   id: string;
   url: string;
+  /**
+   * What every answer of this process carries in the header `MARK_HEADER`. A backend listens on
+   * a port, and a port can be answered by another program: an answer without the mark is not
+   * from this process.
+   */
+  mark: string;
   process: ChildProcess;
   output: string[];
   exited: Promise<void>;
@@ -154,7 +172,11 @@ export class World {
   private readonly dead = new Set<string>();
   private readonly counts = new Map<string, number>();
   private server: Server | undefined;
-  private url = '';
+  /** The folder of the socket the backend processes call, and the socket in it. */
+  private folder = '';
+  private socket = '';
+  /** Known to the backend processes of this world only: they prove with it who they are. */
+  private readonly token = randomUUID();
   private tick = 0;
 
   readonly schema: string;
@@ -182,11 +204,6 @@ export class World {
     this.development.recording.add('ZORDERS');
 
     this.server = createServer((request, response) => {
-      // Only processes of this machine are answered: see where the server listens, below.
-      if (!/^(::1|(::ffff:)?127\.0\.0\.1)$/.test(request.socket.remoteAddress ?? '')) {
-        response.destroy();
-        return;
-      }
       const chunks: Buffer[] = [];
       request.on('data', (chunk: Buffer) => chunks.push(chunk));
       request.on('end', () => {
@@ -198,28 +215,44 @@ export class World {
           response.destroy();
           return;
         }
-        this.answer(instance, call).then(
-          (answer) => {
+        this.answer(instance, call)
+          .then((answer) => {
             // A dead process gets no answer, and no error either: the call stays open until the
             // world closes. In the moment before the kill takes effect, the process must not
             // see a failure it could still act on, for example by failing its step.
-            if (answer !== undefined) response.end(serialize(answer));
-          },
-          () => response.destroy(),
-        );
+            if (answer === undefined) return;
+            let bytes: Buffer;
+            try {
+              bytes = serialize(answer);
+            } catch (error) {
+              // A value that cannot travel. Said to the backend, which would wait for ever.
+              bytes = serialize({
+                ok: false,
+                message: `The world of the kill test cannot send what ${call.target}.${call.method} returned: ${(error as Error).message}`,
+              });
+            }
+            response.end(bytes);
+          })
+          .catch(() => response.destroy());
       });
     });
-    // On every address, as the backends do. The system gives a port to one listener of a kind
-    // only: bound to the loopback address alone, this server could get the port of a backend,
-    // and the calls of the test to that backend would arrive here.
-    await new Promise<void>((resolve) => this.server?.listen(0, resolve));
-    this.url = `http://127.0.0.1:${(this.server.address() as AddressInfo).port}`;
+    // A socket in a folder of its own, and no port: the system hands a port that a program
+    // listens on at the loopback address alone to a second listener as well, and what the
+    // backends then send to that port arrives at the other program. Nothing else can listen at
+    // a path in a folder only this user reaches.
+    this.folder = mkdtempSync(join(SOCKETS, 'ecf-kill-world-'));
+    this.socket = join(this.folder, 'world');
+    await new Promise<void>((resolve, reject) => {
+      this.server?.once('error', reject);
+      this.server?.listen(this.socket, resolve);
+    });
   }
 
   async close(): Promise<void> {
     for (const instance of this.instances) await this.stop(instance);
     this.server?.closeAllConnections();
     await new Promise((resolve) => this.server?.close(resolve));
+    if (this.folder !== '') rmSync(this.folder, { recursive: true, force: true });
   }
 
   /** A time later than every one before, as Cloud ALM stamps a change. */
@@ -269,9 +302,10 @@ export class World {
 
   /**
    * Starts one backend process. It listens on any free port, on every address of the machine.
-   * The system gives the same port to another program that asks for it at the loopback address
-   * alone, and what the test then sends to that port arrives there and not at the backend. Such
-   * a process is killed again, and the caller starts another.
+   * The system gives that port also when another program listens on it at the loopback address
+   * alone, and what the test then sends to the port arrives there and not at the backend. So the
+   * process counts as ready only when its answer carries its mark. One that cannot be reached is
+   * killed again, and the caller starts another.
    */
   private async launch(): Promise<Instance | { unreachable: string }> {
     const id = `i${this.instances.length + 1}`;
@@ -300,13 +334,16 @@ export class World {
       {
         cwd: ROOT,
         env: {
-          ...process.env,
+          // Nothing from outside is connected, whatever the shell holds: the instance works with
+          // the stand-ins of the world.
+          ...withoutConnections(process.env),
           NODE_ENV: 'development',
           // Any free port. The process says which one it got.
           PORT: '0',
           CDS_CONFIG: JSON.stringify(config),
-          ECF_KILL_WORLD: this.url,
+          ECF_KILL_WORLD: this.socket,
           ECF_KILL_INSTANCE: id,
+          ECF_KILL_TOKEN: this.token,
         },
         stdio: ['ignore', 'pipe', 'pipe'],
       },
@@ -318,6 +355,7 @@ export class World {
     const instance: Instance = {
       id,
       url: '',
+      mark: `${this.token}:${id}`,
       process: child,
       output,
       exited,
@@ -340,7 +378,9 @@ export class World {
           const answer = await fetch(`${instance.url}/ready`, {
             signal: AbortSignal.timeout(2000),
           });
-          if (answer.status === 200) return instance;
+          if (answer.status === 200 && answer.headers.get(MARK_HEADER) === instance.mark) {
+            return instance;
+          }
         } catch {
           // Not answering yet.
         }

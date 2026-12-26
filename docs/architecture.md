@@ -4,8 +4,8 @@
 | --- | --- |
 | Status | Draft 0.2. The points of section 11 were confirmed by the product owner on 2026-11-28. |
 | Date | 2026-11-28 |
-| Scope | The architecture of the whole product, and the detailed design of the first milestone (M1) inside it. No code. |
-| Basis | `requirements.md` draft 1.0 (38 decisions, 244 requirements, of which 117 belong to M1 in full and 24 in part), the spike results in its section 11.1, and four fact-finding rounds of 2026-11-28 on CAP on BTP, GitHub, Claude Code in CI, and the projects calmcp and ARC-1 (sources in section 14). |
+| Scope | The architecture of the whole product, and the detailed design of the first milestone (M1) inside it, with what was built of it and what trials showed, each under its date. |
+| Basis | `requirements.md` draft 1.0 (38 decisions and 244 requirements on 2026-11-28, of which 117 belong to M1 in full and 24 in part; 74 decisions on 2026-12-26), the spike results in its section 11.1, and four fact-finding rounds of 2026-11-28 on CAP on BTP, GitHub, Claude Code in CI, and the projects calmcp and ARC-1 (sources in section 14). |
 | Reading guide | Sections 1 to 9 describe the architecture that holds for all releases. Section 10 is the design of M1. Section 11 lists what the product owner has to confirm. Statements marked *unverified* were not confirmed in a primary source and are covered by a spike in section 12. |
 
 ## 1. Goals and quality drivers
@@ -131,9 +131,16 @@ flowchart TB
 | ARC-1 server | ARC-1 at a pinned version, operated by the customer where it reaches the SAP systems; used unchanged (D17) | Holds the SAP credentials and the limits of ECF's keys; one address per system |
 | Workflows | Reusable pipeline definitions in a central repository of the customer's organisation, pinned by commit | Versioned with the step runner image |
 
-**The deployment on BTP as built** (2026-12-11, work package 11; not deployed yet, section 11,
-point 114). `mta.yaml` describes three modules and the services they need; the installation
-guide is `docs/installation-btp.md`.
+As built, the step runner is no image (section 11, point 65): two programs, the agent step and
+the unit tests (`packages/step-runner`), which a repository holds beside its workflows under
+`.github/ecf/`, with a lockfile for the tools each job installs. The workflows are delivered in
+`runner/github` and lie in the repository of the project, or in one repository of the
+organisation that the installation names (`ecf.runner.repository`); the caller pins the job by
+commit.
+
+**The deployment on BTP as built** (2026-12-11, work package 11; deployed for the first time on
+2026-12-23, section 11, points 114 and 144). `mta.yaml` describes three modules and the services
+they need; the installation guide is `docs/installation-btp.md`.
 
 | Part | How it is built | Why so |
 | --- | --- | --- |
@@ -154,6 +161,12 @@ not found), with it the database program runs and the backend answers. The detai
 platform were checked against SAP's documentation and the sources of the build on 2026-12-11.
 Not proven: anything that only a deployment shows, such as the sign-in through the router, the UI
 from the repository, the task before the start, and the bindings.
+
+Since proven, by the first installation on 2026-12-23 (section 11, point 144): the sign-in
+through the router, the UI from the repository, the task before the start, and the bindings. A
+requirement ran there from Cloud ALM to a transport request, and a tested feature was checked.
+Not tried: the webhook, a system that needs no Cloud Connector, an update of a running
+installation, and a deployment with two versions of the backend at once.
 
 ### 5.2 Modules of the backend
 
@@ -205,6 +218,15 @@ flowchart TB
 The core depends on ports only. An architecture test in the build fails when a core module imports
 an adapter, CAP runtime types or a vendor SDK.
 
+As built, the core has four ports: for work items (`WorkItemPort`), the git provider
+(`GitProviderPort`), agents (`AgentPort`) and reading an SAP system (`SystemPort`, implemented by
+`adapter-arc1`); the deployment has a port of its own in `packages/abap-deploy`
+(`AbapSystemPort`). Secrets, identity and the artifact store are not behind ports of their own:
+keys come from bound services or the environment, sign-in is CAP's, and artifacts are rows of the
+database or files in git. No endpoint takes a report of a job: ECF fetches the result from the
+git provider (section 7.12). What the backend puts in place at its start, and in which order, is
+in `srv/start-up.ts` (section 7.1).
+
 ### 5.3 Step runner
 
 The step runner is one command-line program in a container image. Each step is a subcommand with a
@@ -224,6 +246,11 @@ step is untrusted, and it is the only step that sees a model key. Deployment and
 are no steps of the runner: they run in the backend (section 7.5), so that no job of a pipeline
 holds access to an SAP system.
 
+As built (sections 7.12 and 7.15), there are two programs and no image: `main.ts` for the agent
+step and `check-main.ts` for the unit tests, each started by its workflow, which also does the
+checkout. There is no `report` step: the job stores its result with the run of the pipeline, and
+ECF fetches it from there and checks its digest, its commit and the pinned pipeline.
+
 ### 5.4 Source layout of ECF
 
 The repository is `github.com/consetto/enterprisecloudfactory`. It is one repository with npm workspaces, following the conventions of calmcp (ESM, strict TypeScript,
@@ -240,10 +267,15 @@ Biome, Vitest, npm lock file):
 | `packages/adapter-github/` | Outbound adapter to GitHub, as a GitHub App: sign-in, repositories, pull requests, checks, deliveries (section 7.9). The only package that speaks to GitHub |
 | `packages/abap-deploy/` | The deployment of ABAP: plan, the port to the system, and the deployment itself (section 7.5). No import of a tool; `adapter-arc1` implements its port |
 | `packages/template-schema/` | JSON Schema of templates and step definitions, published for customers, and the reader that checks a template file against it |
-| `packages/step-runner/` | Step CLI and container image |
-| `workflows/` | Reusable workflow definitions for the central repository |
-| `templates/` | Standard process templates |
-| `docs/` | Requirements, this document, decision records, operations guide |
+| `packages/abap-checks/` | Checks of ABAP that need no system: abaplint on the files of a commit (section 7.15) |
+| `packages/step-runner/` | The programs of the CI jobs: the agent step and the unit tests. No container image |
+| `runner/github/` | What a repository needs for the jobs: the workflows, and the lockfiles of the tools they install |
+| `templates/` | The delivered process templates |
+| `deploy/`, `mta.yaml` | The deployment on SAP BTP: the descriptor, the application router, the example of an extension file |
+| `dev/` | The local database, the deployment from folders, the end-to-end run |
+| `test/` | Tests of the backend: unit, integration, UI, the kill test, the list of security tests |
+| `spikes/` | Throwaway code of the design spikes, kept as evidence |
+| `docs/` | Requirements, this document, and the guides for setup, development and installation on BTP |
 
 The shared Cloud ALM client lives in the calmcp repository and is consumed as a versioned
 dependency, the package `@consetto/calm-client`. In calmcp it is one folder that stands on its own
@@ -266,52 +298,87 @@ tenant is configured, which includes the pipeline of the ECF repository.
 
 ```mermaid
 erDiagram
-  Project ||--o{ Repository : has
   Project ||--o{ TemplateActivation : uses
   TemplateRevision ||--o{ TemplateActivation : activated_as
-  TemplateActivation ||--o{ Run : starts
-  Run ||--o{ StageInstance : contains
-  StageInstance ||--o{ StepExecution : contains
-  StepExecution ||--o{ Artifact : produces
-  StepExecution ||--o{ Finding : reports
-  StepExecution ||--o| AgentInvocation : records
-  StageInstance ||--o{ Decision : gated_by
-  Run ||--o{ ExternalLink : links
+  TemplateRevision ||--o{ TemplateFile : holds
+  TemplateRevision ||--o{ Run : pins
+  Project ||--o{ Run : has
   Run }o--|| WorkItemState : driven_by
-  Project ||--o{ ProjectAccess : grants
-  Run ||--o{ AuditEvent : logs
+  Run ||--o{ StageInstance : contains
+  Run ||--o{ StepExecution : contains
+  Run ||--o{ RunEvent : notes
+  Run ||--o{ Decision : gated_by
+  Run ||--o{ AgentInvocation : records
+  AgentInvocation ||--o{ AgentToolCall : makes
+  Run ||--o{ Artifact : keeps
+  Run ||--o{ Publication : writes
+  Run ||--o| RunPullRequest : has
+  Run ||--o| RunFeature : works_for
+  Run ||--o{ RunnerJob : starts
+  Run ||--o{ Deployment : deploys
+  Project ||--o{ ProjectTeamMember : reaches
+  Project ||--o{ ProjectAccessOverride : grants_or_refuses
 ```
+
+The table lists the entities as built (`db/schema.cds`, where each name is in the plural).
 
 | Entity | Content | Notes |
 | --- | --- | --- |
-| Project | Cloud ALM project id and name, environments, deployment owners | One row per connected project |
-| Repository | Provider, owner, name, immutable provider id, default branch, technology, manifest location | Identified by the provider's immutable id, not by name |
+| Project | Cloud ALM project id and name, whether it is read, who connected it and when, its development system and its sandbox by name, its repository and governing branch, when its team was last read | One row per connected project. The repository is fields of the project: one repository per project (D28) |
+| ProjectTeamMember | A person of the team of a project in Cloud ALM, by email address, as last read | Who is here reaches the project (NFR-01, D30) |
+| ProjectAccessOverride | Project, person, `granted` or `refused`, who set it and when | The decision of a system admin beside or against the team (D30, D63) |
+| GitAccount | Account id of the git provider, login, person of ECF, the roles a system admin confirmed, who mapped it and when | GOV-11. A review counts only from an account that is here |
+| GitDelivery | Delivery id, event, received | A delivery that is sent again is recognised (NFR-05). Nothing of its content |
+| ReadCursor | Per project and kind of work item: how far the reading has come, last attempt and success, failures in a row, last error | CALM-02. Also the lock of a read |
+| WorkItemState | Kind, ids, type, last read fields, change time, hash, first and last seen; title, status, sub-status, approval state, priority and assignee as columns for the lists | Basis for transition detection (CALM-03) |
+| WorkItemTransition | A change of a watched field that a read found: field, from, to, whether ECF's own, and what the run engine did with it | Rows are only added. What starts and approvals in Cloud ALM are matched against |
+| ExpectedWrite | What ECF wrote to a work item and expects to read back: field, value, until when | A transition to exactly this value is ECF's own and starts nothing (CALM-08) |
 | TemplateRevision | Source and location, version (the commit; for a folder the fingerprint of the template and its files), content as loaded and as read, schema version, notices | Immutable; only valid templates are stored |
 | TemplateFile | A file the template refers to, such as a role text, as it was when the version was loaded | A run uses the files of its own version (GOV-09) |
-| TemplateActivation | Project, template revision, narrowing rules, who activated it and when | Overlap check at activation (TPL-03) |
-| WorkItemState | Type, ids, last read fields, change time, hash, time of last full comparison | Basis for transition detection (CALM-03) |
-| Run | Driving work item, template revision, state, phase, accountable person, budgets used | One active run per work item and template |
+| TemplateActivation | Project, template revision, kind of work item, who activated and deactivated it and when, what could not be verified | One active template per project and kind of work item (TPL-03) |
+| Run | Driving work item, template revision, status, stage, round and step, the state as the engine keeps it, who started it, how it ended, its own cost limit, the accountable person, the role that steers it and the role that is asked | One active run per work item and template |
 | StageInstance | Stage of the template, round, state, entered and left, accountable person, when the gate opened and when it is overdue | One row per round of a stage a run returns to |
 | StepExecution | Step, round, attempt, state, when it was handed to the queue, started, last gave a sign of life and is due, results, reason of a failure | Its key (run, stage, round, step, attempt) is the idempotency key |
 | RunEvent | The history of a run: every line the engine noted, in order, with who caused it | RUN-03 |
-| AgentInvocation | Agent product and version, model, endpoint, hash of instructions and inputs, usage, cost, transcript pointer | AI-08 |
-| Artifact | Kind, store, pointer (commit and path, document id, or row), hash, revision | Content of large artifacts stays in git or Cloud ALM |
+| Decision | Stage and round, person, channel, exact revision decided on, outcome, comment, time, and the transition it was read from when it came from Cloud ALM | GOV-01, GOV-12 |
+| AgentInvocation | Agent product, model and the model that answered, endpoint, hash of instructions and inputs, the inputs, outcome, tokens, cost and cost limit, requests, lookups | AI-08. Written for every call, also one without an answer. No transcript is kept |
 | AgentToolCall | One lookup of an agent in an SAP system: tool, what was asked, size of the answer, failure | The answer itself is not kept |
+| Artifact | Run, stage, round, step, kind, content, hash, whether an AI wrote it, and the call it came from | A result of a step, kept in the database: a review, the record of a design or of a change, the result of a check with its findings. The design and the code themselves are in git |
 | Publication | What ECF wrote to a work item for a run and stage: comment, link or tag, with the id Cloud ALM gave it | Lets a comment be changed in place and nothing be written twice |
+| RunPullRequest | The pull request of a run: repository, number, branch, state, head and base commit, who attached it, what the run waits for, and the commit the review judged with its outcome | One per run (GOV-12, D48) |
+| RunPullRequestPast | A pull request a run worked with before the one it has now, such as the design's, with the commit that was merged | A run has one pull request at a time (section 7.13) |
+| OpenPullRequest | The open pull requests of the repository of a project, as last read | What a person chooses from to attach one (COD-03) |
+| RunFeature | The feature of Cloud ALM a run works for: id, display id, title, where it came from, when it was set to "in implementation" | One per run (SOL-06, section 7.14) |
+| RunnerJob | A job ECF started in a pipeline: step and attempt, repository, branch, commits, pipeline and its run, state, model, cost limit, and what was taken from it | One per attempt of a step (sections 7.12 and 7.15) |
+| Deployment | One deployment of a commit of a run to an SAP system: system, role, commit and base, root package, outcome, result of the checks, transport request, report | DEP-05, DEP-06 |
+| DeployedObject | An object a run deployed to a system and the system still holds from it: type, name, commit, fingerprint | No other open run deploys another version of it there (RUN-13) |
+| WorkItemTransport | The transport request of a work item in a system, created by ECF or named by a developer | Kept over the runs of the work item while it is open (DEP-07) |
 | Setting | What a system admin changes at run time: the kill switch | Each change is in the audit record |
-| Finding | Origin, severity, file, line, text, suggested fix, resolution state, locator record | COD-04, COD-13 |
-| Decision | Gate, person, channel, exact revision decided on, outcome, comment, time, and the transition it was read from when it came from Cloud ALM | GOV-01, GOV-12 |
-| ExternalLink | Pull request, pipeline run, transport request, Cloud ALM object, with ids | RUN-07 |
-| ProjectAccess | Project, user, role, origin (derived or manual), valid from and to | NFR-01, D30 |
-| IdentityMapping | Git account id, ECF user, how it was verified | GOV-11 |
-| ProcessedDelivery | Source, delivery id, received, outcome | Idempotency for webhooks and callbacks |
+| UserSetting | What a person chose for the UI: theme, project, which notifications | Grants and decides nothing (D58) |
+| NotificationSeen | Which notification a person has seen, in which state of the run | A notification itself is not kept: it is read from the state of a run |
 | AuditEvent | Sequence, time, actor, action, subject, details, hash of the previous event, own hash | Append-only, chained |
+| AuditVerification | The outcome of each verification of the audit record: when, asked by whom, intact or where it breaks | Section 8.4 |
+
+The design of 2026-11-28 also had entities that were not built as tables of their own: a
+repository (fields of the project), a finding (findings are part of the result of a check or a
+review, kept as an artifact; none has a resolution state), an external link (the links of a run
+are in the rows of its pull request, its jobs, its deployments, its transport requests and its
+feature), and one table for project access with a validity (the two tables above, without one).
+The views that the lists of the UI read (`LatestRunStarts`, `FeatureRuns`, `FeatureActivity`,
+`LatestFeatureRunStarts`, `AllRunPullRequests`, `LatestPullRequestLinks`) and the lock of the
+audit chain (`AuditChainLock`) hold nothing of their own.
 
 Persistence rules:
 
 - Schema changes follow expand and contract: a deployment only adds; removal happens one release later. This keeps a deployment with two live versions safe (NFR-19).
 - The database role of the backend has no update or delete right on `AuditEvent`. Inserts go through one module that computes the chain hash. A scheduled task verifies the chain and raises an alert when it breaks.
 - Personal data (names, email addresses, git accounts) is annotated in the model, so that export and deletion after retention are driven by the model, not by hand (NFR-21).
+
+As built: the audit events are protected by triggers of the database, which refuse every update,
+delete and truncate and every event that does not continue the chain
+(`db/postgres/audit-protection.sql`), not by a missing right of the database role. Personal data
+is marked in the comments of the model, not by annotations; export and deletion after retention
+(NFR-21) are not built.
 
 ## 7. Runtime
 
@@ -343,14 +410,14 @@ Rules that make this reliable:
 | State and intent change together | The handler updates run tables and enqueues the next events in one transaction, using CAP's persistent event queue. |
 | Work is done at least once, effects once | Every outbound action carries an idempotency key derived from run, step and attempt. Adapters look for the effect before repeating it: an existing branch, pull request, comment marker or check run. |
 | One reader of Cloud ALM | Reading at intervals is a named scheduled task, which the platform keeps single across instances. Its handler still tolerates overlap. |
-| Scheduled work goes on when its instance dies | The queue runs a scheduled task on one instance, and which one is in the memory of that instance. The others look for due tasks at start-up and once an hour, and a task that was being carried out when its instance died is not taken again until someone asks for it again. So every instance looks at ECF's tasks every 30 seconds (`ecf.tasks.watchEvery`) and asks again for one that is overdue by more than two minutes (`ecf.tasks.overdueAfterSeconds`). The instance that asked carries it out. A task that is only slow then runs twice at once, which every task of ECF tolerates. A task that failed as often as the queue tries is taken no more by the queue, and asking again does not change the count of its failures; so the watch starts such a task afresh when it is overdue, and the log names the last error. |
-| A queued task does not work inside the transaction of its message | CAP's queue carries out a handler inside one transaction, and ECF's changes join a transaction they find, so that an action of a person and its audit event commit together. Under the queue that made a whole task one transaction: the locks on runs and on the audit record held for as long as a reading of all pull requests takes, and every decision of that reading rolled back by the first statement that failed. Every handler of a queued task therefore runs its work in a context without a transaction (`queuedTask` in `srv/tasks.ts`), and each change commits in a transaction of its own, as the kill test assumes. A handler never throws at the queue either: the queue counts failures. |
-| A step does not hold up the queue | The queue carries out its messages in groups and takes the next group when the last is done; all of ECF's tasks are in one queue. A step that the queue waited for, an agent or a deployment of minutes, stopped the reading of Cloud ALM, the sweep and the steps of all other runs on that instance. The handler therefore starts the step and answers the queue (`takeStep`). Nothing is lost by that: the sign of life and the sweep of the row below already recover a step whose instance died. One instance carries out at most six steps at a time (`ecf.runs.parallelSteps`); a further one stays in the queue and is asked for again after ten seconds (`ecf.runs.askAgainSeconds`), by whichever instance has room then. |
+| Scheduled work goes on when its instance dies | The queue runs a scheduled task on one instance, and which one is in the memory of that instance. The others look for due tasks at start-up and once an hour, and a task that was being carried out when its instance died is not taken again until someone asks for it again. So every instance looks at ECF's tasks every 30 seconds (`ecf.tasks.watchEvery`) and asks again for one that is overdue by more than two minutes (`ecf.tasks.overdueAfterSeconds`). The instance that asked carries it out. A task that is only slow then runs twice at once, which every task of ECF tolerates. A task that failed as often as the queue tries is taken no more by the queue, and asking again does not change the count of its failures; so the watch starts such a task afresh when it is overdue, and the log names the last error. The queue of an instance can also stop for good, when the database fails at the wrong moment: it then takes nothing any more until the process is started again. The watch sees that as well (since 2026-12-25): when a task this instance asked for again has not been carried out for ten minutes, by any instance, while the database answers and the queue of this instance has delivered nothing at all, the instance ends, and the platform starts a new one (`ecf.tasks.restartWhenStuck`; switched off, the instance stays and the log says that it is to be started again). |
+| A queued task does not work inside the transaction of its message | CAP's queue carries out a handler inside one transaction, and ECF's changes join a transaction they find, so that an action of a person and its audit event commit together. Under the queue that made a whole task one transaction: the locks on runs and on the audit record held for as long as a reading of all pull requests takes, and every decision of that reading rolled back by the first statement that failed. Every handler of a queued task therefore runs its work in a context without a transaction (`queuedTask` in `srv/tasks.ts`), and each change commits in a transaction of its own, as the kill test assumes. A handler never throws at the queue either: the queue counts failures. The work of a task that the queue repeats does not run inside the queue at all (since 2026-12-25): the handler starts it and returns, because the queue waits for all messages of a group, and a reading of minutes would hold back every step asked for meanwhile and make the task look overdue to the other instances. A task that comes again while its work still goes on is left out, so one at a time per task and process; work that ends with the process is done again at the next time. |
+| A step does not hold up the queue | The queue carries out its messages in groups and takes the next group when the last is done; all of ECF's tasks are in one queue. A step that the queue waited for, an agent or a deployment of minutes, stopped the reading of Cloud ALM, the sweep and the steps of all other runs on that instance. The handler therefore starts the step and answers the queue (`takeStep`). Nothing is lost by that: the sign of life and the sweep of the row below already recover a step whose instance died. One instance carries out at most six steps at a time (`ecf.runs.parallelSteps`); a further one stays in the queue and is asked for again after ten seconds (`ecf.runs.askAgainSeconds`), by whichever instance has room then. Each waiting step is asked for under a name of its own in the queue, one per execution: the queue keeps one task of a name, and without that every waiting step took the place of the one asked for before it. |
 | A step that is no longer wanted is told to stop | With its sign of life the instance sees whether the execution is still its own. When the run was cancelled, or the sweep gave the execution up, the signal of the step's request is aborted, and an executor that listens stops; the result of one that does not is not taken, as before. |
 | Nothing waits in memory | A run that waits for a person or a job is only a row. It resumes on an event: a decision, a webhook, a callback, or a state read from Cloud ALM. |
 | Every wait has a limit | Each step execution and each open gate has its time written next to it. A scheduled task, the sweep, turns a time that has passed into an event for the engine (RUN-06, TPL-04). |
-| Failures are visible | A message that keeps failing is parked after the retry limit and shown in a system admin view with the reason; nothing is dropped silently. |
-| An instance that dies mid-step does not strand the step | The queue does not recover such a message by itself (spike SP-1, section 12.2). Recovery is the engine's, from its own tables: the instance that runs a step writes a sign of life at intervals; the sweep hands a step to the queue again that nobody took from it, and gives up one whose instance is silent, which the engine then starts as a new attempt, up to three attempts in all. A step is therefore carried out at least once; its executor looks for the effect under the key of the attempt before it repeats it, and the engine takes one result per attempt. The queue's own table is not touched. |
+| Failures are visible | A message that keeps failing is parked after the retry limit and shown in a system admin view with the reason; nothing is dropped silently. A transition read from Cloud ALM that cannot be handled is tried at every reading and given up after ten failures: it is noted as ignored, with the last error as its reason, in place of an error in the log every minute for good. |
+| An instance that dies mid-step does not strand the step | The queue does not recover such a message by itself (spike SP-1, section 12.2). Recovery is the engine's, from its own tables: the instance that runs a step writes a sign of life at intervals; the sweep hands a step to the queue again that nobody took from it, and gives up one whose instance is silent, which the engine then starts as a new attempt. After three losses in a row the step fails and a person looks; losses are counted apart from attempts, since an attempt can also be a retry by a person, and such a retry starts the count afresh. The sign of life goes on until the result of the step is stored, and storing is tried again after 1, 5 and 15 seconds: a database that does not answer for a moment does not make a finished step look lost. An instance that is stopped lets go of the steps it runs, so that the next sweep starts them again at once and not a minute later. A step is therefore carried out at least once; its executor looks for the effect under the key of the attempt before it repeats it, and the engine takes one result per attempt. The queue's own table is not touched. |
 | What belongs together is written together | The start of a job with the step that waits for it; the result of a job with the record of its work and the end of the job; a decision in a pull request with what follows from it for that pull request. Each is one transaction: an instance that dies leaves all of it or none of it, and what is left undone is done again. |
 | Two instances give failover, not throughput | The instance that enqueues a message processes it; the other instance takes over only what is left behind (SP-1): steps through the sweep, scheduled tasks through the watch of the row above. Sizing is by instance size, not instance count. |
 | External calls are bounded | Cloud ALM calls pass a request budget set to a share of the tenant limit (CALM-11): at most a given number of requests in any window of five seconds. It is a sliding window and not a token bucket, because a bucket lets through up to twice its size within one window. The budget is per process; with several instances each gets its part of the share. Calls of the git provider (section 11, point 136): every call has a time limit, half a minute, and three minutes for the download of a revision. A call that only reads is made again, up to three times, when the provider is unwell or was not reached; a call that writes only when the provider did not take it, because it answered with a rate limit or no connection came about. A rate limit is waited for as long as the provider says, up to a minute; beyond that the call fails and says when to come again. Writes go out one after the other with a second between them, as GitHub asks of clients that write. A reading call for something that was read before asks only whether it changed (a conditional request): the provider does not count the answer "not changed" against the limit of the hour. The files of a commit are kept by its id (points 137 and 138). |
@@ -409,6 +476,17 @@ feature and the job that was started are guarded by the kill test alone.
 | The feature was set to "in implementation" only by the attempt that deployed. | An attempt that found the code deployed left the feature as it was. | The system is asked whether the transport request holds an object of the change. |
 | The requirement review counted ECF's own link to the run among the links it did not open. | The entry in Cloud ALM said so, on every review after the first. | Links to runs of ECF are no material and nothing unread. |
 | With two instances, nothing took over the scheduled tasks of the one that died: reading Cloud ALM, reading pull requests and jobs, the sweep. | Runs stood still until an instance was started. A platform that restarts a dead instance hides this; an instance that is taken away does not come back. | The watch over the scheduled tasks (`srv/tasks.ts`, and the rule above). |
+| A starting instance asked for the sweep before it had put in place what carries out the generating steps (found on 2026-12-24). | A sweep that was due, as it is after a kill, took a waiting step in those milliseconds, and the step failed with "Nothing is installed that runs steps of the kind agent:runner". | The start puts everything in place first, without waiting for anything, and asks for its tasks after that: connections, the source of the templates, and what carries out steps (`install` and `schedule` in `srv/start-up.ts`). A test looks at what is there when each task is asked for. |
+
+One fault was the test's own (found on 2026-12-25). The test process listened on a port at the
+loopback address, and the system can hand such a port to a second listener: what the backends
+sent then arrived at another program, and its answer could not be read. The backends now reach
+the test process through a Unix socket in a folder of its own in the temp folder, where nothing
+else can listen; so the kill test runs on macOS and Linux, and on Windows only under WSL. A
+call that is answered by something else names what answered. A backend ends by itself when the
+test process is ended, schemas that an earlier test left behind are dropped at the next start
+when they are older than an hour, and the output names the points that were not reached and so
+not killed at.
 
 What a kill can still leave behind, because ECF cannot find what it did a moment before it died.
 The test allows exactly these, and nothing else: no second comment, feature, pull request or
@@ -428,6 +506,11 @@ schema is deployed, the death of the database, and the behaviour of the real ada
 caller dies (for ARC-1, section 12.4). A request of the UI that dies with the instance is answered
 with an error, and the person repeats it.
 
+**The start of the backend** (`srv/start-up.ts`, since 2026-12-25). A connection whose
+configuration cannot be used, such as a key file that is missing or an address that is none, is
+written to the log as an error and left out: the backend starts without it, and what needs the
+connection says so when it is asked. One behaviour for every connection.
+
 ### 7.2 Reading Cloud ALM
 
 Only work items of connected projects are read. A system admin connects a project; ECF checks
@@ -445,7 +528,10 @@ that Cloud ALM has it, and records who connected it in the audit record.
    one transaction. A work item that appears after the baseline is noted once, as appeared.
 4. Changes ECF made itself are recognised by the value: a module that writes a watched field notes
    the value it writes, and a transition to exactly that value is ECF's own (CALM-08). Each note
-   explains one transition and runs out after a quarter of an hour.
+   explains one transition and runs out after a quarter of an hour. A feature ECF creates is
+   ECF's own when it appears, and so is the status ECF sets on it. A tag is announced as "this
+   tag added", whatever other tags the work item has when the reader sees it, and for 30 days,
+   because a tag moves no change time and is seen when the work item changes next.
 5. For each transition, see what it means for runs: the decision at a gate, the start of a run,
    or nothing (section 7.7). What was done is noted on the transition.
 6. At a longer interval, read the watched objects completely, to catch deletions and changes that
@@ -457,13 +543,20 @@ What makes the short read safe:
 
 | Concern | Design |
 | --- | --- |
-| A change Cloud ALM shows late | Every read reaches back two minutes behind the newest change seen. A work item returned again has the same fingerprint and yields nothing, so reading a state twice has the result of reading it once. Within that overlap the read also finds changes that move no change time, such as tags. |
-| Answers in pages | Cloud ALM answers in pages, offers no snapshot and, for tasks, no sort order. One request is one moment; several are not, and rows can move between pages while they are read. A read that needs several requests is therefore repeated until two passes return the same work items with the same change times. If they never agree, what was read is stored, but the reading position stays, and the next read asks again from the same point. |
+| A change Cloud ALM shows late | Every read reaches back two minutes behind the newest change seen (`ecf.cloudAlm.overlapSeconds`, 30 seconds at least). A work item returned again has the same fingerprint and yields nothing, so reading a state twice has the result of reading it once. Within that overlap the read also finds changes that move no change time, such as tags. |
+| Answers in pages | Cloud ALM answers in pages, offers no snapshot and, for tasks, no sort order. One request is one moment; several are not, and rows can move between pages while they are read. A read that needs several requests is therefore repeated until two passes return the same work items with the same change times. If they never agree, what was read is stored, but the reading position stays, and the next read asks again from the same point. A page is asked for with 500 rows, and Cloud ALM may give fewer: the next page starts behind the rows that came, not behind those asked for, and the list ends with a page that is empty or has fewer than 50 rows. A list that has not ended after 400 pages fails the read. |
 | Two reads at once | Each reading position has a revision. A read notes it before it asks Cloud ALM and locks the position when it stores. If the revision has moved, another read stored in the meantime and this one gives way: storing it could put an older state over a newer one. |
-| A failed read | Stores nothing and moves nothing. The reason and the number of failures in a row are kept on the reading position and shown to system admins; the next interval tries again. One project's failure does not stop the others. |
+| A failed read | Stores nothing and moves nothing. The reason and the number of failures in a row are kept on the reading position and shown to system admins; the next interval tries again. One project's failure does not stop the others. Three projects are read at a time. A failure that is not about one project, such as no connection or a refused sign-in, ends the cycle: every further read would wait for the same failure, and the next cycle reads what was left. |
 | Time | Change times are kept and compared as Cloud ALM writes them, with up to nine fraction digits. A task's change time has more digits than a JavaScript date can hold. |
 | No waiting transaction | The request to Cloud ALM runs outside any database transaction. |
-| Names | The core domain knows work items by ECF's names for their fields (status, approval state, assignee, tags, custom fields and so on). The Cloud ALM adapter translates. A record it cannot read fails the read; it is not stored in part. |
+| Names | The core domain knows work items by ECF's names for their fields (status, approval state, assignee, tags, custom fields and so on). The Cloud ALM adapter translates. A record it cannot read is left out and named by its key on the reading position, where a failed read is shown; the others are stored (until 2026-12-25 one such record failed the read of its project). A record is never stored in part. A description or a document is read as HTML up to 2,000,000 characters. |
+
+A project that is connected again goes on where its reading stopped when that was within the
+last 24 hours. After more than that it starts from a new baseline, and the answer says so: what
+changed in Cloud ALM in the meantime starts no run, because every such change would start one at
+once, days late. A run is not started by hand either for a work item that is rejected in Cloud
+ALM, where the template has an approval there: the run would stop at that gate at once
+(CALM-13).
 
 ### 7.3 A text-only agent step
 
@@ -503,7 +596,10 @@ text and returns text, and has no tools.
    a setting). The model that answered is recorded, and each attempt is costed at the price of
    the model that made it.
 6. **Check the answer** against the form of a review (AI-02). An answer that is not a review fails
-   the step. So does a declined task, an answer cut off at its cap, and a passed time limit.
+   the step. So does a declined task, an answer cut off at its cap, and a passed time limit. For
+   a requirement that every model declined, the reason says what a developer can do, ask again
+   or cancel the run, and the requirement gets an entry that no review was made (section 7.8;
+   requirements D68).
 7. **Record.** Every call is stored with product, model asked and model that answered, address,
    fingerprints of instructions and inputs, a list of what was given (titles and sizes, no
    content), tokens, ECF's estimate of the cost, and the outcome (AI-08). The review is stored as
@@ -555,8 +651,11 @@ estimate. Tools and the fixed form of the answer work together. One review is on
 cost of others will differ.
 
 The kill switch (AI-11) is a setting a system admin changes at run time. Every agent step asks
-it before it starts; a refused step fails and a developer retries it when agents are allowed
-again. Setting the switch also asks the git provider to end the jobs in which agents work at
+it before it starts; a refused step fails. While agents are stopped, a retry of such a step by a
+person is refused (409) and uses up no attempt, and so is a retry of a step for which the run
+has reached its cost limit, until a process admin has raised it. When agents are allowed again,
+ECF starts the steps again that failed for the stop, by itself; a run that is paused is left as
+it is. Setting the switch also asks the git provider to end the jobs in which agents work at
 that moment: a job that worked on would spend up to its limit while the switch says that
 nothing runs. Its step fails when the job is read as ended. Jobs of the unit tests hold no
 agent and run on, and a call of a model in the backend, which takes seconds, finishes.
@@ -573,6 +672,20 @@ that failed. A step that is refused fails with the numbers. A process admin rais
 of that one run, which is on the audit record, and whoever steers the run retries the step.
 The limit of a run is never lowered: a run that should cost less is cancelled. The page of a
 run shows what it has cost and what it may cost.
+
+**The task of an agent, as the port takes it** (`AgentTask`, since 2026-12-25). Three things
+were added. A task can carry a check of its own beyond the schema (`check`): for an answer with
+a fault the agent is asked once more, in the same conversation and within the cost limit, with
+the fault named; what it answers then is returned as it is, and the step judges it as before. A
+task can name the moment its step runs out of time (`deadline`): an agent that looks things up
+stops doing so in time to give its answer, where before only the signal ended the task and
+what was paid until then was lost. And a text ECF cuts for a task or keeps of an answer is cut
+with a note that says how much was left out; an answer that was cut off says which bound cut
+it, the largest answer of the installation or what the cost limit left. The title of a section
+of a task stands outside the fence of its material, where the agent reads the words of the
+process. So a title is one line, and a name from outside goes into it only when it is a path or
+an identifier without a blank (`isPlainName`); anything else is named inside the fence, with
+the material it belongs to (AI-09).
 
 ### 7.4 A repository agent step
 
@@ -754,7 +867,7 @@ stages:
 | `stages` | Passed in order. A stage is: enter, steps, route, gate, leave. |
 | `steps` | Carried out one after the other. A step that checks returns whether its checks passed, were blocked, or are incomplete; anything but passed rejects the stage (COD-08). A step that fails for a technical reason fails the run until a developer retries it. |
 | `route` | After the steps: ends the run with a hand-over when one result of one step is one of the listed values, and, where `and` names a second result, that one is one of its listed values as well. This is the only kind of condition a template has. The delivered review template ends a run this way only for a requirement the review found ready; one that needs clarification waits for the decision in Cloud ALM (decided on 2026-12-01). |
-| `gate` | An approval, in Cloud ALM or in a pull request, and where a rejected stage goes: `stop`, or back to this or an earlier stage. With `after: commit` the run returns there only once its pull request points to another commit, and waits until then (status `awaiting-change`): for a change a person writes, where judging the same commit again would find the same. A time limit marks the run as overdue; the run keeps waiting. |
+| `gate` | An approval, in Cloud ALM or in a pull request, and where a rejected stage goes: `stop`, or back to this or an earlier stage. With `after: commit` the run returns there only once its pull request points to another commit, and waits until then (status `awaiting-change`): for a change a person writes, where judging the same commit again would find the same. With `onChangeRequest`, at a gate a pull request decides, a review that requests changes goes its own way, back to this or an earlier stage whose agent reworks what was reviewed (section 7.13); closing the pull request still goes where a rejection goes. A time limit marks the run as overdue; the run keeps waiting. |
 | `accountable` | For a stage in which an agent generates: the person who answers for the result (GOV-04) and the role that may start it (RUN-11). |
 | `maxRounds` | How often a stage that others return to is entered at most; three when not set. At the limit the run stops (TPL-12). |
 
@@ -766,7 +879,9 @@ approval is part of a gate and not a step type.
 the line. The core domain then checks, on the template alone: names are unique; the start names a
 field the work item has; every stage does something; a route names a step of its stage, a result
 with a fixed list of values, and only values from that list, and leaves later stages reachable; a
-rejected stage returns to a stage that exists and does not lie ahead; agent steps have limits for
+rejected stage returns to a stage that exists and does not lie ahead, and so does a review that
+requests changes, which `onChangeRequest` accepts only at a gate that a pull request decides;
+agent steps have limits for
 time and cost; files lie inside the template's folder and exist; a stage in which an agent
 generates names its accountable person. Two rules guard the development system (D34, GOV-10,
 GOV-11): a check step with the development system as target is refused unless an approval in a
@@ -775,7 +890,8 @@ with that setting the template is accepted and carries a notice that is stored w
 activation in the audit record. An approval in Cloud ALM does not count for this rule, because
 nobody can say who gave it. Finally the installation is asked: a step that nothing installed can
 run, or whose limit its executor cannot keep, is a problem. Checks that need Cloud ALM (whether a
-status exists, which API scopes are missing) come with work package 5.
+status exists, which API scopes are missing) come with work package 5. (As of 2026-12-25 they
+are not built.)
 
 **Cost limits (D41).** No model interface enforces a limit in money. An executor that cannot keep
 the cost limit of a step says so when the template is checked, and the template is refused. How
@@ -802,9 +918,9 @@ result that arrives twice, late, or for an attempt that no longer counts stays w
 | Start | A transition that meets `start`, or a developer | Enters the first stage. The stored state of the work item is the lock for starting, and the database allows one active run per template and work item (RUN-01). |
 | Step finished | The executor, in the call or reported later | Takes the result once. An invalid result is a failed step (AI-02). |
 | Step lost, step overdue | The sweep | Lost: starts the step again as a new attempt; the third attempt that is lost fails the step. Overdue: fails it. |
-| Decision | A transition in Cloud ALM; the git provider adapter later | Leaves the stage, or rejects it. Recorded with person, channel, revision and evidence (GOV-01). |
+| Decision | A transition in Cloud ALM; the git provider adapter later (since built: a review, the merge or the closing of a pull request, section 7.9) | Leaves the stage, or rejects it. Recorded with person, channel, revision and evidence (GOV-01). |
 | Accountable person | The directory of persons, or a developer who starts the stage | Goes on with the steps. Until then the run waits (D40). |
-| Pause, resume, cancel, retry | A developer | While paused, results and decisions are taken and nothing new is started. Cancel withdraws the running step. |
+| Pause, resume, cancel, retry | A developer | While paused, results and decisions are taken and nothing new is started: a person who starts a stage or retries a step is told "The run is paused. Resume it first." (409). Cancel withdraws the running step. |
 
 A decision in Cloud ALM that is already there when the gate opens counts, because the person may
 approve while the run is still busy (CALM-13). A stage the run returned to needs a new decision: a
@@ -834,6 +950,12 @@ git repository comes with the git provider adapter, behind the same interface. S
 Cloud ALM (TPL-11), layered configuration, notifications and the kill switch follow with the
 packages that need them.
 
+Since built (as of 2026-12-25): the executors of all steps the delivered templates use (sections
+7.3 to 7.19), templates from the repository of the project (section 7.9), notifications in the
+UI (section 7.17), the kill switch (section 7.3), and decisions read from pull requests (section
+7.9). Still open: the directory of persons, so a generating stage still waits for a developer to
+start it; stage tags; layered configuration.
+
 ### 7.8 What ECF writes to a work item
 
 Built in work package 5 for requirements (tasks). Writing is off unless the installation switches
@@ -844,6 +966,18 @@ it on; a template that publishes to Cloud ALM is refused at activation while it 
 | Activity entry (VIS-05) | A comment in one fixed layout: that an AI agent wrote it and which model, that it is a recommendation and no decision, verdict with summary, solution approach with reasons, the standard function meant and what to confirm, feasibility, findings by severity, open questions, assumptions, what was not read, what happens next, and the mark of run and stage. | One entry per run and stage. ECF notes the comment's id and changes the comment in place; if the note is missing, it finds the entry in Cloud ALM by its mark (CALM-11, VIS-08). |
 | Link to the run (VIS-02) | A reference named "ECF run" to the permanent address of the run, `/runs/{id}` below the address of the installation. Without a configured address no link is written. | ECF reads the references first; Cloud ALM itself accepts the same link twice. |
 | Tag (VIS-04) | `ECF`. | The call of Cloud ALM for tags takes the whole list, so ECF reads the list just before and sends it with the tag added. It announces the tag to its own reader, so that the change is known as ECF's own and starts nothing (CALM-08). |
+
+A requirement that every model declined to review gets the same entry with other words: that no
+review was made, that this is no judgement of the requirement, and what happens next. It names no
+category of the refusal. A later attempt changes it in place, and a review that is made takes its
+place (requirements D68). Where the entry replaces a review ECF made of the requirement as it
+was before, it says that an earlier review stood there, that it does not hold for the
+requirement as it is now, and that it is kept with the run.
+
+The mark of an entry is the sentence "ECF run <id>, stage <stage>." with its full stop, so that
+the mark of one stage is not found in the mark of another whose name begins with it. An entry
+ECF noted and somebody deleted in Cloud ALM is looked for by its mark and written anew; before,
+every retry of the step failed on the comment that was gone.
 
 The entry is built from the checked result only. Every text of the result is escaped, so nothing
 an agent wrote can become markup, and the only tags are those of the layout (CALM-10). The entry
@@ -857,7 +991,8 @@ comment, a reference nor a tag moves the change time of the task. A reference ma
 `http` address. Reading works for the description of a task, its document assignments with the
 documents' content, its relations and its references.
 
-Until the UI exists, the address of a run leads to the run as the run service returns it.
+Until the UI exists, the address of a run leads to the run as the run service returns it. Since
+the UI exists (section 7.16), it leads to the page of the run there.
 
 ### 7.9 Working with the git provider
 
@@ -906,20 +1041,49 @@ started a stage of the run or answers for one, and who started the run. Such a p
 ask for changes. The pull request has to go into the branch of the project: one that goes
 elsewhere leaves the gate waiting, and one that was merged elsewhere rejects it, because the
 change will not reach the branch any more.
-The gate is passed when the pull request is merged with the approvals it asks for. It is rejected
-when such a person asks for changes to that commit, or the pull request is closed without a merge.
+The gate is passed when the pull request is merged with the approvals it asks for, also when the
+request for changes of another reviewer still stands for that commit: who merges decides at the
+provider, and ECF records who approved. While the pull request is open, the gate is rejected
+when such a person asks for changes to that commit; it is rejected as well when the pull request
+is closed without a merge. What an account said last and has not taken back counts. A comment
+says nothing about approval. A review that was dismissed says nothing either: a request for
+changes the same account made before it stands again, and an approval the account gave before
+it does not count again, so the account approves anew (the account may have asked for changes in
+the review another person dismissed, and no approval comes back by what another person does).
+A request for changes is a rejection of its own kind: the gate may send it back for a rework
+where a closed pull request stops the run (`onChangeRequest`), and ECF acts on the request of
+one commit once. A run that comes back to the gate with the same commit, because nothing was
+changed, waits there for another commit or an approval, and the pull request's note says so.
 A pull request that is merged without the approvals ECF can attribute leaves the gate waiting, and
 the reason is shown with it, with whose approval did not count and why.
+Three cases decide nothing, each with its reason in the note of the pull request (since
+2026-12-25). A gate with strict separation counts no approval while a commit of the pull request
+names no account of the provider, as author or as committer: ECF cannot tell who wrote it
+(requirements D72). The same holds while the provider lists fewer commits than the pull request
+has. And a pull request with more reviews than ECF reads, 1,000, decides nothing by its reviews,
+since ECF cannot tell what every reviewer said last; a new pull request for the branch starts
+afresh. A pull request of a run that was closed or merged takes no further commit: when ECF
+writes for the run again, it takes an open pull request of the branch or opens a new one in its
+place, and the audit event `run.pull-request-attached` names the one it replaces (`replaces`).
+A pull request from a fork is neither offered in the list a developer chooses from nor taken.
 
 **Events.** ECF reads the pull requests that runs wait for at intervals (one minute by default).
 The address for deliveries, `/webhooks/github`, takes a delivery only with GitHub's signature over
 the bytes of its body, once per delivery id, up to 1 MB and 300 a minute per instance. A delivery
 decides nothing: it makes ECF read that pull request at once. This closes spike SP-6: the body is
-read from the request before CAP's own handling sees it.
+read from the request before CAP's own handling sees it. Only deliveries with a valid signature
+count against the 300 a minute: what nobody signed is refused first and counts for nothing,
+otherwise anyone could use up what the provider may deliver. The id of a delivery is deleted
+after 30 days; the provider sends none again after that long.
 
 **Accounts.** A system admin maps an account of the provider, by its id, to a person of ECF and
-confirms the roles that person holds. The backend has no directory of users: roles come with the
-token of whoever is signed in, and a reviewer in a pull request is not signed in to ECF.
+confirms the roles that person holds. ECF asks the provider for the account when it is mapped
+(`account` of the port): an id the provider does not have is refused, a program is refused,
+since only the account of a person is mapped to a person, and the login that is stored is the
+one the provider gave, not one that was typed. This needs the connection to the provider and
+the App installed at least once, and no further permission of the App. The backend has no
+directory of users: roles come with the token of whoever is signed in, and a reviewer in a pull
+request is not signed in to ECF.
 
 **Templates and protection.** A project with a repository takes its templates from
 `.ecf/templates/` at the head of the branch pull requests go to; where the repository holds none,
@@ -934,6 +1098,10 @@ connecting it.
 
 Not built yet in part one: the reader of the manifest; what the requirement review reads from the
 repository (point 29); the protection check before a generation step, which comes with that step.
+Since built: the reader of the manifest (section 7.11). As of 2026-12-25 the requirement review
+still reads nothing of the repository and says so in every review (requirements D42), and the
+protection of the branch is checked when the repository is connected and when a template is
+activated, not before each generation step.
 
 **Checked against GitHub.** The contract tests of `packages/adapter-github` ran on 2026-12-05 as
 the App registered in `consetto`, against the private repository `consetto/test-repo` (eight
@@ -944,6 +1112,17 @@ confirm that GitHub does not tell how a branch of a private repository on the fr
 protected (answer 403 from both interfaces), which ECF reports as not known. Not checked there:
 reviews by persons and a merge, and the protection of a branch that has one; the second needs the
 public repository of section 11, point 27.
+
+**What the port reads besides** (since 2026-12-25): the repositories the App can reach
+(`repositories`) and the branches of one (`branches`, at most 300), for the lists a system admin
+chooses from when connecting a project; an account by its id (`account`); and the reviews of a
+pull request with the note whether the provider returned them all (`reviewsOf`). A rate limit of
+the provider holds back every call made with the same token until the time the provider named,
+not only the call that met it, and a reading of all pull requests ends on it and goes on at the
+next interval. A token the provider refuses is asked for once more, with the installation of the
+App looked up again, because the App may have been installed anew. A comment is cut at 65,000
+characters with a sentence that says so, which is what GitHub takes; the review ECF renders for
+a pull request is cut at 60,000.
 
 ### 7.10 The AI code review
 
@@ -1000,6 +1179,19 @@ blocked by a finding of a severity the step's `blocking` names (errors when not 
 acceptance criterion that is not met. It is incomplete when a part of the change could not be
 handed over or the agent says it did not look at one. With `blocking: []` the review advises and
 always passes. Overruling a single finding is not built.
+
+Since 2026-12-25 an incomplete review fails its step, with what was not looked at, in place of
+sending the change back: it names nothing an agent or a developer could repair, and an agent
+with nothing to change fails. A retry has the pull request reviewed again. A file of the change
+that is no text ECF reads is no longer a reason for an incomplete review: ECF itself names it as
+an error finding at that file ("The file cannot be reviewed"), which the next change can repair.
+When the provider does not return the whole list of the changed files, the step fails before a
+model is asked. A review this step made of the same commit in an earlier round, and passed
+under the same rules, is used again and not paid for twice: the run comes back with the same
+commit when an agent that was to rework it changed nothing. When every model declines the
+review, the reason says that asking again may be answered and costs again, and that no change
+passes the stage without its review: otherwise a developer cancels the run, and people review
+the pull request without ECF.
 
 **Where people see it.** As the step's `publish` says: a check named "ECF code review" on the
 reviewed commit with the findings at their lines, one comment in the pull request that ECF changes
@@ -1101,7 +1293,10 @@ restores after each check holds nothing of the run by then.
 `/odata/v4/run/DeployedObjects` says what each run left in which system.
 
 **The delivered template** `templates/abap-change`: review, deployment to the sandbox with the
-system checks, approval in the pull request.
+system checks, approval in the pull request. Since 2026-12-08 (section 11, point 77) its order
+is: checks without a system and the AI review, approval in the pull request, then deployment of
+the approved commit to the development system with the system checks; a check in a sandbox
+before the approval is an option marked in the file.
 
 **Checked on A4H** on 2026-12-05, with A4H configured under two names, as the sandbox (package
 `$ECF_T1`) and as the development system (package `ZECF_T1`), and the templates read from
@@ -1172,6 +1367,46 @@ nothing for an object type, and ECF cannot tell that from a run that broke, so i
 ABAP Cloud ones processes a CDS view. Overruling a single finding with a recorded reason is not
 built (point 39).
 
+**What the hardening of 2026-12-25 added to the deployment.**
+
+- *The development system is compared before it is written* (TEC-06, R10; requirements D70).
+  For every object the deployment would write over or delete, it looks at what the system holds.
+  In order is the version the change started from: the base of the branch, and where the branch
+  took in its target since, the target as it was then. In order as well is a version whose
+  changes the change contains. Anything else is a version that another change or a person in the
+  system wrote since: the deployment is refused before anything is written, and the reason
+  names the objects and what to do, update the branch and have it approved again, or bring the
+  version of the system into git first. Source is compared part by part without its layout,
+  objects written from values by their values, and a deletion with every part the earlier
+  version had. An object the system holds under a name the earlier revisions do not have at all
+  is written over, with a note in the report. A sandbox is not compared: ECF brings it to a
+  commit and back whatever it holds.
+- *A step that ends early ends the deployment in order.* When the step is cancelled or its time
+  has passed, the deployment stops where stopping leaves the system in order: before anything
+  is written, between two objects, and before the activation. What it had written by then is
+  taken back. From the activation on it goes to its end, because the system has changed for
+  everyone; only the checks are left out.
+- *The restore of a sandbox has a time limit of its own*, ten minutes, so that a check that ran
+  out of time still brings its sandbox back.
+- *What a failed deployment left behind is noted.* A deployment that failed after its
+  activation leaves objects active or deleted, since nothing is taken back then. These are
+  kept in `DeployedObjects` like those of a deployment that succeeded, so that no other run
+  deploys over them unseen (RUN-13) and the run is known to have left them there.
+- *No transport request for nothing.* A commit that changes no object of the system needs no
+  transport request, and none is created for it.
+- *A named transport request is asked for at the system* before it is kept: the action
+  `nameTransport` refuses a request the system does not have or that cannot be used (409), says
+  so when the system could not be asked (502), needs the key for deployments to that system
+  (409 without it), and refuses a run that has ended (409).
+- *Where the objects of a change may go.* The file `.abapgit.xml` is read from the protected
+  branch and not from the change, since it says in which folder the objects are and how a folder
+  stands for a package: a change that could write it could send its objects anywhere. A
+  protected branch without the file fails the step. With the folder logic FULL, where the name
+  of a folder is the name of a package, a folder of the change may stand only for a package of
+  the project: the root package, one whose name begins with the root's and `_`, or one the
+  manifest names under `folders`. The name of an object or a package must have the form of a
+  name: letters, digits, `_` and `$`, after a namespace in slashes where there is one.
+
 ### 7.12 The generating step
 
 Built on 2026-12-06 as work package 7, after spike SP-4 (section 12.6). An agent step with
@@ -1235,11 +1470,34 @@ covered by tests:
 - After ECF's commit of the second round, GitHub showed the old commit in the pull request for a
   moment, and the review judged that one. ECF now waits for the pull request to show its commit.
 
+**A review that requests changes to the code** (since 2026-12-25, requirements D69). With
+`onChangeRequest: { returnTo: implementation }` on the approval gate, as in the delivered
+template `abap-feature`, the change goes back to the agent with what the reviewers wrote, as
+the design does (section 7.13): the words of people who may approve at the gate, for the commit
+the gate decided on, as material, with path and line and without a quote of the line. The task
+goes through an input of a pipeline, which holds less than a request to a model: 30 remarks at
+most, each cut at 1,500 characters, 20,000 in all, and a section that says what to repair is
+cut at 24,000; what was left out is said. A request without a word fails the step before a job
+is started and paid for. A request that no longer stands, because it was dismissed or its
+reviewer approved since, starts no job either: the step succeeds, and the gate decides on the
+pull request as it is. An agent that changes nothing for the remarks commits nothing: ECF says
+so in the pull request, once, the step succeeds with that statement, and the run waits at the
+gate for a person to change the code or a reviewer to approve it as it is. With findings of a
+check to repair as well, an empty change stays a failure.
+
+**Jobs nobody waits for, and jobs without a result** (since 2026-12-25). When the run was
+cancelled or the time of the step has passed, ECF asks the provider to end the job of the agent:
+it would spend up to its limit for a result nobody takes. A job that returned no result that
+can be read says nothing of what it cost; its call is then reckoned at its cost limit, so that
+a job that broke off does not cost nothing on paper and retries do not pass the limit of the run
+unseen. A failure of the provider that passes, or its request to slow down, while the result of
+an ended job is fetched does not fail the step: the result is read again at the next reading,
+within the time limit of the step.
+
 Not built: the report of the job with its identity token; a container image for the step; a self-hosted runner;
 the unit tests without a system as a command for the agent while it works (ECF runs them after
 the generation, section 7.15); the
-tool for an agent to try its change in the sandbox (D46); stopping the job at the provider when
-its run is cancelled, so that such a job runs to its end and its result is not read; storing the
+tool for an agent to try its change in the sandbox (D46); storing the
 transcript in ECF, which stays with the run of the pipeline for 30 days; providers other than
 GitHub. A repository whose workflows live in another, private repository of the organisation
 cannot fetch the step program with the token of the job: the workflows and the step program are
@@ -1259,9 +1517,10 @@ technical design for a requirement (SOL-01), and ECF proposes it as a pull reque
 | The file | ECF writes it from the answer, as Markdown with the same parts in the same order for every design, at the path the step names (`docs/design/<display id>.md` in the delivered template). The step may write this file and no other, and never one that governs the process. |
 | Branch and pull request | `ecf/<display id>-<title>-design`, created from the head of the governing branch; one commit by the App with the labelled lines of section 7.12; a pull request against the governing branch that says what the design proposes, its open points, and that merging approves it. |
 | Approval | The gate of the stage is the pull request: a person with the role the template names approves the commit and merges. Reviewers comment on lines or change the file there first; the approval then has to be for the commit that is merged. Closing without a merge stops the run. ECF never merges. |
+| A review that requests changes | With `onChangeRequest: { returnTo: design }` on the gate, as in the delivered template, the design goes back to the agent (requirements D67). The step reads the reviews given for the commit the pull request points to by people with the role of the gate, and what they wrote: the text of each review and what stands at lines of files (`remarks` of the git port). The agent gets the design as the branch has it, a rule of ECF for the rework, and those words as material, each with its line and what the line reads; reviewers are numbered, not named. Words of anyone else do not reach it. It answers with the whole design; ECF commits it on the same branch and brings the description of the pull request up to date. The request was for the commit before, so the gate waits for a review of the new one. The remarks are read for the commit the gate decided on, also when the branch got another commit since, which nobody reviewed. Only a request that still stands counts: when it was dismissed, or its reviewer approved since, nothing is reworked and nothing committed, and the gate decides on the pull request as it is. A request without words fails the step, with what a reviewer has to do before a retry. An answer that changes nothing is not committed: ECF says so in the pull request, once, and the run waits at the gate. The stage is entered three times at most (`maxRounds`). Without `onChangeRequest` a request for changes stops the run; the pull request says which of the two holds. |
 | One pull request at a time | When a pull request passes its gate by being merged and the run goes on, ECF sets it aside with the stage and the approved commit, and the run is free for the next. The code's pull request is opened on a branch of its own, from a governing branch that now holds the design. |
 | The code after it | The generating step names the design with `design`. The agent is told to implement what the file says, to follow it where it and the requirement differ and to say so, and not to change it; a change to it would be refused, because the file lies outside the folders of development objects. Without the file at the commit the step fails. The code review reads the same file (section 7.10). |
-| Repetition | The answer of the agent is kept before anything is committed. A step that is carried out again commits that answer and asks no agent again. |
+| Repetition | The answer of the agent is kept before anything is committed. A step that is carried out again commits that answer and asks no agent again. The kept answer holds only while the branch is where the agent read it, or its newer commit is that answer itself or left the design file as the agent read it; when somebody changed the file in between, the agent is asked again with the file as it is, since the kept draft would undo that change without a word. |
 
 The template delivered for the whole chain is `abap-feature`: requirement review with approval in
 Cloud ALM, design, the feature in Cloud ALM (section 7.14), implementation, code review, approval,
@@ -1283,10 +1542,10 @@ product owner approved and merged pull request 12, and the run completed, with a
 each of its three gates: the requirement in Cloud ALM, the design and the code in their pull
 requests. The audit record verified.
 
-Not built: an AI review of a design (SOL-02); regenerating a design from the comments of its
-reviewers, who change the file themselves instead; the document in Cloud ALM for each approved
-design (SOL-04, SOL-05); the feature in Cloud ALM that follows from it (SOL-06); a design kept
-elsewhere than in git.
+Not built: an AI review of a design (SOL-02); a rework from what is said in the conversation of
+the pull request outside a review, or from comments of people who may not approve; the document
+in Cloud ALM for each approved design (SOL-04, SOL-05); the feature in Cloud ALM that follows from
+it (SOL-06); a design kept elsewhere than in git.
 
 ### 7.14 The feature of a run
 
@@ -1302,7 +1561,7 @@ of its own between the design and the implementation.
 | What goes into a new feature? | The title of the requirement; a description with the summary of the approved design, as text, saying where the design is; priority, release and scope of the requirement where it has them; links to the design's pull request and to the run in ECF. Status and responsible person are left as Cloud ALM sets them. ECF then links the feature to the requirement. |
 | What does ECF write later? | The pull request of the code as a further link, once it exists. No comment (D26). |
 | The status | Once a deployment of the run has put code on a transport request, ECF sets the feature to "in implementation" (`IN_REALIZATION` in the interface), when it is in a status before that. A feature that is there or further is left alone, and ECF moves a feature no further. A deployment that needs no request, as to a sandbox in a local package, changes nothing. When Cloud ALM refuses the status, the run notes it and goes on. |
-| What does the run keep? | The feature with its display id, where it came from, and when ECF set it to "in implementation" (`/odata/v4/run/Features`). |
+| What does the run keep? | The feature with its display id, where it came from, and when ECF set it to "in implementation" (`/odata/v4/run/RunFeatures`). |
 
 Checked on the test tenant on 2026-12-08, before building: a feature is created with its
 external reference and links in one call and comes back in the status `CREATED`; linking it to a
@@ -1322,7 +1581,9 @@ Not built: features that are linked to a requirement through one of its user sto
 Cloud ALM also allows and ECF does not follow yet (point 76); reading the transport request of
 the feature from Cloud ALM instead of having a developer name it; any status after "in
 implementation", which belongs to deployment and tracking; user stories and library entries that
-follow from a design (SOL-06, release 1).
+follow from a design (SOL-06, release 1). Since 2026-12-22 the check of a tested feature reads
+the transport requests of a feature from Cloud ALM (section 7.19); for the deployment step a
+developer still names the request.
 
 ### 7.15 Checks without a system
 
@@ -1338,7 +1599,7 @@ before anyone is asked: in the delivered templates they are the first step of th
 | How do the tests run without a system? | The step program translates the classes with the abaplint transpiler onto the open-source library `open-abap-core`, both pinned, and runs each test method by itself with a program of its own, so that one test that cannot run stops no other. A failed assertion is a failed test. Anything else that goes wrong, such as a type or class the library does not have, makes the test "not run", with the reason. A test the job never reported is "not run" as well. |
 | Can a change write the result of its own tests? | The tests run in one process with the program that reports them, so the change gets no JavaScript into that process (section 11, point 132). A commit in which a source names `@KERNEL`, with which the library hands JavaScript to the transpiler, is not translated and none of its tests run. The process is started so that no text runs as program code: the runtime would run a condition given as text (`LOOP … WHERE (text)`) as JavaScript, so a test that reaches one is "not run", with the reason. The lines of the report start with a mark that is made for each run and handed to the program on its standard input, before anything of the change is loaded; it is in no file. What remains is in section 8.7. |
 | What counts? | Of abaplint: findings in files the change touches, at their lines. What it finds in other files is a number in the result. Of the unit tests: every failed test of the revision, since a change can break the test of another class. The severities that block come from the template (`blocking`, by default errors). |
-| What could not be checked | A check that did not run at all, such as abaplint with a configuration it cannot read, makes the result incomplete, which stops the stage (COD-08). A single unit test that needs a system is listed as not run and does not stop the stage, unless the template says `notRun: block`. Neither is ever shown as passed. |
+| What could not be checked | A check that did not run at all, such as abaplint with a configuration it cannot read, makes the result incomplete, which stops the stage (COD-08). A single unit test that needs a system is listed as not run and does not stop the stage, unless the template says `notRun: block`. Neither is ever shown as passed. The record names the unit tests as `passed` only when a test ran and passed: where none could run they are `not-run`, and where the code has none `no-tests` (since 2026-12-25; before, code without tests read as passed). The check of a tested feature notes an object without unit tests as a finding for information (section 7.19). |
 | Which configuration? | `abaplint.json` of the governing branch, whatever the change makes of the file. A repository without one is checked with the configuration delivered with ECF (syntax and the rules that find real faults), and the result says so. |
 | The order | abaplint first. When it blocks, the unit tests are not started: code that does not parse is not worth a job. |
 | What people see | The check "ECF offline check" at the commit of the pull request, with the findings at their lines, the table of the checks, what was not run, and a link to the run. It says that no AI agent took part. |
@@ -1381,7 +1642,7 @@ TypeScript, with one page of ECF's own for the diff.
 | Runs | A list report on all runs with filters for status, template and project, and "Start a run" with a value help over the work items ECF has read. |
 | Page of a run | An object page: what the run is at and waits for, its template, project and times, links to the work item in Cloud ALM and to the pull request, and sections for steps, stages, results, AI agents with their cost, jobs of the pipeline with links to their runs, deployments, earlier pull requests, decisions and the history. A result opens on a page of its own with its content. |
 | Actions | The actions of the run service as buttons in the header. A button is there only when the action is possible in the state of the run and for the role of the person; the backend says so with each run it returns, and refuses the action anyway when it is called without the right. |
-| Staying current | The page of a run reads again every 15 seconds while the run has not ended, the page is in front and no dialog is open. |
+| Staying current | While the run has not ended, the page is in front and no dialog is open, the page asks every 15 seconds how many events the run has, and reads itself again only when that number moved (since 2026-12-26; before, it read all of itself every time). After 15 minutes without input of the person it asks no more, as the bell and the numbers of the home page do: a page left open must not keep the session alive for ever. |
 | The change | A page of ECF's own with the editor of spike SP-5. At the left the files of the pull request, those with findings first; at the right the file before and after, side by side or unified; a file that is new or gone in one column. Findings of the offline check, the AI review and the system check lie at their lines: a mark in the margin, a tint, the text in a row under the line. Findings without a place are listed beside the files. "Next finding" and "Previous finding" go through all files. |
 | Where the change comes from | `Runs(<id>)/change()` reads the pull request of the run, or the last one it had, at the commit the checks judged, against the commit it left its target at, from the git provider at that moment. ECF keeps no copy of code. Findings are those of the latest record of each kind about that commit; where a record is about another commit, the page says so. |
 | Addresses | `/runs/<id>` leads to the page of the run; with `path`, and `line`, to that place in the change. The offline check and the system check write each finding in the pull request as a link to its line. |
@@ -1403,7 +1664,15 @@ application router is to serve the same files under the same policy (package 11)
 **Tests.** Integration tests cover what the backend adds. Four tests drive the UI in Chrome
 against the backend with stand-ins (`npm run test:ui`): the work list by role, an action on the
 page of a run, the change with a finding at its line, and that the policy refuses nothing. They
-are not part of `npm run check`: they need Chrome and SAP's delivery network.
+are not part of `npm run check`: they need Chrome and SAP's delivery network. With the pages of
+section 7.17 there are thirteen in `test/ui/ui.test.ts` (as of 2026-12-26): also the home page,
+the settings and the project selector, requirements, features and pull requests, notifications,
+the administration, the audit record, the message of the frame for a person without a role or
+a backend that does not answer, the language and the formats with a run that moves, and who is
+offered the start of a run. What of the UI needs no browser is tested with the unit tests of
+`npm test` (`test/unit/ui-*.test.ts`): the modules that call the backend, hold the session and
+the person and stop the polling, the cells of the export of the audit record, and the texts:
+every text a view, the manifest, an annotation or a page names is defined, and none is unused.
 
 **Looked at with real data (2026-12-09).** Against the development database with the runs of
 the earlier tests: both lists, the page of run 3-111 with its five steps, pausing and resuming a
@@ -1417,6 +1686,10 @@ design (UI-09); ordering by relevance and summaries in the change (UI-11); the c
 iterations (UI-13); translations; a link from a finding of the AI review in the pull request to
 its line. The product owner confirmed on 2026-12-09 that the default address opens a
 requirement in Cloud ALM; the default address of a feature is not verified.
+
+Since built (section 7.17): the home page with tiles, the project selector in the header, the
+page of a requirement with its review, and sign-in through the application router, which the
+first installation on BTP used (section 11, point 144).
 
 ### 7.17 The UI after the first milestone
 
@@ -1464,7 +1737,14 @@ Not built in this slice: the names of the assignee (ECF holds the id only) and u
 
 Not built in this slice: the names for the status of a feature beyond "Created" and "In
 Implementation" (other codes are shown as they are), the files of a feature whose code did not
-go through ECF, and reading all pull requests of the repositories (point 107).
+go through ECF, and reading all pull requests of the repositories (point 107). Since then the
+view also names "Not Planned", "In Testing" and "Successfully Tested", and shows a code it has
+no name for in a readable form, `SOME_CODE` as "Some code". Since 2026-12-26 the names are
+Cloud ALM's own for every status: for a feature the seven of its list of feature statuses, read
+from the tenant (`CREATED` is "In Specification", `APPROVED_FOR_DEPLOYMENT` "Ready for
+Production", `CONFIRMED` "Deployed"); for a requirement the names the tenant returned
+(`CREATED` is "In Refinement", `TO_BE_APPROVED` "In Approval") and, for the statuses no
+requirement of the tenant was in, the names of SAP's description of the Tasks API.
 
 **Slice 4: notifications (built on 2026-12-10; point 103).**
 
@@ -1475,7 +1755,7 @@ go through ECF, and reading all pull requests of the repositories (point 107).
 | New or seen | ECF keeps per person which notification they have seen in which state (`NotificationsSeen`: run, kind, and since when). A run that comes back to a state is new again. Opening the bell notes everything shown as seen. |
 | The bell | In the header, with the number of new notifications; it asks again every minute. Its list shows the work item, what is asked or what happened, and since when; a press opens the run. |
 | The settings | A second area, "Notifications", with a switch per kind, kept per person (`UserSettings`). A kind that is switched off is not told and not counted. |
-| Not built | Email and other channels outside the UI (RUN-06) follow with the deployment. A notification tells of what waits now; it is no history of what happened. |
+| Not built | Email and other channels outside the UI (RUN-06) follow with the deployment; as of 2026-12-25, after the first deployment, they are not built. A notification tells of what waits now; it is no history of what happened. |
 
 **The page of the system admin and the process admin (built on 2026-12-11; point 118; UI-15
 and the activation part of UI-14).** Until then everything on it was a call to the backend, which
@@ -1486,7 +1766,7 @@ on BTP needs a token of the person.
 | Where | One page, `#/Administration`, behind a tile of the home page that only system admins and process admins see. The services check the role themselves; the page only hides what a person may not do, and says so to who opens it by its address |
 | Projects | The connected Cloud ALM projects with their repository and branch, their two SAP systems, their active templates and how the reading of Cloud ALM is doing. A system admin connects and disconnects a project, sets its repository (the page then says how the branch is protected) and names its systems from those the installation is connected to |
 | Process templates | A process admin chooses among the templates the project's repository or the installation has, has one checked, and activates or deactivates it. What the check finds is shown as the backend says it |
-| Accounts at the git provider | Whose approval in a pull request counts: login, number of the account, person and roles. The system admin types the number; ECF does not look it up (point 118) |
+| Accounts at the git provider | Whose approval in a pull request counts: login, number of the account, person and roles. The system admin types the number; ECF does not look it up (point 118). Since 2026-12-25 ECF asks the provider for the account of that number when it is mapped, refuses a number the provider does not have, and keeps and shows the login the provider gave (section 7.9) |
 | Agents | The switch that stops all agents, with a question before it is used |
 | Connections | Read-only, from `installation()` of the system admin's service: Cloud ALM and whether ECF writes there, the git provider and whether it takes deliveries, the model, each SAP system with what ECF may do there, and the address of ECF. No key and no address of a system is in the answer |
 | Changing calls | All changing calls of the UI go through one helper (`call.ts`). On BTP the application router takes a change only with a token it handed out before; the helper fetches it when the router asks for it. Before, the calls the UI made itself (settings, notifications seen, start of a run) would have been refused there |
@@ -1547,6 +1827,32 @@ Fiori elements derives the binding of a page from the pattern of its route; a li
 address that is no entity set, such as `#/Work`, needs `contextPattern: ""` on its target, or
 the framework asks the backend for a resource of that name.
 
+**What the hardening of 2026-12-25/26 changed in the UI and in what it reads.**
+
+| Part | As built |
+| --- | --- |
+| The state of a run | One vocabulary in every list, tile and page: "Waits to be started", "In work", "Waits for approval", "Waits for a change", "Needs attention", "Paused", "Done", "Stopped". The lists of runs, requirements and features filter by these words (`RunStates` of the run service) |
+| The title of a run | A column of the view of the runs, taken from the work item as ECF last read it, so that the lists search, filter and sort by it in the database. Before, the backend filled it in for each read |
+| Columns the backend fills in | What is in no table, such as the address in Cloud ALM or what the person may do, is annotated as not filterable. A caller who filters by such a column all the same is answered with 400 and a sentence, in place of an error of the database |
+| Fixed lists | `WorkItemKinds`, `SystemRoles` and `RunStates` are lists of codes and names, in no table and the same for everyone: whoever may call the run service reads them, whatever project they reach. They feed the dialogs of `start` and `nameTransport` and the filters |
+| What is asked at a pull request | `RunPullRequests.waitsFor` says what the pull request of a run still waits for, `approval` or `merge`, as the reading of the pull request noted it. The view makes "Merge the pull request" of an approval that only lacks the merge, and "Approve and merge" otherwise, in the same words in the list of runs and the list of pull requests |
+| Starting a run | "Start a run" is offered only to requirement engineers and developers, who may use it; the service refuses everyone else as before |
+| Lists | Every list of ECF's own pages shows all its rows: projects, accounts, the people of a team, the files and findings of a change, the files of a feature. A list of a model stops at a hundred unless told otherwise, which it now is |
+| Language and formats | The texts of ECF are English only, so UI5 is told to speak English too; dates and numbers follow the format of the browser |
+| No role, or no answer | A person who is signed in and has no role of ECF gets a page of the frame that says so and whom to ask. When the backend does not answer at the start, the page says that this may pass, with "Try again". Before, both showed an empty frame |
+| The administration: choosing | A system admin chooses the Cloud ALM project to connect, the repository of a project and its branch from lists: `cloudAlmProjects()`, `repositories()` and `branches(repository)` of the system admin's service. Each answers 503 when the connection is not configured and 502 with a sentence when Cloud ALM or the git provider cannot be asked; the id or the name can still be typed then. Emptying the repository of a project disconnects it, after a question |
+| The administration: what it shows | The column for the reading of Cloud ALM shows a warning when work items were left out as unreadable (section 7.2). The answer to connecting a project carries the note of a new baseline as a message (`sap-messages`), which the page shows. Mapping an account shows the login the git provider gave for the number (section 7.9) |
+| The bundle | `Component-preload.js` holds the frame of the page as well, and `index.html` loads it itself before the frame starts, so that the frame and what it needs come in one file |
+
+What the hardening changed in who reaches what (section 8.2). The check of whether a person
+reaches a project reads in a transaction of its own, which ends with the reading: in the
+transaction of the request it kept a connection of the database for as long as the request
+lasted, also while the request waited for Cloud ALM or the git provider. What it read is kept
+for the request, so a request that reads several things asks once. `connectProject` commits the
+project and its audit event before the team is read from Cloud ALM, since the entry holds the
+lock of the audit record. The numbers of the home page are read in the transaction of their
+request, one after the other on one connection.
+
 ### 7.18 Whose turn it is in a run
 
 Built on 2026-12-12 with the roles of D61 (point 120). Three things are kept apart: what a role
@@ -1590,7 +1896,9 @@ of its stage. ECF reads the Responsible of a requirement and of a feature; the f
 and Tester of a feature it does not read yet.
 
 **Not built** of D61: the accountable person for an approval made in Cloud ALM, and separation of
-duties as a setting of the template. Runs that were stored before this have no `askedOf` until
+duties as a setting of the template (since built on 2026-12-16 for approvals in a pull request:
+`separation` on the approval, section 7.9; not for approvals in Cloud ALM, and not for who wrote
+the requirement). Runs that were stored before this have no `askedOf` until
 they move again; an installation that has such runs sets it once (there is none but the
 developer's own).
 
@@ -1609,16 +1917,17 @@ the result on the feature in Cloud ALM.
 | Which requests? | Those the feature names in Cloud ALM: assigned to it, or added to it by hand (two lists of the Features interface, which give numbers only, D27). And those ECF created or was told for the feature and its requirements in the development system. A request ECF knows and the feature does not name is a finding: it would not move on with the feature. |
 | What do they hold? | Read from the development system of the project through ARC-1: the entries of each request and of its tasks. An entry for a part, such as a method, stands for its object. Each object is checked once, however many requests hold it. |
 | What is checked? | The object as the system holds it now: the syntax check, the unit tests of classes, the ATC for objects with source, as the step names them, with the variant and the exceptions of the template. Nothing is written to the system and nothing is read from git, so the check also covers code that never was in git. |
-| What is not checked? | A package; an object of a type ECF does not read, such as the contents of a table; an entry ECF cannot name the object of, such as a single function module. Each is listed with its request and the reason. An object that is in a request and no longer in the system was deleted, which the result says. |
+| What is not checked? | A package; an object of a type ECF does not read, such as the contents of a table; an entry ECF cannot name the object of, such as a single function module. Each is listed with its request and the reason (`notChecked` of the record), and is not counted among the objects that were checked. An object that is in a request and no longer in the system was deleted, which the result says. |
 | When does it not pass? | A finding of a severity that blocks, errors by default; a request the system does not have. It is incomplete, which is no pass either, when a check could not run, when the feature has no request, or when the requests hold nothing ECF can check. Both end the run with the reason: the stage has no approval and stops on rejection. |
 | What is the specification? | The requirements Cloud ALM links to the feature, with their descriptions and linked documents, and those ECF worked on for the feature. And their approved designs, where the template says where a design lies and the repository of the project has the file. A feature without a requirement is not reviewed: there is nothing to review against, which is incomplete and costs no call of a model. |
 | Which guidelines? | Those of the project, as in the review of a pull request (requirement AI-07): the files the step names under `knowledge`, read with the template from the protected branch, which are rules like the criteria; and the documents of Cloud ALM it names under `documents`, which are checked against and stay material. The record keeps which files were given and which version of each document was read. A file or a document the template names and ECF cannot read fails the step: no review is made without its rules. The delivered template has a guideline file with a rule for the clean core, for a project to replace; the ATC with the variant of the project checks what a system can check of such rules. |
-| What does the agent read? | The source of the objects the check found, read from the development system as it is there: the whole source, each part as a file named as abapGit names it, with its lines numbered. One request, without tools. A part that is too long, or sources that are too many together, are not given, and the review is incomplete then. Requirements, designs, sources and what the system's checks found are material: fenced, and never followed. |
+| What does the agent read? | The source of the objects the check found, read from the development system as it is there: the whole source, each part as a file named as abapGit names it, with its lines numbered. One request, without tools. A part that is too long, or sources that are too many together, are not given, and the review is incomplete then. A part of the specification that could not be read, such as a picture in a requirement or a requirement Cloud ALM no longer has, does not make the review incomplete: the agent is told what was not given and judges what depends on it as not shown (`notGiven` of the record). Requirements, designs, sources and what the system's checks found are material: fenced, and never followed. |
 | What does it answer? | The form of a code review: a verdict, the acceptance criteria each as met, not met or not to tell, and findings at a file and a line. A finding at a place the agent was not given is kept without the place. It blocks like a code review: by a finding of a blocking severity, or by a criterion that is not met. |
 | Is it in git? | A check step with the check `git`, alone in its step and last in the stage, so that it runs only for what passed the checks and the review. It reads the protected branch of the repository of the project with its manifest, and compares each object the check found with the system: source part by part without line ends and blanks at the end, objects written from values by their values, as a deployment compares them. An object the system no longer has is compared too: git should have lost it. An object with a version that is not active is not compared, since the request carries the active one; that is incomplete. |
 | Code that is not in git | The step says what happens (`notInGit`). `fail`: every object that is not in git as the system holds it blocks. `pull-request`: ECF writes the version of the system to a branch of its own (`ecf/check-<feature>`), opens a pull request into the protected branch and passes; the feature page links to it. A person approves and merges it, ECF never does. An open pull request of an earlier check of the feature is continued. |
 | What ECF cannot bring to git | ECF writes the source files of an object git already has, and removes the files of an object the system no longer has. An object git does not have at all needs its metadata file, which ECF does not write: abapGit knows the original language and the attributes of the object, ECF would guess them. The same holds for an object written from values, such as a data element, that differs. Both block with what to do, and then no pull request is opened for the other objects either: half of a feature in git would look like all of it. A project without a repository blocks as well; its template leaves the step out. |
 | What people see | The page of the feature shows the latest check: how it went, the requests with their state and where ECF knows them from, the review with its summary and criteria, the comparison with git with the link to the pull request, the findings of the system, of the review and of the comparison, and what was not checked. |
+| Repetition | A review that was made for a round of its stage is not made, and not paid for, twice: a step that is carried out again, because its instance died before the result was taken, uses the record. |
 | What the run keeps | One record per check (kind `transport-check`), one per review (kind `transport-review`) and one per comparison (kind `transport-git`), with the findings in the common form; the call of the agent with what it was given, not its content; and an entry in the audit record for a pull request ECF opened or continued. |
 
 **The mark on the feature.** People move a feature forward in Cloud ALM, so that is where they
@@ -1631,11 +1940,15 @@ the feature per check, named after the time and the result, such as "ECF check 2
 that ended on a finding that blocks; incomplete one that ended because something could not be
 checked. A run a person cancelled gets no link.
 
-A run ends where a step blocks, so no step can write the link. The sweep of runs does (section
-7.1): for every run of a feature that has ended within the last seven days and has no record of
-a mark yet, under the lock of the run, so that two instances write one link. The adapter adds a
-link only when the feature has none with that address, so a repetition after a crash writes
-nothing twice. What Cloud ALM refuses is tried again at the next sweep. The run keeps what was
+A run ends where a step blocks, so no step can write the link. A scheduled task of its own
+does (`ecf-feature-marking`, every minute, `ecf.cloudAlm.markEvery`; until 2026-12-25 the sweep
+of runs did, which restarts steps and must not wait for Cloud ALM): for every run of a feature
+that has ended within the last seven days and has no record of a mark yet. Cloud ALM is asked
+outside any transaction, and the record is written under the lock of the run, so that two
+instances write one link. The adapter adds a link only when the feature has none with that
+address, so a repetition after a crash writes nothing twice. What Cloud ALM refuses is tried
+again at the next pass; from the second refusal in a row the run waits, a minute first and twice
+as long after each further refusal, six hours at most. The run keeps what was
 written (kind `transport-mark`), the audit record has an entry, and the page of the feature
 says which link the feature has. A template with `mark` is refused when the installation does
 not write to Cloud ALM or does not know its own address.
@@ -1672,7 +1985,7 @@ Threats and the control that answers each:
 | Threat | Control |
 | --- | --- |
 | Code that no person approved reaches the protected branch by the check of a tested feature | ECF writes the version of the system to a branch of its own and opens a pull request; it never merges, and the branch protection of the repository decides as for every pull request. The pull request is opened only after the checks of the system and the AI review passed. Names from the system are written as plain text into the commit and the pull request. |
-| Text in a work item, file or comment instructs the agent | Such text is passed as marked data, never as instruction. More important: the agent has nothing to misuse. It has no push credential, no SAP access and no authority towards ECF; its output passes schema validation, patch policy, checks and a human gate. |
+| Text in a work item, file or comment instructs the agent | Such text is passed as marked data, never as instruction; the title of a section of a task, which stands outside the marks, carries only ids and plain names (section 7.3). More important: the agent has nothing to misuse. It has no push credential, no SAP access and no authority towards ECF; its output passes schema validation, patch policy, checks and a human gate. |
 | A branch rewrites its own pipeline, checks or agent role | Pipelines are dispatched on the default branch and call a central workflow pinned by commit. Runner groups accept only that workflow. Governing files are read from the protected ref. The ECF App has no permission to change workflow files. The patch policy rejects such paths. |
 | Forged or replayed webhook | Signature check with a constant-time comparison; delivery id stored and refused on repeat; processing after acknowledgement; missed deliveries fetched from the provider. A webhook is a hint: ECF reads the object again before acting. |
 | Forged or replayed result of a job of the pipeline | ECF does not take a result from whoever sends one: it fetches the result from the git provider, compares it with the digest the provider keeps, and accepts it only for the step and the commit it dispatched, from a run that called the pipeline pinned by its commit. A result counts once, and not after the time of its step. The job's own report to ECF, proven by its identity token (issuer, audience, expiry, repository id, the pinned workflow reference, run id and attempt, commit, and a token id not seen before), comes with the deployment (section 8.7). |
@@ -1683,7 +1996,7 @@ Threats and the control that answers each:
 | A compromised dependency or image | Lock files, dependency review, pinned actions and image digests, a software bill of materials and provenance for every release. |
 | The backend is asked without a sign-in, or by a person without the role | Every service asks for a role; only the endpoint classes below that say so answer without a sign-in, and none of them returns data. What the services show is read-only and changed by actions only (section 8.2). A role says what a person may do, not where: the run service shows and takes only what belongs to a project the person reaches, which is one whose team in Cloud ALM names them or that a system admin granted them (section 8.2). Which pull request a run takes a developer says; ECF takes one itself only from a branch of the repository, which needs the right to write there (section 7.9, point 126). |
 | The audit record is changed afterwards | The chain of hashes, one writer, and triggers in the database (section 8.4). |
-| A deployment changes what does not belong to the change | A deployment writes only into the packages of the manifest, never over what another run, another request or another person changed, and only to systems whose role was named (section 7.11). |
+| A deployment changes what does not belong to the change | A deployment writes only into the packages of the manifest, never over what another run, another request or another person changed, and only to systems whose role was named (section 7.11). Where the objects of a change go is read from the protected branch (`.abapgit.xml`, the manifest), a folder stands for a package of the project only, and a name that has the form of no name is refused. The development system is compared with the versions the change started from before anything is written. |
 | Text from Cloud ALM or a repository acts in the page of a person | The UI shows such text as text. A Markdown file is shown as a page only through a sanitizer, and HTML written into it is shown as the text it is; a text handed to a control is escaped or set through its setter (section 7.17). The content security policy allows no inline script, so that a fault in this stops there. |
 
 Endpoint classes of the backend:
@@ -1752,10 +2065,10 @@ How the audit record is built (in the code since the foundation package):
 | Product metrics | Reading lag, queue depth, parked messages, step durations, gate waiting time, rework rate, cost per run. |
 | Alerts | Reading lag above twice the interval, parked messages, broken audit chain, credential close to expiry, budget exhausted. |
 | Health | Liveness without detail; readiness checks database and queue. |
-| Deployment | Multi-target application archive; blue-green deployment for the backend; schema changes by expand and contract. |
+| Deployment | Multi-target application archive; blue-green deployment for the backend; schema changes by expand and contract. As built: designed for two versions at once, not tried; the installation guide deploys with a short stop of the backend. |
 | Backup and restore | Database backups by the platform. After a restore ECF starts in a reconciliation mode: it compares its state with Cloud ALM and git and lists differences before any run continues (NFR-20). |
 | Upgrade | Runs keep their template revision and step image version (NFR-19). The step runner image and the workflows are versioned together and referenced by digest and commit. |
-| Kill switch | One setting that stops dispatching agent steps and deployments; running jobs are cancelled through the git provider (AI-11). |
+| Kill switch | One setting that stops dispatching agent steps and deployments; running jobs are cancelled through the git provider (AI-11). As built: it stops agent steps from starting and ends the jobs of agents at the git provider; checks and deployments are not stopped (section 7.3). |
 
 ### 8.6 Configuration and extensibility
 
@@ -1768,11 +2081,13 @@ How the audit record is built (in the code since the foundation package):
 | Level | What |
 | --- | --- |
 | Unit | Core domain without CAP or network: template validation, state machine, policy, patch rules |
-| Contract | Each adapter against recorded and mocked interfaces; the Cloud ALM client also against the test tenant |
+| Contract | As built: the adapters for Cloud ALM, ARC-1 and GitHub against real systems (`npm run test:contract`), skipped without their configuration; against stand-ins in the unit tests of each adapter |
 | Integration | CAP services with mock users on PostgreSQL in a container, each test file in a database schema of its own, deployed by the same program a deployment runs. No second database engine: the tests run on what production runs on. |
 | End to end | A scripted run against a test repository, the test tenant and A4H |
 | Security | Tests that try to change governing files, replay callbacks, approve as the wrong person, and apply patches outside scope; each must fail |
-| Agent quality | A reference set of requirements, designs and diffs with known defects, run per agent adapter (AI-03) |
+| UI | Thirteen tests drive the built UI in Chrome against the backend with stand-ins (`npm run test:ui`); not part of `npm run check`. What of the UI needs no browser is tested with the unit tests (`test/unit/ui-*.test.ts`) |
+| Kill | A whole run with the backend killed at every point of it (`npm run test:kill`, section 7.1) |
+| Agent quality | A reference set of requirements, designs and diffs with known defects, run per agent adapter (AI-03). Not built |
 | Architecture | A build check that the core imports no adapter or vendor package |
 
 **The security tests** (built on 2026-12-10, work package 11). The row "Security" of the table is
@@ -1794,6 +2109,13 @@ name that is none, and the files of the UI (policy, and paths that leave its fol
 backend is configured on a platform (identity service, no user of its own, no page that lists the
 services) is tested in a process of its own (`test/unit/production-profile.test.ts`).
 
+Two attacks were added to the list on 2026-12-25, both under the threat "A deployment changes what
+does not belong to the change", each with the tests that prove it fails: "A change brings its own
+settings of abapGit, or a folder with the name of a package of another project, or an object whose
+name is a path, so that its objects go where the project has no business", and "A change is
+deployed over a version of an object that another change, or a person in the system, wrote since
+its branch started" (section 7.11).
+
 What the controls of section 8.1 still lack. Each line is an entry `open` of the list:
 
 | Threat | Open |
@@ -1801,16 +2123,16 @@ What the controls of section 8.1 still lack. Each line is an entry `open` of the
 | Code that no person approved reaches the protected branch by the check of a tested feature | Tried against stand-ins for the system and for git only. That the branch protection of a real repository holds for the pull request of ECF as for every other is the setting of the repository, which ECF reads for the branch of the project and does not set. |
 | Text in a work item, file or comment instructs the agent | The review of what the transport requests of a tested feature hold reads source from the system and requirements from Cloud ALM as material, fenced like every material; what a model makes of such text in that review was tried against a stand-in for the model only (COD-18). That the agent can neither write into a git directory nor read the model key was tried on a runner with the pinned version of the agent product (section 11, point 131), not by a test of ECF: a new version of the product has to be tried again before it is pinned. What ECF itself holds, whatever the product does, is that the step program reads the change without the git directory of the working copy (code review of 2026-12-16, H-6). |
 | A branch rewrites its own pipeline, checks or agent role | That the ECF App cannot change workflow files is a permission at the git provider, and that runner groups accept only the central workflow is a setting there: the installation guide has to say both, no test of ECF proves them. |
-| Forged or replayed result of a job of the pipeline | A job does not report to ECF: ECF fetches the result from the git provider and checks the pinned pipeline, the step and the commit. The report of the job with its identity token (issuer, audience, expiry, token id) is not built; it comes with the deployment, when the pipeline can reach the backend. The unit tests of a change run in one process with the program that reports them. ECF keeps JavaScript of the change out of that process: it refuses sources that hand JavaScript to the transpiler and starts the process so that no text runs as program code. It relies on the transpiler and its runtime to make of ABAP only what the ABAP says; an error there that lets a change run JavaScript would let it write its own report. The checks of the system after the approval, and before it where a project has a sandbox, do not depend on this (code review of 2026-12-16, M-6). |
+| Forged or replayed result of a job of the pipeline | A job does not report to ECF: ECF fetches the result from the git provider and checks the pinned pipeline, the step and the commit. The report of the job with its identity token (issuer, audience, expiry, token id) is not built. The unit tests of a change run in one process with the program that reports them. ECF keeps JavaScript of the change out of that process: it refuses sources that hand JavaScript to the transpiler and starts the process so that no text runs as program code. It relies on the transpiler and its runtime to make of ABAP only what the ABAP says; an error there that lets a change run JavaScript would let it write its own report. The checks of the system after the approval, and before it where a project has a sandbox, do not depend on this (code review of 2026-12-16, M-6). |
 | A person's or the agent's approval is abused | Separation of duties holds for approvals in a pull request (GOV-02, D61). For an approval in Cloud ALM it cannot be checked: Cloud ALM does not say who changed the field. Who wrote the requirement is not known to ECF either, so that person is not left out. |
 | A person's or the agent's approval is abused | A commit whose e-mail address belongs to no account of the git provider names nobody: its writer is not left out of the approvers. |
-| Stolen long-lived credential | The secret store of the platform (SAP Credential Store, or a user-provided service) is not connected: until the deployment the keys come from the environment of the process. |
+| Stolen long-lived credential | On SAP BTP the keys are in user-provided services, which every Space Developer of the space can read; the SAP Credential Store, with rotation and a record of who read a key, is not connected. Elsewhere the keys come from the environment of the process. |
 | Stolen long-lived credential | That the model key of the agent job belongs to an environment only the default branch may use is a setting at the git provider: the guide for the repository says it, no test of ECF proves it. Whoever may start pipelines of the repository by hand can still hand the agent a task of their own and so spend the key; a workspace of its own with a spending limit bounds that (code review of 2026-12-16, H-9). |
 | Data leaves to a model endpoint the customer did not approve | The allow-list of agent products, models and endpoints per installation and project (AI-10) belongs to release 1 and is not built. Today the endpoint is the one of the installation, and it is recorded with every call. |
 | A compromised dependency or image | The image of the step runner, pinned by digest, is not built: jobs install the agent product and the tools of the checks from a lockfile beside the step program, and the tools of the sandbox from the package archive of the runner. |
 | A compromised dependency or image | A bill of materials and provenance for a release are not produced. |
 | The backend is asked without a sign-in, or by a person without the role | Who reaches a project follows the team of Cloud ALM at the next reading, not at once: a person taken out of a team sees the project for up to an hour, and for as long as Cloud ALM does not give the team. A system admin can refuse the person at once. That a real identity service names a person by the email address Cloud ALM has for them was not tried on BTP: where it does not, nobody but system admins sees a project until access is granted by hand (code review of 2026-12-16, H-5). |
-| The backend is asked without a sign-in, or by a person without the role | Sign-in through the application router with XSUAA, its CSRF protection and its session handling are not deployed and not tested. |
+| The backend is asked without a sign-in, or by a person without the role | Sign-in through the application router with XSUAA, its CSRF protection and its session handling were used on the first installation on SAP BTP and are tested by no test of ECF: the tests hold the configuration of the router only. |
 | The audit record is changed afterwards | The owner of the database can remove the newest events, and the shorter chain still verifies (architecture 8.4). Comparing with a copy outside the database comes with release 1. |
 
 ## 9. Architecture decisions
@@ -1833,7 +2155,7 @@ What the controls of section 8.1 still lack. Each line is an entry `open` of the
 | AD-14 | Fiori elements for OData V4 with custom pages; standalone application router | Matches Cloud ALM's look with little own UI code; no dependency on a launchpad subscription | Freestyle UI5 throughout; managed application router |
 | AD-15 | Own append-only, chained audit table; platform audit log as a second sink | The product's record must outlive platform retention and be exportable | Platform audit log as the record |
 | AD-16 | Secrets, identity and artifact storage behind ports | BTP services on BTP, ordinary equivalents elsewhere | Direct use of BTP services in the core |
-| AD-17 | Schema changes by expand and contract; blue-green deployment | Two versions can run against one database | Downtime deployments |
+| AD-17 | Schema changes by expand and contract; blue-green deployment (not tried; the guide deploys with a short stop) | Two versions can run against one database | Downtime deployments |
 | AD-18 | An agent step in the backend may read the SAP system through ARC-1 as its tool server (requirements D44). ECF runs the agent's loop itself, offers only tools that read, and connects to ARC-1 with a key that ARC-1 limits to reading without table contents and without SQL. | The review can follow what it finds in the real system; ARC-1 is needed for system checks and deployment anyway; no CI job is needed for a review | Lookups by a step without an agent: cheaper and the agent reaches nothing, but one round only. The agent in the CI runner: one job would hold the model key and an SAP user (AD-10) |
 | AD-19 | The AI code review is an agent step in the backend (requirements D47). ECF hands it the changed objects of the branch against its base, as the abapGit reader computes them, and offers tools that read the repository at the reviewed commit: list, read a file, search within the revision ECF loaded. The tools of AD-18 are added where the template allows them for the step. | The review sees the generated solution in git and can hold it against the real system; it needs no CI job; a small change costs little, because the change is handed over and tools are for looking further | The agent in the CI runner with a checkout: it searches freely, but reaches no SAP system by design, and needs the step runner |
 
@@ -1888,17 +2210,22 @@ development system after people approved it. A project with a sandbox adds the s
 there before the approval. In M1, A4H serves as the development system, and as the sandbox in
 the tests of the sandbox check. Runs end with the delivery phase.
 
+As built (2026-12-25), the chain above is the delivered template `abap-feature`, and its parts
+are delivered as templates of their own, seven in all (`templates/README.md`). A review of the
+design that requests changes sends it back to the agent (requirements D67). The check of a
+tested feature (section 7.19) is a template beside the chain, for a feature.
+
 ### 10.2 M1 scope by building block
 
 | Building block | In M1 | After M1 |
 | --- | --- | --- |
 | Run engine | Triggers on Cloud ALM transitions and git events, stages, gates, bounded rework, deadlines, cancel and retry | Outdated runs, tracking phase, pause on refused credentials |
-| Templates | Schema, validator, one standard template, activation per project by configuration | Layered configuration, activation conditions, further templates |
+| Templates | Schema, validator, one standard template, activation per project by configuration. As built: seven delivered templates, activation by a process admin in the UI | Layered configuration, activation conditions, further templates |
 | Cloud ALM | Reading at intervals with state store, requirement and feature, write-back of comment, link, tag, feature creation; shared client package | Full comparison of all watched objects, other task types, documents |
 | GitHub | App, webhooks, branch and pull request, patch commit, dispatch, artifacts, check run, protection check, account mapping by system admin | Enterprise Server, single sign-on identity lookup |
 | Agents | Claude Code in the runner; Messages interface in the backend; invocation record; limits; kill switch | Second adapter, conformance set |
 | ABAP | abapGit reader for the M1 object types; ARC-1 deploy, activate, ATC, ABAP Unit; one transport request per work item; abaplint and transpiled unit tests | Further object types, sandbox restore, drift report |
-| UI | Work list, run view, diff view with findings | Review views, administration, template and audit views |
+| UI | Work list, run view, diff view with findings. Built beyond that: the pages of section 7.17, among them administration, templates and the audit record | Review views, administration, template and audit views |
 | Security | Everything in section 8.1 | n/a |
 | Operations | Logs, health, parked-message view, audit record with chain | Metrics export, alerts, reconciliation mode |
 
@@ -2100,8 +2427,8 @@ Each package ends with something that runs and is tested.
 | 7 | Step runner and workflows | GitHub adapter, part two (dispatch, workflow runs, artifacts); step CLI, image, central workflow, job identity verification, agent step with patch output, patch policy and commit. Built on 2026-12-06 for the generation of code (section 7.12): adapter, step program, the two workflows, rules for a change, commit and pull request. The design stage was built on 2026-12-08, in the backend (section 7.13). Open: the image, the report with the job identity token | 4, 6 |
 | 8 | ABAP offline | abaplint, transpiled unit tests, common finding format. Built on 2026-12-09 (section 7.15): abaplint in the backend, the unit tests in a job of the pipeline. Open: the ABAP cleaner, a standard export | 7 |
 | 9 | ABAP system | abapGit translator, deploy through ARC-1, activation, ATC, ABAP Unit, transport request. The step that deploys in a run, with the manifest, was built on 2026-12-05 (section 7.11) | 4; 6 for revisions from git |
-| 10 | UI | Work list, run view, diff view with findings. Built on 2026-12-09 (section 7.16), after spike SP-5 (section 12.7). Open: sign-in through the application router, the UI5 tooling for deployment | 4, 6 |
-| 11 | Hardening and end to end | Security tests, end-to-end run, installation guide. The security tests were built on 2026-12-10 (section 8.7), the test that kills an instance during a run (section 7.1) and the end-to-end run as a script (section 10.5) on 2026-12-11. Open: the deployment to BTP (decided on 2026-12-10: to the BTP account of consetto, at a later time), the installation guide | all |
+| 10 | UI | Work list, run view, diff view with findings. Built on 2026-12-09 (section 7.16), after spike SP-5 (section 12.7). Open: sign-in through the application router, the UI5 tooling for deployment. Since 2026-12-23 people sign in through the application router on BTP (point 144); the UI is still built by `app/ecf/build.mjs`, not by the UI5 tooling | 4, 6 |
+| 11 | Hardening and end to end | Security tests, end-to-end run, installation guide. The security tests were built on 2026-12-10 (section 8.7), the test that kills an instance during a run (section 7.1) and the end-to-end run as a script (section 10.5) on 2026-12-11. Open: the deployment to BTP (decided on 2026-12-10: to the BTP account of consetto, at a later time), the installation guide. The guide was written on 2026-12-11 (`docs/installation-btp.md`, point 114), and ECF was deployed to BTP with it for the first time on 2026-12-23 (point 144) | all |
 
 The order after part one of the GitHub adapter is the code review (6a, built), then the deployment
 step (section 11, point 33). Package 9 no longer depends on the step runner: deployment runs in the backend (section 11,
@@ -2333,7 +2660,7 @@ Settled while building the deployment step:
 | 111 | **The actions of the delivered pipelines are pinned by commit** (confirmed on 2026-12-11; section 8.7). | Yes, together with the end-to-end run as a script, so that the test repository is changed once. |
 | 112 | **Who approves the pull requests in the end-to-end run** (confirmed on 2026-12-11). | The script, with the GitHub account of the person who runs it, through the `gh` command, and only when it is started with `--approve`. Without it the script waits for a person. |
 | 113 | **Who starts the stages in the end-to-end run** (confirmed on 2026-12-11). | The script, as a developer in ECF. ECF has no directory of persons yet, so it cannot take the assignee of the requirement as the accountable person (RUN-11); that comes with the sign-in on BTP. Building the mapping first was not chosen. |
-| 114 | **The installation guide is written for BTP** (confirmed on 2026-12-11). A local installation is what a developer of ECF does and is in `docs/development.md`. | The deployment descriptor, the application router and the guide are built first without a Cloud Foundry target; the archive is built locally. The guide counts as untried until it was followed once in the BTP account of consetto. |
+| 114 | **The installation guide is written for BTP** (confirmed on 2026-12-11). A local installation is what a developer of ECF does and is in `docs/development.md`. | The deployment descriptor, the application router and the guide are built first without a Cloud Foundry target; the archive is built locally. The guide counts as untried until it was followed once in the BTP account of consetto. It was followed there on 2026-12-23 (point 144). |
 | 115 | **How the backend on BTP reaches the SAP system** (confirmed on 2026-12-11; target architecture). | ARC-1 is installed on BTP as well, in the same account, and reaches the system through the Cloud Connector. ECF calls ARC-1 by its address on BTP with its keys, as before (D17: ARC-1 unchanged). One ARC-1 instance per system, set up for automation: keys, one technical SAP user through a destination, its own limits. |
 | 116 | **Where the secrets are on BTP** (confirmed on 2026-12-11; changes section 8.3 for the first deployment). | In user-provided services bound to the backend, one per connection. The Credential Store follows; it is needed, not optional. |
 | 117 | **How the UI is served on BTP** (confirmed on 2026-12-11, after the product owner asked for the usual practice). | From the HTML5 application repository behind the standalone application router, as SAP's guides and generators for CAP applications do it and as section 5.1 shows. The router carrying the files itself was the simpler alternative. |
@@ -2364,6 +2691,8 @@ Settled while building the deployment step:
 | 142 | **Whether git has what a tested feature moves on** (requirements COD-18, D65; third part built on 2026-12-22). Code that was changed in the development system directly moves on with the feature, and git does not know of it: the next deployment from git would bring the older version back. | A check step with the check `git` after the checks and the review (section 7.19). It compares the objects of the transport requests with the protected branch as a deployment compares them. The template decides: block, or let ECF open a pull request with the version of the system, which people approve. ECF writes only what it can write faithfully, the source of objects git already has and the removal of deleted ones; a new object and a differing object of values block with what to do. Tried against stand-ins for the system and for git. Open: writing new objects, which needs the metadata abapGit writes; a trial on real systems. |
 | 143 | **How the result of the check shows on the feature** (requirements COD-18, D65 as changed on 2026-12-22). The decision was a comment and two tags on the feature. The test tenant showed that Cloud ALM takes neither for a feature: a tag is accepted and not kept, comments are not offered, and a link cannot be renamed. | One link per check, added when the run has ended, named after the time and the result and leading to the run (section 7.19). Written by the sweep of runs and not by a step, because a run ends where a step blocks. Tried against a stand-in for Cloud ALM; adding a link to a feature was tried against the test tenant. Open: one link that is replaced, once the client for Cloud ALM can delete one; a trial of the whole on real systems. |
 | 144 | **What the first installation on BTP showed** (2026-12-23; findings of the product owner and of the trial, built on 2026-12-23). ECF ran on BTP from a requirement to a transport request and through the check of a tested feature; what stood in the way was in the installation and in the session, not in the runs. | (a) **The session.** A browser kept the page beyond the session, and the page then showed nothing: its calls were answered with the sign-in page. The page is no longer kept by a browser; every call of the UI says that it comes from a script, so that the application router answers an ended session with 401, and the page then loads again, which leads through the sign-in and back. People sign out in the menu of the person: the router ends a session only for a request with the token of that session, and the identity service then shows a page of the router. A new role needs a new session. (b) **The model key.** A key that is configured can be one the provider refuses, as a key of the organisation without the id of a workspace. The id is taken from the service of the key (`workspaceId` in `ecf-model`), before the setting and the environment variable. The backend asks the provider with a request that costs nothing, at the start and for the page "Administration", which shows a refused key as "Not usable" with the reason. (c) **An SAP system that gives no answer** is said in words, with the Cloud Connector as the first place to look, before the status ARC-1 passes on. (d) **A step that failed** is a warning in the log, with the reason the run shows. (e) **A feature that was checked** counts as a feature with activity of ECF, also when no run for a requirement worked for it (view `FeatureActivity`). Open, on the list of the product owner: value helps for the Cloud ALM project and the repository on the page "Administration"; a trial with a person who is a viewer only. |
+| 145 | **What the tests of edge cases on BTP showed** (2026-12-24; decided by the product owner and built on the same day). Requirements with odd content, and pull requests in odd states, ran through the delivered template on BTP: a vague one, one without a description, one of 64,000 characters, one with markup in its title, one that addresses the reviewer; a design merged without an approval, approved and not merged, changed by a person after the approval. Two full runs reached the transport request. | (a) **A request passed on to another model** failed at its next turn: the reply of that model begins with a block the interface takes back only from a request that names the fallback, and the count of the input before each turn did not. It does now. (b) **An SAP system that gives no answer during the comparison of a code review** made the review incomplete, which sent the change back to an agent with nothing to change; the step now fails before a model is asked, and a retry makes the review (section 7.10). (c) **A review that requests changes to a design** ended the run. The gate now has a way of its own for it (`onChangeRequest`), and the design step reworks the design from what the reviewers wrote (requirements D67; section 7.13). The product owner chose the rework over a run that only waits for people. (d) **A requirement every model declines** looked like a broken step. The run stays failed with a retry and says what can be done, and the requirement in Cloud ALM says that no review was made (requirements D68; section 7.8). |
+| 146 | **What the hardening before the first release found** (2026-12-25 and 2026-12-26; a review of the whole code by area, repaired on the same days; not yet confirmed by the product owner, and five of the repairs are decisions, requirements D69 to D73). The review looked at the run engine, the agent steps, the work with git, Cloud ALM and the SAP system, the UI with who reaches what, and the tests themselves. Nothing in it changed what a run is; what it found was in what happens when something outside ECF fails, is slow or says something unexpected. | (a) **The run engine** (section 7.1): the work of a scheduled task runs outside the queue, an instance whose queue is stuck ends and is started anew (D71), losses of a step are counted apart from attempts, the sign of life goes on until a result is stored, an instance that is stopped lets go of its steps, a transition that cannot be handled is given up after ten failures, a retry is refused while agents are stopped or the cost limit is reached, and ECF retries by itself when agents are allowed again (D73, section 7.3). (b) **The agent steps** (sections 7.3, 7.8, 7.10, 7.12, 7.13, 7.19): a review that requests changes to the code goes back to the agent with the reviewers' words (D69), an incomplete code review fails its step in place of sending the change back, a review of the same commit is not paid for twice, a job nobody waits for is ended at the provider, a job without a result is reckoned at its limit, and the title of a section of a task takes only plain names. (c) **Git** (section 7.9): a merged pull request with its approvals passes although a request for changes stands, a dismissed review brings no approval back, a strict gate waits while a commit names no account (D72), a pull request with more reviews than ECF reads decides nothing, an account is checked at the provider when it is mapped, a rate limit holds every call of its token back, and only signed deliveries count. (d) **Cloud ALM and the SAP system** (sections 7.2, 7.11, 12.4): the development system is compared with the versions a change started from before it is written (D70), a deployment that ends early takes back what it wrote, the settings of abapGit come from the protected branch and a folder stands for a package of the project only, paging goes by the rows received, a record that cannot be read is left out and named, and that something is not there is taken from ARC-1 only when it says so beyond doubt. (e) **The UI and access** (section 7.17): one vocabulary for the state of a run, lists that show all rows, the choice of project, repository and branch from lists, a page of the frame for a person without a role, and the check of who reaches a project in a transaction of its own. (f) **The tests** (sections 7.1 and 8.7, `docs/development.md`): the kill test reaches its test process through a socket, since a port at the loopback address was answered by another program; integration tests start without the connections of the shell; contract tests can be required. Two attacks were added to the list of the security tests (section 8.7): a change that brings its own settings of abapGit or names a package of another project, and a deployment over a version the change did not start from. |
 
 Chosen while building the generating step, within these points and for the product owner to
 see: the change travels from the job as the changed files with their whole content, and ECF
@@ -2382,7 +2711,8 @@ Not built with the deployment step: reading the transport request of a feature f
 writing the number of the request to the work item in Cloud ALM (DEP-07); restoring the
 development system (DEP-10, later; a sandbox is restored since 2026-12-10); the tool for an
 agent to try its change (D46, point 99). The offline checks followed on
-2026-12-09 (section 7.15).
+2026-12-09 (section 7.15), and reading the transport requests of a feature from Cloud ALM on
+2026-12-22, for the check of a tested feature (section 7.19).
 
 Not part of the code review step: the reader of the manifest, generation, the design stage, the
 evidence summary. Not built: overruling a single finding (point 39), findings as suggestions to
@@ -2589,6 +2919,17 @@ these names can be written with this request only; the open request `A4HK900172`
 tests, to be given to later runs. The local package `$ECF_T1` is empty: the test objects of the
 earlier tests were deleted on 2026-12-03. The package `ZECF_T2` is empty as well, and its two
 requests, `A4HK900175` and `A4HK900177`, are released.
+
+As built in `packages/adapter-arc1` since 2026-12-25, from what these tests and the later ones
+showed. That something is not there is taken from an answer of ARC-1 only when it says so
+beyond doubt: where the answer names a status, the status decides and must be 404, so that the
+digits 404 in the number of a transport request or the name of an object say nothing; without a
+status the words "not found", "does not exist" or "no such" decide, as whole words. Every other
+failure, a lock, a missing authorisation, a system that does not answer, is no such answer: who
+takes it for one writes what is there already, or cannot put back what it changed. When the
+connection is lost, because ARC-1 was started anew or something on the way dropped it, a call
+that only reads or checks is made once more on a new connection; a call that changes the system
+never is.
 
 ### 12.5 What can serve as a sandbox (2026-12-03, read, nothing tested)
 

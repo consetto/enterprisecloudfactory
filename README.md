@@ -1,8 +1,5 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ecf-logo-dark.svg">
-    <img src="docs/assets/ecf-logo.svg" alt="Enterprise Cloud Factory" width="420">
-  </picture>
+  <img src="docs/assets/ecf-logo.svg" alt="Enterprise Cloud Factory" width="420">
 </p>
 
 # Enterprise Cloud Factory (ECF)
@@ -73,13 +70,15 @@ One requirement, from start to finish, with the delivered template `abap-feature
 2. An AI agent reviews it. It can look things up in your SAP system, read-only. It writes its
    review and its open questions to the requirement as a comment.
 3. A person approves the requirement in Cloud ALM.
-4. An agent drafts the technical design. It arrives as a pull request. Merging it approves it.
+4. An agent drafts the technical design. It arrives as a pull request. Merging it approves it;
+   a review that requests changes sends it back to the agent.
 5. An agent writes the code and the unit tests, in a second pull request.
-6. ECF checks the code: abaplint, unit tests, an AI code review with findings at their lines,
-   and syntax check and unit tests in a sandbox system.
-7. A reviewer approves and merges the pull request in GitHub.
-8. ECF brings the approved commit into the development system, on a transport request, and links
-   everything to the feature in Cloud ALM.
+6. ECF checks the code: abaplint, unit tests, and an AI code review with findings at their
+   lines. A project with a sandbox system adds syntax check, unit tests and ATC there.
+7. A reviewer approves and merges the pull request in GitHub; a review that requests changes
+   sends the code back to the agent.
+8. ECF brings the approved commit into the development system, on a transport request, runs
+   syntax check, unit tests and ATC there, and links everything to the feature in Cloud ALM.
 
 What does not pass goes back to the agent with the findings, and the round starts again.
 
@@ -90,8 +89,9 @@ does not ask them to work differently. It looks at their code at two points.
 
 **In the pull request.** A developer who works with git opens a pull request for the
 requirement. With the template `code-review`, an AI agent reviews it against the requirement,
-with findings at their lines, and the automated checks run. After a person approved and merged
-it, `abap-change` brings the commit into the development system.
+with findings at their lines, and a person approves and merges it. The template `abap-change`
+does the same with the automated checks before the review, and then brings the approved commit
+into the development system.
 
 **When the feature is tested.** A developer who works in the SAP system never opens a pull
 request. Their code is in transport requests. With the template `feature-check`, ECF steps in
@@ -122,14 +122,14 @@ template.
 ### Templates that come with ECF
 
 You do not have to start with the whole chain. Each template is a process you can switch on by
-itself.
+itself. A project has one template in use for requirements, and one for features.
 
 | Template             | What it does                                                                                                                                          |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `approval-only`      | Follows a requirement from "Ready for Approval" to its approval. No AI. The smallest start                                                            |
 | `requirement-review` | An AI agent reviews each requirement and writes the review to Cloud ALM                                                                               |
 | `code-review`        | An AI agent reviews the pull request of a requirement, with findings at their lines                                                                   |
-| `abap-change`        | After the pull request is approved and merged: deployment to the development system, with syntax check and unit tests                                 |
+| `abap-change`        | Checks and AI review of the pull request; after approval and merge, deployment to the development system, with syntax check, unit tests and ATC       |
 | `abap-generate`      | An AI agent writes the change and opens the pull request; review, approval and deployment follow                                                      |
 | `abap-feature`       | The whole chain from requirement to code, as described above                                                                                          |
 | `feature-check`      | When a feature is set to "Successfully Tested": checks what its transport requests hold, reviews it against the requirement, and compares it with git |
@@ -155,7 +155,7 @@ the tests that prove the control (section 8).
 
 ## Try it
 
-ECF is a Node.js application with a PostgreSQL database. You need Node.js 24 or newer and Docker.
+ECF is a Node.js application with a PostgreSQL database. You need Node.js 24 or 26 and Docker.
 
     git clone https://github.com/consetto/enterprisecloudfactory.git
     cd enterprisecloudfactory
@@ -192,13 +192,17 @@ Works today, on a test landscape:
 - Deployment of ABAP to a sandbox and a development system through ARC-1, with syntax check,
   unit tests and ATC
 - Checks that need no SAP system: abaplint and unit tests in the CI pipeline
-- A web UI for requirements, features, pull requests and runs
+- The check of a tested feature: system checks, AI review against the requirement, comparison
+  with git
+- A web UI for requirements, features, pull requests and runs, and for the administration
+- Access per project, from the team of the project in Cloud ALM
 - The audit record
+- Installation on SAP BTP, with sign-in through the platform
 
 Next:
 
 - Extensive Testing on SAP BTP (aka SAP Business AI Platform)
-- The check of a tested feature on real systems
+- The check of a tested feature with transport requests that Cloud ALM assigns
 - Integration with SAP Joule Studio, as soon as SAP makes it possible to call its agents from
   outside, so that agents a customer builds there can take over steps of a process
 - Technologies beyond ABAP. The core is built for it; ABAP is the first
@@ -212,7 +216,7 @@ ECF stands on the work of others:
 - [abaplint](https://abaplint.org) checks ABAP without a system
 - [abapGit](https://abapgit.org) defines the file format the code is kept in
 - [SAP Cloud Application Programming Model](https://cap.cloud.sap) is the framework of the backend
-- [calmp - CALM MCP](https://github.com/consetto/calmcp) shares its Cloud ALM client with ECF
+- [calmcp - CALM MCP](https://github.com/consetto/calmcp) shares its Cloud ALM client with ECF
 
 ## History
 

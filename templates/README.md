@@ -6,11 +6,36 @@ the files the template refers to beside it, such as the role texts of agents.
 The format is described by the schema in `packages/template-schema/template.schema.json`. Point
 your editor's YAML support at it to get completion and error marks while you write.
 
+Seven templates are delivered:
+
+| Template             | Starts when                                    | What it does                                                                             |
+| -------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `approval-only`      | A requirement is set to "Ready for Approval"   | Follows the requirement to its approval in Cloud ALM. No AI                              |
+| `requirement-review` | A requirement is set to "Ready for Approval"   | An AI agent reviews the requirement and ECF writes the review to it                      |
+| `code-review`        | A requirement gets the tag `ecf-code-review`   | An AI agent reviews the pull request of the requirement; people approve and merge        |
+| `abap-change`        | A requirement gets the tag `ecf-abap-change`   | Checks without a system, AI review, approval, then deployment to the development system  |
+| `abap-generate`      | A requirement gets the tag `ecf-abap-generate` | An AI agent writes the change; checks, review, approval and deployment follow            |
+| `abap-feature`       | A requirement is set to "Ready for Approval"   | The whole chain: requirement review, design, feature, code, review, approval, deployment |
+| `feature-check`      | A feature is set to "Successfully Tested"      | Checks what the transport requests of the feature hold, reviews it, compares it with git |
+
+A project has one template in use for requirements and one for features.
+
 Who may approve in a pull request: a person with the role the approval names (`by`), from an
 account a system admin mapped to them. An approval does not count from a person whose own work the
 change is: who opened the pull request, wrote one of its commits, started a stage of the run or
 answers for one, or started the run. `separation: author` on the approval leaves out only who
 opened the pull request, for a team too small for more.
+
+What a review that requests changes does: without a further setting it rejects the stage, as
+closing the pull request does. `onChangeRequest: { returnTo: <stage> }` on a gate that a pull
+request decides sends such a review back to that stage instead, whose agent reworks what was
+reviewed with what the reviewers wrote; `maxRounds` of that stage says how often. The delivered
+template `abap-feature` has it for the design, and for the code at the approval of the pull
+request, which goes back to the stage of the generating agent. Closing the pull request still
+goes where `onReject` says.
+
+`limits.time` of a step is 14 days at most. A wait for people is a gate, not a step that takes
+long.
 
 The delivered template `feature-check` starts when a feature is set to "Successfully Tested" in
 Cloud ALM. It checks what the transport requests of the feature hold, in the development system

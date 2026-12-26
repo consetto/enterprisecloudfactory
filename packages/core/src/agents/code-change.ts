@@ -4,6 +4,16 @@
  * The change itself are files; this is the agent's account of it, in a fixed form. Every text in
  * it is plain text an agent wrote: ECF shows it as such and never follows it.
  */
+import {
+  choiceFault,
+  copyOf,
+  entriesFault,
+  FormReading,
+  keysFault,
+  listPart,
+  textPart,
+} from './form.ts';
+
 export const OBJECT_CHANGES = ['created', 'changed', 'deleted'] as const;
 
 export interface CodeChange {
@@ -28,11 +38,14 @@ export interface CodeChange {
   readonly assumptions: readonly string[];
 }
 
-const texts = (description: string) => ({
-  type: 'array',
-  description,
-  items: { type: 'string' },
-});
+/** The limits of the form. The schema tells them to the agent, and the reader holds them. */
+const MAX_TEXT = 4000;
+const MAX_ITEMS = 60;
+const MAX_OBJECTS = 300;
+const MAX_TYPE = 80;
+const MAX_NAME = 120;
+
+const texts = (description: string) => listPart(description, MAX_ITEMS, MAX_TEXT);
 
 /** The form as JSON Schema, as an agent is given it. */
 export const CODE_CHANGE_SCHEMA: Readonly<Record<string, unknown>> = {
@@ -40,20 +53,20 @@ export const CODE_CHANGE_SCHEMA: Readonly<Record<string, unknown>> = {
   additionalProperties: false,
   required: ['summary', 'changedObjects', 'checks', 'notDone', 'assumptions'],
   properties: {
-    summary: {
-      type: 'string',
-      description: 'What you changed, in three sentences at most. Understandable alone.',
-    },
+    summary: textPart(
+      'What you changed, in three sentences at most. Understandable alone.',
+      MAX_TEXT,
+    ),
     changedObjects: {
       type: 'array',
-      description: 'The development objects you created, changed or deleted.',
+      description: `The development objects you created, changed or deleted. At most ${MAX_OBJECTS} entries.`,
       items: {
         type: 'object',
         additionalProperties: false,
         required: ['type', 'name', 'change'],
         properties: {
-          type: { type: 'string', description: 'The object type, such as CLAS for a class.' },
-          name: { type: 'string' },
+          type: textPart('The object type, such as CLAS for a class.', MAX_TYPE),
+          name: textPart('The name of the object.', MAX_NAME),
           change: { type: 'string', enum: [...OBJECT_CHANGES] },
         },
       },
@@ -78,68 +91,40 @@ export const CODE_CHANGE_SCHEMA: Readonly<Record<string, unknown>> = {
   },
 };
 
-const MAX_TEXT = 4000;
-const MAX_ITEMS = 60;
-
-type Fault = string | undefined;
-
-function textFault(value: unknown, where: string): Fault {
-  if (typeof value !== 'string') return `${where} is not a text`;
-  if (value.trim() === '') return `${where} is empty`;
-  if (value.length > MAX_TEXT) return `${where} is longer than ${MAX_TEXT} characters`;
-  return undefined;
-}
-
-function listFault(value: unknown, where: string): Fault {
-  if (!Array.isArray(value)) return `${where} is not a list`;
-  if (value.length > MAX_ITEMS) return `${where} has more than ${MAX_ITEMS} entries`;
-  return value
-    .map((entry, index) => textFault(entry, `${where}[${index}]`))
-    .find((found) => found !== undefined);
-}
-
-function keysFault(value: unknown, keys: readonly string[], where: string): Fault {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return `${where} is not an object`;
-  }
-  const unknown = Object.keys(value).find((key) => !keys.includes(key));
-  if (unknown !== undefined) return `${where} has an unknown part "${unknown}"`;
-  const missing = keys.find((key) => !Object.hasOwn(value, key));
-  return missing === undefined ? undefined : `${where} lacks "${missing}"`;
-}
-
 /**
  * Checks an answer against the form (AI-02).
  *
- * @returns The account of the change, or what is wrong with the answer.
+ * @returns The account of the change, with what was cut of texts longer than their part allows,
+ *   or what is wrong with the answer. The answer itself is left as it is.
  */
-export function readCodeChange(answer: unknown): { change: CodeChange } | { fault: string } {
-  const change = answer as CodeChange;
+export function readCodeChange(
+  answer: unknown,
+): { change: CodeChange; cut: readonly string[] } | { fault: string } {
+  const change = copyOf(answer) as CodeChange;
+  const form = new FormReading();
+  const limits = { items: MAX_ITEMS, length: MAX_TEXT };
   const fault =
     keysFault(
-      answer,
+      change,
       ['summary', 'changedObjects', 'checks', 'notDone', 'assumptions'],
       'The answer',
     ) ??
-    textFault(change.summary, 'summary') ??
-    (Array.isArray(change.changedObjects) ? undefined : 'changedObjects is not a list') ??
-    (change.changedObjects.length > 300 ? 'changedObjects has more than 300 entries' : undefined) ??
+    form.text(change, 'summary', 'summary', MAX_TEXT) ??
+    entriesFault(change.changedObjects, 'changedObjects', MAX_OBJECTS) ??
     change.changedObjects
       .map(
         (entry, index) =>
           keysFault(entry, ['type', 'name', 'change'], `changedObjects[${index}]`) ??
-          textFault(entry.type, `changedObjects[${index}].type`) ??
-          textFault(entry.name, `changedObjects[${index}].name`) ??
-          (OBJECT_CHANGES.includes(entry.change)
-            ? undefined
-            : `changedObjects[${index}].change is none of ${OBJECT_CHANGES.join(', ')}`),
+          form.text(entry, 'type', `changedObjects[${index}].type`, MAX_TYPE) ??
+          form.text(entry, 'name', `changedObjects[${index}].name`, MAX_NAME) ??
+          choiceFault(entry.change, OBJECT_CHANGES, `changedObjects[${index}].change`),
       )
       .find((found) => found !== undefined) ??
     keysFault(change.checks, ['ran', 'clean', 'remaining'], 'checks') ??
     (typeof change.checks.ran === 'boolean' ? undefined : 'checks.ran is not yes or no') ??
     (typeof change.checks.clean === 'boolean' ? undefined : 'checks.clean is not yes or no') ??
-    listFault(change.checks.remaining, 'checks.remaining') ??
-    listFault(change.notDone, 'notDone') ??
-    listFault(change.assumptions, 'assumptions');
-  return fault === undefined ? { change } : { fault: `${fault}.` };
+    form.list(change.checks, 'remaining', 'checks.remaining', limits) ??
+    form.list(change, 'notDone', 'notDone', limits) ??
+    form.list(change, 'assumptions', 'assumptions', limits);
+  return fault === undefined ? { change, cut: form.cut } : { fault: `${fault}.` };
 }

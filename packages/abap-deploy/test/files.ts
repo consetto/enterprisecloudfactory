@@ -103,6 +103,77 @@ export function domainFiles(name: string, text: string, values: string[] = []): 
   ];
 }
 
+/** A data element typed by a domain, with labels within their lengths. */
+export const dataElementFiles = (name: string, text: string, domain: string): Files => [
+  [
+    `src/${name.toLowerCase()}.dtel.xml`,
+    wrap(
+      `   <DD04V>\n${tags({ ROLLNAME: name, DDLANGUAGE: 'E', DOMNAME: domain, HEADLEN: '55', SCRLEN1: '10', SCRLEN2: '20', SCRLEN3: '40', DDTEXT: text, REPTEXT: text, SCRTEXT_S: text.slice(0, 10), SCRTEXT_M: text.slice(0, 20), SCRTEXT_L: text, DTELMASTER: 'E', REFKIND: 'D' })}\n   </DD04V>`,
+    ),
+  ],
+];
+
+/**
+ * A message class with its messages by number, in English.
+ *
+ * @param german Further texts in German, by number.
+ */
+export function messageClassFiles(
+  name: string,
+  text: string,
+  messages: Record<string, string>,
+  german: Record<string, string> = {},
+): Files {
+  const message = (language: string, number: string, said: string) =>
+    `    <T100>\n${tags({ SPRSL: language, ARBGB: name, MSGNR: number, TEXT: said }, '     ')}\n    </T100>`;
+  const all = [
+    ...Object.entries(messages).map(([number, said]) => message('E', number, said)),
+    ...Object.entries(german).map(([number, said]) => message('D', number, said)),
+  ];
+  return [
+    [
+      `src/${name.toLowerCase()}.msag.xml`,
+      wrap(
+        `   <T100A>\n${tags({ ARBGB: name, MASTERLANG: 'E', STEXT: text })}\n   </T100A>\n   <T100>\n${all.join('\n')}\n   </T100>`,
+      ),
+    ],
+  ];
+}
+
+/** A service binding for OData V4 and the user interface, of one version of a service definition. */
+export const serviceBindingFiles = (
+  name: string,
+  text: string,
+  definition: string,
+  published = false,
+): Files => [
+  [
+    `src/${name.toLowerCase()}.srvb.xml`,
+    wrap(`   <SRVB>
+    <METADATA>
+     <NAME>${name}</NAME>
+     <TYPE>SRVB/SVB</TYPE>
+     <DESCRIPTION>${text}</DESCRIPTION>
+    </METADATA>
+    <CONTENT>
+     <BIND_TYPE>ODATA</BIND_TYPE>
+     <BIND_TYPE_VERSION>V4</BIND_TYPE_VERSION>
+     <SERVICES>
+      <item>
+       <SERVICE_NAME>${name}</SERVICE_NAME>
+       <SERVICE_CONTENT>
+        <item>
+         <SERVICE_VERSION>0001</SERVICE_VERSION>
+         <SRVD_REF><NAME>${definition}</NAME></SRVD_REF>
+        </item>
+       </SERVICE_CONTENT>
+      </item>
+     </SERVICES>
+    </CONTENT>${published ? '\n    <PUBLISHED>true</PUBLISHED>' : ''}
+   </SRVB>`),
+  ],
+];
+
 export const programFiles = (name: string): Files => [
   [`src/${name.toLowerCase()}.prog.abap`, `REPORT ${name.toLowerCase()}.\n`],
   [
@@ -118,6 +189,21 @@ export const repository = (files: Files, rootPackage = 'ZPROMO') =>
 export function planOf(base: Files, head: Files): Plan {
   const headRepository = repository(head);
   const planned = planDeployment(changesBetween(repository(base), headRepository), headRepository);
+  if ('problems' in planned) throw new Error(planned.problems.join('\n'));
+  return planned.plan;
+}
+
+/**
+ * The same plan, with what the change started from: the base, and further revisions the branch
+ * took in since. With it the deployment looks before it writes over an object.
+ */
+export function planFrom(base: Files, head: Files, also: Files[] = []): Plan {
+  const headRepository = repository(head);
+  const baseRepository = repository(base);
+  const planned = planDeployment(changesBetween(baseRepository, headRepository), headRepository, [
+    baseRepository,
+    ...also.map((files) => repository(files)),
+  ]);
   if ('problems' in planned) throw new Error(planned.problems.join('\n'));
   return planned.plan;
 }

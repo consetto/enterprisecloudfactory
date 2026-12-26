@@ -14,9 +14,13 @@
  * objects, behaviour and service definitions. An object that is written from values, such as a
  * domain or a table, is named as not compared.
  */
+import { containsChangesOf } from '@ecf/abap-deploy';
 import { type RepositoryObject, SOURCE_TYPES, sourceObject } from '@ecf/abapgit';
 import { diffLines, renderDiff, type SystemSession } from '@ecf/core';
 import type { ChangedObject } from '../git/change.ts';
+
+// The deployment asks the same before it writes over a version it did not expect.
+export { containsChangesOf };
 
 /** The difference of one part is shown up to this many characters. */
 const MAX_DIFFERENCE_CHARACTERS = 20_000;
@@ -65,33 +69,6 @@ export function normal(source: string | null | undefined): string {
     .replace(/[ \t]+$/gm, '')
     .replace(/\n+$/, '');
   return text.split('\n').every((line) => line.startsWith('*"*')) ? '' : text;
-}
-
-/**
- * Whether a text holds everything the system changed against the revision the branch started
- * from: every line the system added is in it as often, and every line the system removed is
- * gone from it as often. Then deploying the text loses nothing of what was done in the system.
- * Lines are compared without the blanks around them; where they stand is not compared.
- */
-export function containsChangesOf(base: string, system: string, text: string): boolean {
-  const count = (source: string) => {
-    const lines = new Map<string, number>();
-    for (const line of source.split('\n')) {
-      const key = line.trim();
-      if (key !== '') lines.set(key, (lines.get(key) ?? 0) + 1);
-    }
-    return lines;
-  };
-  const before = count(base);
-  const there = count(system);
-  const now = count(text);
-  for (const line of new Set([...before.keys(), ...there.keys()])) {
-    const inSystem = (there.get(line) ?? 0) - (before.get(line) ?? 0);
-    const inText = (now.get(line) ?? 0) - (before.get(line) ?? 0);
-    if (inSystem > 0 && inText < inSystem) return false;
-    if (inSystem < 0 && inText > inSystem) return false;
-  }
-  return true;
 }
 
 function includesOf(object: RepositoryObject | undefined): Map<string, string> | string {

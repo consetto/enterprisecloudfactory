@@ -16,7 +16,7 @@ itself, on a developer machine, is described in [Working on ECF](development.md)
 
 | Part | Where | What it is |
 | --- | --- | --- |
-| Application router | Cloud Foundry | The address people open. Signs them in and forwards their calls |
+| Application router | Cloud Foundry, two instances | The address people open. Signs them in and forwards their calls |
 | Backend | Cloud Foundry, two instances | ECF itself. All its state is in the database |
 | Database | PostgreSQL on SAP BTP, hyperscaler option | Runs, the audit record, the queue |
 | UI | HTML5 application repository | The pages, served through the application router |
@@ -43,8 +43,8 @@ backend. Nothing secret is in a file of ECF or of this guide.
   | HTML5 Application Repository (`html5-apps-repo`) | `app-host` and `app-runtime` | The UI |
   | Destination (`destination`) and Connectivity (`connectivity`) | `lite` | ARC-1, for a system behind a Cloud Connector |
 
-- Memory: about 3 GB of the quota (backend 2 × 1 GB, application router 256 MB, ARC-1 512 MB per
-  system).
+- Memory: about 3 GB of the quota (backend 2 × 1 GB, application router 2 × 256 MB, ARC-1 512 MB
+  per system), and 512 MB more while a deployment brings the database up to date.
 
 **On your machine**
 
@@ -190,7 +190,9 @@ the system mapped and reachable), then at the destination.
 
 2. Copy `deploy/installation.mtaext.example` to a place outside the repository and adapt it: the
    plan of the database, and the host name of the address where the default
-   `<org>-<space>-ecf` does not fit or is taken.
+   `<org>-<space>-ecf` does not fit or is taken. The settings of ECF, such as a cost limit for
+   runs or the intervals of reading, go into `CDS_CONFIG` of the backend in the same file;
+   [Settings](setup.md#settings) lists them with their defaults.
 3. Deploy. The first time takes about 20 minutes, most of it for the database.
 
        cf deploy mta_archives/ecf_<version>.mtar -e /path/to/installation.mtaext
@@ -258,7 +260,8 @@ per project, on that page.
    and each SAP system of step 4 must say "Connected"; the address of ECF must be the one you
    opened. What is missing there was not bound in step 5: `cf logs ecf-srv --recent` says at
    start which connections the backend found.
-2. **Connect the Cloud ALM project** with "Connect project". Its id is in the address of the
+2. **Connect the Cloud ALM project** with "Connect project". Choose it from the list of the
+   projects Cloud ALM shows to ECF, or enter its id, which is in the address of the
    project in Cloud ALM. From now on ECF reads the requirements and features of the project once
    a minute; the column "Reading of Cloud ALM" shows when it last did, or why it could not.
    ECF reads the team of the project at the same moment; the column "Who reaches it" says when.
@@ -266,7 +269,9 @@ per project, on that page.
    it to somebody who is not in the team, refuse it to somebody who is, or have the team read
    again at once. Until the team is read, only system admins see the project.
 3. **Connect the repository**: in the row of the project, the menu at the right, "Repository".
-   Give the repository as `owner/name` and the branch that pull requests go to. The branch must
+   Choose the repository from those the App of step 2 can reach, and the branch that pull
+   requests go to; where a list cannot be read, give the repository as `owner/name` and the
+   branch by its name. The branch must
    be protected: a pull request and at least one approval before a merge. The page says what it
    found. For a private repository on GitHub's free plan GitHub refuses the question (403): the
    protection is not part of that plan. ECF then notes that it could not verify the protection,
@@ -275,13 +280,16 @@ per project, on that page.
    system and, where the project has one, the sandbox.
 5. **Say who the reviewers are at GitHub** with "Add account". ECF counts an approval in a pull
    request only from an account it knows as a person with the role Reviewer. The number of an
-   account is shown at `https://api.github.com/users/<login>` as `id`.
+   account is shown at `https://api.github.com/users/<login>` as `id`. ECF asks GitHub for the
+   account of that number: the App must be installed (step 2), a number GitHub does not have is
+   refused, and the login shown afterwards is the one GitHub gave.
 6. **Prepare the repository.** On its default branch:
    - the pipelines, the step programs and the lockfiles of their tools, as
      `runner/github/README.md` of ECF says, with the model key as the secret `ANTHROPIC_API_KEY`
      of the environment `ecf-agent`, which only the default branch may use;
    - the manifest `.ecf/manifest.yaml`, which names the package of the repository in the systems
-     ([setup](setup.md), "Deployment to the SAP system");
+     ([setup](setup.md), "Deployment to the SAP system"), and the file `.abapgit.xml` of
+     abapGit: ECF reads both from the branch that pull requests go to, never from a change;
    - optionally the project's own copies of the process templates under `.ecf/templates/`. Without
      them the templates delivered with ECF are used.
 7. **Activate a process template** as a process admin: in the row of the project, "Process
@@ -328,7 +336,9 @@ and does not work against this installation.
 | Read the log | `cf logs ecf-srv --recent`. One JSON object per line. A step that failed is a warning there (`a step failed`), with the run, the step and the reason the run shows |
 | A person sees an empty page, or is asked to sign in | Their session ended: after 60 minutes without a call, or when the application router was restarted. The page signs in again by itself; "Sign out" in the menu of the person ends a session on purpose |
 | Replace a key | `cf update-user-provided-service <service> -p ...`, then `cf restage ecf-srv`. For a key of ARC-1 change it at ARC-1 first, with the old and the new key side by side |
-| Stop all agents at once | The page "Administration", "Stop all agents"; "Allow agents again" lifts it. No agent step starts, and the jobs of agents that run in the pipeline are ended at GitHub. Every use is in the audit record |
+| A person is told that they have no access | They are signed in and have no role collection of ECF (step 6). When the page says that it could not be loaded, the backend did not answer: "Try again", then the log |
+| The log says `the queue of this instance carries out no task any more: the instance ends, so that a new one is started` | The queue of that instance stopped for good, which a failure of the database at the wrong moment can do, and the instance ended itself after ten minutes so that the platform starts a new one; the other instance worked on meanwhile. Nothing is to be done. With the setting `ecf.tasks.restartWhenStuck` off, the line ends with `start the instance again`, and somebody has to: `cf restart-app-instance ecf-srv <index>` |
+| Stop all agents at once | The page "Administration", "Stop all agents"; "Allow agents again" lifts it. No agent step starts, and the jobs of agents that run in the pipeline are ended at GitHub. While agents are stopped a retry of an agent step is refused; when they are allowed again, ECF starts the steps again that failed for it. Every use is in the audit record |
 | Let a run cost more | A step says that the run has reached its cost limit. A process admin opens the run and chooses "Raise the cost limit"; whoever steers the run then runs the step again. The limit comes from the template, or from the setting `ecf.runs.costLimit` (US dollars) for a template that names none |
 | See what the backend still has to do | The page "Administration", "Work of the backend": the scheduled tasks and the steps that wait. A message that is parked after ten attempts needs a look; its last failure is shown |
 | Look into the audit record | The page "Audit record", for auditors: search, one event in full, export as a file |

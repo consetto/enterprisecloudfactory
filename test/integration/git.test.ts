@@ -7,13 +7,13 @@ import {
   ROOT,
   type Route,
 } from '../../packages/adapter-github/test/fake-github.ts';
-import { resetRate } from '../../srv/git/deliveries.ts';
+import { forgetOldDeliveries, resetRate } from '../../srv/git/deliveries.ts';
+import { pullRequestOfRun } from '../../srv/git/own-changes.ts';
 import { forgetOpenPullRequests, readPullRequests } from '../../srv/git/pull-requests.ts';
 import { setGitProvider, setTemplateSource, setWorkItemPort } from '../../srv/ports.ts';
-import { readAllProjects } from '../../srv/reading/reader.ts';
 import { handleTransitions } from '../../srv/runs/transitions.ts';
 import { FakeWorkItems } from './fake-work-items.ts';
-import { MemoryTemplates, until } from './stand-ins.ts';
+import { MemoryTemplates, readProjects, until } from './stand-ins.ts';
 import { as, backend } from './support.ts';
 
 const SECRET = 'secret-for-tests';
@@ -27,7 +27,12 @@ const UPGRADE = {
 
 /** GitHub in memory. Tests change what it answers. */
 const routes: Record<string, Route> = {};
-const { github, work } = fakeGitHub(routes, { webhookSecret: SECRET, now: Date.now });
+/** How far the clock of the adapter is ahead: a test that GitHub told to wait moves it on. */
+let ahead = 0;
+const { github, work } = fakeGitHub(routes, {
+  webhookSecret: SECRET,
+  now: () => Date.now() + ahead,
+});
 const port = new FakeWorkItems();
 const templates = new MemoryTemplates();
 setWorkItemPort(port);
@@ -67,6 +72,11 @@ const SMALL_TEAM = MERGE_GATE.replace('merge-gate', 'small-team').replace(
   '{ channel: pull-request, by: Reviewer, separation: author }',
 );
 
+/** A rejection does not end the run: it comes back to the gate, three times at most. */
+const COMES_BACK = MERGE_GATE.replace('merge-gate', 'comes-back')
+  .replace('  - id: approval\n', '  - id: approval\n    maxRounds: 3\n')
+  .replace('onReject: stop', 'onReject: { returnTo: approval }');
+
 interface Run {
   ID: string;
   status: string;
@@ -93,9 +103,10 @@ function pull(number: number, change: Record<string, unknown> = {}, reviews: unk
   routes[`GET ${ROOT}/pulls/${number}/reviews`] = () => ({ json: reviews });
   // The one commit of the pull request, by the account that opened it.
   routes[`GET ${ROOT}/pulls/${number}/commits`] = () => ({
-    json: [{ sha: HEAD, author: { id: 500, login: 'developer', type: 'User' }, committer: null }],
+    json: [{ sha: HEAD, author: DEVELOPER, committer: DEVELOPER }],
   });
 }
+const DEVELOPER = { id: 500, login: 'developer', type: 'User' };
 const review = (account: number, state: string, commit = HEAD) => ({
   id: account * 10,
   user: { id: account, login: `login-${account}`, type: 'User' },
@@ -141,14 +152,14 @@ async function runAtGate(template = 'merge-gate', repository: string | null = RE
     fields: { title: 'A requirement', status: 'OPEN', approvalState: null },
   };
   port.put(item);
-  await readAllProjects(port);
+  await readProjects(port, projectId);
   await POST('/odata/v4/template/activate', { project: projectId, template }, as('process-admin'));
   port.put({
     ...item,
     fields: { ...item.fields, approvalState: 'READY_4_APPR' },
     changedAt: `2026-12-04T11:00:${String(counter % 60).padStart(2, '0')}.000000Z`,
   });
-  await readAllProjects(port);
+  await readProjects(port, projectId);
   await handleTransitions(port);
   const run = await runOf(item.id, 'awaiting-decision');
   return { projectId, item, run };
@@ -200,6 +211,10 @@ beforeEach(async () => {
   templates.put('merge-gate', MERGE_GATE);
   templates.put('in-cloud-alm', IN_CLOUD_ALM);
   templates.put('small-team', SMALL_TEAM);
+  // The accounts of the tests, as GitHub names them.
+  for (const id of [101, 102, 103]) {
+    routes[`GET /user/${id}`] = () => ({ json: { id, login: `login-${id}`, type: 'User' } });
+  }
   resetRate();
   await sql('DELETE FROM ecf_GitAccounts');
 });
@@ -279,6 +294,20 @@ describe('the repository of a project', () => {
         ),
       ),
     ).toEqual({ status: 400, message: `${REPOSITORY} has no branch "nowhere".` });
+    // What git takes for no name of a branch is not asked for at GitHub.
+    const asked = work().length;
+    for (const branch of ['a..b', 'with blank', '-start', 'ends.lock', 'a//b', 'a:b']) {
+      expect(
+        await refused(
+          POST(
+            `${ADMIN}/Projects('${projectId}')/connectRepository`,
+            { repository: REPOSITORY, branch },
+            as('system-admin'),
+          ),
+        ),
+      ).toEqual({ status: 400, message: 'The branch is not written as git names a branch.' });
+    }
+    expect(work().length).toBe(asked);
 
     // Empty: none.
     await POST(
@@ -350,6 +379,48 @@ describe('the accounts of the git provider', () => {
       'git-account.unmapped',
     ]);
   });
+
+  it('are checked at GitHub: the id exists, is a person, and has the name GitHub gives it', async () => {
+    const map = (accountId: string, login: string) =>
+      POST(
+        `${ADMIN}/mapGitAccount`,
+        { accountId, login, person: 'anna@example.com', roles: ['Reviewer'] },
+        as('system-admin'),
+      );
+    // The name typed is not what is stored: people recognise the account by GitHub's.
+    routes['GET /user/104'] = () => ({ json: { id: 104, login: 'anna-at-github', type: 'User' } });
+    expect((await map('104', 'someone-else')).data).toMatchObject({
+      accountId: '104',
+      login: 'anna-at-github',
+    });
+    const [audit] = await rows(
+      `SELECT details FROM ecf_AuditEvents WHERE action = 'git-account.mapped' AND subjectId = '104'`,
+    );
+    expect(JSON.parse(audit?.details)).toMatchObject({ login: 'anna-at-github' });
+
+    // An id typed wrong would give a stranger the word of the person.
+    routes['GET /user/105'] = () => ({ status: 404, json: { message: 'Not Found' } });
+    expect(await refused(map('105', 'anna'))).toEqual({
+      status: 400,
+      message: 'GitHub has no account with the id 105.',
+    });
+    routes['GET /user/106'] = () => ({ json: { id: 106, login: 'some-app[bot]', type: 'Bot' } });
+    expect(await refused(map('106', 'anna'))).toEqual({
+      status: 400,
+      message:
+        'The account 106 (some-app[bot]) is a program at GitHub. Only the account of a person is mapped to a person.',
+    });
+    // GitHub cannot be asked: nothing is mapped unchecked.
+    routes['GET /user/107'] = () => ({ status: 500, text: 'Server Error' });
+    const unasked = await refused(map('107', 'anna'));
+    expect(unasked.status).toBe(503);
+    expect(unasked.message).toContain(
+      'GitHub could not be asked about the account, so it is not mapped:',
+    );
+    expect(
+      await rows(`SELECT accountId FROM ecf_GitAccounts WHERE accountId IN ('105', '106', '107')`),
+    ).toEqual([]);
+  });
 });
 
 describe('a gate that a pull request decides', () => {
@@ -416,8 +487,13 @@ describe('a gate that a pull request decides', () => {
     const withBen = (number: number) => {
       routes[`GET ${ROOT}/pulls/${number}/commits`] = () => ({
         json: [
-          { sha: OLD, author: { id: 500, login: 'developer', type: 'User' }, committer: null },
-          { sha: HEAD, author: null, committer: { id: 102, login: 'login-102', type: 'User' } },
+          { sha: OLD, author: DEVELOPER, committer: DEVELOPER },
+          // Written by the developer, and brought into the branch by Ben.
+          {
+            sha: HEAD,
+            author: DEVELOPER,
+            committer: { id: 102, login: 'login-102', type: 'User' },
+          },
         ],
       });
     };
@@ -646,6 +722,268 @@ describe('a gate that a pull request decides', () => {
     expect(await readPullRequests(github)).toMatchObject({ decided: 1 });
     await runOf(item.id, 'completed');
   });
+
+  const noteOf = async (run: Run) =>
+    (await rows(`SELECT note, waitsFor FROM ecf_RunPullRequests WHERE run_ID = '${run.ID}'`))[0];
+
+  it('does not count an approval while a commit names no account of GitHub', async () => {
+    await mapAccount(101, 'anna@example.com');
+    const { run, item } = await runAtGate();
+    pull(40);
+    await attach(run, 40);
+    // Written under an address no account has: it may be the work of whoever approves.
+    pull(40, MERGED, [review(101, 'APPROVED')]);
+    routes[`GET ${ROOT}/pulls/40/commits`] = () => ({
+      json: [
+        { sha: OLD, author: DEVELOPER, committer: DEVELOPER },
+        { sha: HEAD, author: null, committer: null },
+      ],
+    });
+    expect(await readPullRequests(github)).toMatchObject({ decided: 0 });
+    expect(await noteOf(run)).toEqual({
+      note: '1 commit of the pull request names no account of GitHub, so ECF cannot tell who wrote it. An approval does not count until every commit names an account, or the template says "separation: author" for this approval.',
+      waitsfor: 'approval',
+    });
+    expect((await runOf(item.id, 'awaiting-decision')).stage).toBe('approval');
+
+    // A team that leaves out only who opened the pull request is not asked who wrote the commits.
+    const small = await runAtGate('small-team');
+    pull(41);
+    await attach(small.run, 41);
+    pull(41, MERGED, [review(101, 'APPROVED')]);
+    routes[`GET ${ROOT}/pulls/41/commits`] = () => ({
+      json: [{ sha: HEAD, author: null, committer: null }],
+    });
+    expect(await readPullRequests(github)).toMatchObject({ decided: 1 });
+    await runOf(small.item.id, 'completed');
+  });
+
+  it('takes what an account said last and still stands: a dismissed review says nothing', async () => {
+    await mapAccount(101, 'anna@example.com');
+    const said = (id: number, state: string) => ({ ...review(101, state), id });
+    // Asked for changes, then approved, and the approval was dismissed: the request stands.
+    const first = await runAtGate();
+    pull(42, {}, [said(1, 'CHANGES_REQUESTED'), said(2, 'DISMISSED')]);
+    await attach(first.run, 42);
+    expect(await readPullRequests(github)).toMatchObject({ decided: 1 });
+    expect((await runOf(first.item.id, 'stopped')).endReason).toBe('rejected');
+
+    // Approved, then asked for changes, and that request was dismissed: no approval comes back
+    // by what another person does. The account approves again, and that counts.
+    const second = await runAtGate();
+    pull(43);
+    await attach(second.run, 43);
+    pull(43, MERGED, [said(1, 'APPROVED'), said(2, 'DISMISSED'), said(3, 'COMMENTED')]);
+    expect(await readPullRequests(github)).toMatchObject({ decided: 0, failed: 0 });
+    pull(43, MERGED, [said(1, 'APPROVED'), said(2, 'DISMISSED'), said(4, 'APPROVED')]);
+    expect(await readPullRequests(github)).toMatchObject({ decided: 1 });
+    await runOf(second.item.id, 'completed');
+  });
+
+  it('decides nothing by the reviews while a pull request has more than ECF reads', async () => {
+    await mapAccount(101, 'anna@example.com');
+    const { run, item } = await runAtGate();
+    pull(44);
+    await attach(run, 44);
+    pull(44, MERGED);
+    // More than a thousand reviews: what the reviewer said last may be among those not read.
+    routes[`GET ${ROOT}/pulls/44/reviews`] = (seen) => {
+      const page = Number(seen.query.page ?? '1');
+      return {
+        json: Array.from({ length: 100 }, (_, index) => ({
+          ...review(101, index === 0 && page === 1 ? 'APPROVED' : 'COMMENTED'),
+          id: page * 1000 + index,
+        })),
+        link: `<https://api.github.com${ROOT}/pulls/44/reviews?per_page=100&page=${page + 1}>; rel="next"`,
+      };
+    };
+    expect(await readPullRequests(github)).toMatchObject({ decided: 0, failed: 0 });
+    expect((await noteOf(run))?.note).toBe(
+      'The pull request has more reviews than ECF reads, so ECF cannot tell what every reviewer said last, and decides nothing. A new pull request for the branch starts afresh.',
+    );
+    expect((await runOf(item.id, 'awaiting-decision')).stage).toBe('approval');
+  });
+
+  it('does not take a pull request from a fork, and does not offer one', async () => {
+    const { run, projectId } = await runAtGate();
+    const fromFork = {
+      head: { ref: 'feature/45', sha: HEAD, repo: { full_name: 'someone/test-repo' } },
+      base: { ref: 'main', repo: { full_name: REPOSITORY } },
+    };
+    pull(45, fromFork);
+    // ECF would write to a branch of that name in the repository itself, which is another one.
+    expect(await refused(attach(run, 45))).toEqual({
+      status: 409,
+      message: `The pull request 45 comes from a fork. A run takes a pull request from a branch of ${REPOSITORY} itself.`,
+    });
+    const listed = (number: number, change: Record<string, unknown> = {}) => ({
+      number,
+      title: `Pull request ${number}`,
+      state: 'open',
+      draft: false,
+      merged_at: null,
+      html_url: `https://github.com/${REPOSITORY}/pull/${number}`,
+      head: { ref: `feature/${number}`, sha: HEAD, repo: { full_name: REPOSITORY } },
+      base: { ref: 'main', repo: { full_name: REPOSITORY } },
+      user: DEVELOPER,
+      ...change,
+    });
+    routes[`GET ${ROOT}/pulls`] = () => ({ json: [listed(46), listed(45, fromFork)] });
+    forgetOpenPullRequests();
+    const { data } = await GET(
+      `${RUNS}/OpenPullRequests?$filter=project eq '${projectId}'`,
+      as('developer'),
+    );
+    expect((data.value as { number: number }[]).map((one) => one.number)).toEqual([46]);
+  });
+
+  it('goes back once for a pull request that was closed, and takes another one in its place', async () => {
+    templates.put('comes-back', COMES_BACK);
+    const { run, item } = await runAtGate('comes-back');
+    pull(47);
+    await attach(run, 47);
+    pull(47, { state: 'closed' });
+    expect(await readPullRequests(github)).toMatchObject({ decided: 1 });
+    const rounds = async () =>
+      (await rows(`SELECT round FROM ecf_Decisions WHERE run_ID = '${run.ID}'`)).length;
+    expect(await rounds()).toBe(1);
+    // Back at the gate with the same closed pull request: read again, it is not rejected again,
+    // which would use up the rounds of the stage within minutes.
+    await until(async () => {
+      const { data } = await GET(`${RUNS}/Runs?$filter=workItem eq '${item.id}'`, as('viewer'));
+      const [back] = data.value as (Run & { round: number })[];
+      return back?.status === 'awaiting-decision' && back.round === 2;
+    }, 'the run to wait at its gate for the second time');
+    expect(await readPullRequests(github)).toMatchObject({ decided: 0 });
+    expect(await readPullRequests(github)).toMatchObject({ decided: 0 });
+    expect(await rounds()).toBe(1);
+    expect((await noteOf(run))?.note).toBe(
+      'The pull request was closed without a merge. The run went back for that once, with the commit b1e2d3c4f5. It waits for a pull request that is open: this one opened again, or another one attached.',
+    );
+    expect((await runOf(item.id, 'awaiting-decision')).stage).toBe('approval');
+
+    // The closed one decides nothing any more: an open one takes its place.
+    await mapAccount(101, 'anna@example.com');
+    pull(48);
+    await attach(run, 48);
+    expect(
+      await rows(`SELECT number, state, note FROM ecf_RunPullRequests WHERE run_ID = '${run.ID}'`),
+    ).toEqual([{ number: 48, state: 'open', note: null }]);
+    const [audit] = await rows(
+      `SELECT details FROM ecf_AuditEvents
+        WHERE action = 'run.pull-request-attached' AND subjectId = '${run.ID}'
+        ORDER BY sequence DESC LIMIT 1`,
+    );
+    expect(JSON.parse(audit?.details)).toMatchObject({ number: 48, replaces: 47 });
+    pull(48, MERGED, [review(101, 'APPROVED')]);
+    expect(await readPullRequests(github)).toMatchObject({ decided: 1 });
+    await runOf(item.id, 'completed');
+  });
+
+  it('ends a reading when GitHub asks to wait, and asks nothing more until then', async () => {
+    // Only the two runs of this test are read for: those of the tests before are set aside.
+    await sql(`UPDATE ecf_Runs SET status = 'stopped' WHERE status <> 'completed'`);
+    const first = await runAtGate();
+    pull(49);
+    await attach(first.run, 49);
+    const second = await runAtGate();
+    pull(50);
+    await attach(second.run, 50);
+    const limited = () => ({
+      status: 403,
+      text: 'You have exceeded a secondary rate limit.',
+      retryAfter: 1800,
+    });
+    routes[`GET ${ROOT}/pulls/49`] = limited;
+    routes[`GET ${ROOT}/pulls/50`] = limited;
+    try {
+      const before = work().length;
+      // One call was told to wait. The pull request after it is not asked for.
+      expect(await readPullRequests(github)).toMatchObject({ read: 0, failed: 1 });
+      expect(work().length).toBe(before + 1);
+      // The next reading, a minute later, makes no call at all.
+      expect(await readPullRequests(github)).toMatchObject({ read: 0, failed: 1 });
+      expect(work().length).toBe(before + 1);
+    } finally {
+      // The time GitHub named has passed for the tests that follow.
+      ahead += 3_600_000;
+    }
+    pull(49);
+    pull(50);
+    expect(await readPullRequests(github)).toMatchObject({ read: 2, failed: 0 });
+  });
+});
+
+describe('the pull request ECF opens for a run', () => {
+  const WRITTEN = 'd4c3b2a1f5a6978877665544332211ffeeddccbb';
+
+  it('is a new one when the one the run had was closed, since that takes no commit any more', async () => {
+    const { run } = await runAtGate();
+    pull(60);
+    await attach(run, 60);
+    const repository = github.repository(REPOSITORY);
+    const input = {
+      run: run.ID,
+      stage: 'approval',
+      branch: 'ecf/6-1-a-requirement-2',
+      target: 'main',
+      commit: WRITTEN,
+      title: 'A requirement',
+      body: 'What was built.',
+    };
+    // While it is open, the run keeps it, whatever branch the commit went to.
+    pull(60, { head: { ref: 'feature/60', sha: WRITTEN } });
+    expect(await pullRequestOfRun(repository, input)).toBe(60);
+
+    // Closed, GitHub leaves it at the commit it had. ECF opens one for the branch it wrote to.
+    pull(60, { state: 'closed' });
+    routes[`GET ${ROOT}/pulls`] = () => ({ json: [] });
+    let opened: unknown;
+    routes[`POST ${ROOT}/pulls`] = (seen) => {
+      opened = seen.body;
+      pull(61, { head: { ref: input.branch, sha: WRITTEN } });
+      return {
+        status: 201,
+        json: {
+          number: 61,
+          title: input.title,
+          state: 'open',
+          draft: false,
+          merged_at: null,
+          html_url: `https://github.com/${REPOSITORY}/pull/61`,
+          head: { ref: input.branch, sha: WRITTEN },
+          base: { ref: 'main' },
+          user: { id: 900, login: 'ecf[bot]', type: 'Bot' },
+        },
+      };
+    };
+    expect(await pullRequestOfRun(repository, input)).toBe(61);
+    expect(opened).toMatchObject({ head: input.branch, base: 'main', title: 'A requirement' });
+    expect(
+      await rows(
+        `SELECT number, branch, state, headCommit, attachedBy, note FROM ecf_RunPullRequests WHERE run_ID = '${run.ID}'`,
+      ),
+    ).toEqual([
+      {
+        number: 61,
+        branch: input.branch,
+        state: 'open',
+        headcommit: WRITTEN,
+        attachedby: 'run-engine',
+        note: null,
+      },
+    ]);
+    const [audit] = await rows(
+      `SELECT details FROM ecf_AuditEvents
+        WHERE action = 'run.pull-request-attached' AND subjectId = '${run.ID}'
+        ORDER BY sequence DESC LIMIT 1`,
+    );
+    expect(JSON.parse(audit?.details)).toMatchObject({ number: 61, replaces: 60 });
+    // Asked again, it is the one the run has.
+    opened = undefined;
+    expect(await pullRequestOfRun(repository, input)).toBe(61);
+    expect(opened).toBeUndefined();
+  });
 });
 
 describe('the templates of a project with a repository', () => {
@@ -733,6 +1071,20 @@ describe('the templates of a project with a repository', () => {
     });
     const { data } = await activate(projectId, 'from-git');
     expect(data).toMatchObject({ active: true, note: null });
+
+    // A rule only GitHub can check is said, so that nobody looks for the reason in ECF.
+    routes[`GET ${ROOT}/rules/branches/main`] = () => ({
+      json: [
+        {
+          type: 'pull_request',
+          parameters: { required_approving_review_count: 1, require_last_push_approval: true },
+        },
+      ],
+    });
+    expect((await activate(await project(), 'from-git')).data).toMatchObject({
+      active: true,
+      note: 'The branch main of consetto/test-repo asks that the last push is approved by someone other than who pushed it. GitHub checks that itself: a pull request can wait there for it although ECF counts its approvals.',
+    });
   });
 
   it('need a repository only where a pull request decides', async () => {
@@ -824,13 +1176,48 @@ describe('a delivery of GitHub to the backend', () => {
     );
     expect(large).toBe(413);
     resetRate();
-    const statuses: number[] = [];
+    // What nobody signed is refused, however much of it comes, and takes nothing from what
+    // GitHub may deliver.
+    const forged: number[] = [];
     for (let n = 0; n < 302; n += 1) {
-      statuses.push(
+      forged.push(
         (await deliver(about(22), `delivery-1${String(n).padStart(3, '0')}`, 'wrong')).status,
       );
     }
-    expect(statuses.slice(0, 300).every((status) => status === 401)).toBe(true);
-    expect(statuses.slice(300)).toEqual([429, 429]);
+    expect(forged.every((status) => status === 401)).toBe(true);
+    // Three hundred deliveries of GitHub in a minute are taken, and no more.
+    const signed: number[] = [];
+    for (let n = 0; n < 302; n += 1) {
+      signed.push((await deliver(about(22), 'delivery-2000')).status);
+    }
+    expect(signed[0]).toBe(202);
+    expect(signed.slice(1, 300).every((status) => status === 200)).toBe(true);
+    expect(signed.slice(300)).toEqual([429, 429]);
+    resetRate();
+  });
+
+  it('is forgotten when GitHub no longer sends it again', async () => {
+    const days = (count: number) => new Date(Date.now() - count * 86_400_000).toISOString();
+    await sql(
+      `INSERT INTO ecf_GitDeliveries (ID, receivedAt, event) VALUES
+         ('delivery-old', '${days(31)}', 'other'), ('delivery-recent', '${days(29)}', 'other')`,
+    );
+    expect(await forgetOldDeliveries()).toBeGreaterThanOrEqual(1);
+    expect(
+      await rows(
+        `SELECT ID FROM ecf_GitDeliveries WHERE ID IN ('delivery-old', 'delivery-recent')`,
+      ),
+    ).toEqual([{ id: 'delivery-recent' }]);
+    // The first delivery an instance takes clears them away, and then one a day.
+    resetRate();
+    await sql(
+      `INSERT INTO ecf_GitDeliveries (ID, receivedAt, event) VALUES ('delivery-old', '${days(31)}', 'other')`,
+    );
+    expect((await deliver(about(23), 'delivery-3000')).status).toBe(202);
+    await until(
+      async () =>
+        (await rows(`SELECT ID FROM ecf_GitDeliveries WHERE ID = 'delivery-old'`)).length === 0,
+      'the old delivery to be deleted',
+    );
   });
 });

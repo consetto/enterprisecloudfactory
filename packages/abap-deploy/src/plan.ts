@@ -29,6 +29,14 @@ export interface Plan {
   readonly deletions: readonly (ObjectRef & { readonly package: string })[];
   /** What the files hold and the deployment does not carry out, without it being an error. */
   readonly notes: readonly string[];
+  /**
+   * The objects that are changed or deleted, as the revisions hold them from which the change
+   * started. With it, the deployment looks before it writes: an object the system holds in a
+   * version that is none of these, and not the one that is to be written, was changed by
+   * someone else since, and writing would lose that. Without it nothing is compared, as for
+   * a sandbox that is brought back to a revision whatever it holds.
+   */
+  readonly earlier?: readonly DeployObject[];
 }
 
 export type Planned = { readonly plan: Plan } | { readonly problems: readonly string[] };
@@ -207,8 +215,15 @@ export function definitionOf(
  *
  * @param changes What changed between the base and the head revision.
  * @param head The head revision, which also tells what the changed objects refer to.
+ * @param earlier The revisions the change started from: the base, and where the branch took
+ *   in its target since, that revision as well. Given, the deployment refuses to write over a
+ *   version of an object that none of them holds (see `Plan.earlier`).
  */
-export function planDeployment(changes: ChangeSet, head: Repository): Planned {
+export function planDeployment(
+  changes: ChangeSet,
+  head: Repository,
+  earlier?: readonly Repository[],
+): Planned {
   const problems: string[] = head.problems.map((problem) => `${problem.path}: ${problem.message}`);
   for (const change of changes.unsupported) {
     problems.push(
@@ -237,6 +252,27 @@ export function planDeployment(changes: ChangeSet, head: Repository): Planned {
         package: change.object.package,
       })),
       notes,
+      ...(earlier === undefined ? {} : { earlier: earlierOf(changes, earlier) }),
     },
   };
+}
+
+/**
+ * The changed and deleted objects as earlier revisions hold them. An object a revision does not
+ * hold, or holds in a form that cannot be written, is left out: nothing is compared with it.
+ */
+function earlierOf(changes: ChangeSet, revisions: readonly Repository[]): DeployObject[] {
+  const found: DeployObject[] = [];
+  for (const revision of revisions) {
+    const held = new Map(
+      revision.objects.map((object) => [`${object.type} ${object.name}`, object]),
+    );
+    for (const change of [...changes.writes, ...changes.deletions]) {
+      const object = held.get(`${change.type} ${change.name}`);
+      if (object === undefined || object.type === 'DEVC') continue;
+      const defined = definitionOf(object, revision);
+      if ('object' in defined) found.push(defined.object);
+    }
+  }
+  return found;
 }

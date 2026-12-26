@@ -255,7 +255,16 @@ async function decisionAlreadyTaken(
   };
 }
 
-async function carryOut(run: RunRow, template: Template, effect: Effect, now: string) {
+/**
+ * @param state The state the run has after the event the effect belongs to.
+ */
+async function carryOut(
+  run: RunRow,
+  template: Template,
+  effect: Effect,
+  now: string,
+  state: RunState,
+) {
   const { INSERT, UPDATE } = cds.ql;
   switch (effect.type) {
     case 'dispatch-step': {
@@ -283,11 +292,14 @@ async function carryOut(run: RunRow, template: Template, effect: Effect, now: st
         overdue: 'The step ran past its time limit.',
         superseded: 'A commit followed the revision the step worked on.',
       };
+      // The execution that failed the run says what the run says: with it the reason tells a
+      // person what to do, and it is the reason of the execution that people are shown.
+      const failed = state.failure?.step === effect.step ? state.failure.reason : undefined;
       await UPDATE.entity(STEPS)
         .set({
           state: effect.why === 'cancelled' || effect.why === 'superseded' ? 'withdrawn' : 'failed',
           endedAt: now,
-          reason: reasons[effect.why],
+          reason: (failed ?? reasons[effect.why]).slice(0, 1000),
         })
         .where({
           run_ID: run.ID,
@@ -396,7 +408,7 @@ export async function applyToLockedRun(
     }
 
     for (const effect of decided.effects) {
-      const next = await carryOut(run, template, effect, now);
+      const next = await carryOut(run, template, effect, now, state);
       if (next) queue.push(next);
     }
     if (decided.history.some((entry) => entry.what === 'gate.opened')) {

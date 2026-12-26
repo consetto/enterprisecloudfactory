@@ -90,7 +90,27 @@ export interface ReadOptions {
   readonly rootPackage: string;
   /** Packages of folders that the manifest names, by folder below the starting folder. */
   readonly folders?: Readonly<Record<string, string>>;
+  /**
+   * The `.abapgit.xml` to read by, in place of the one among the files: that of the protected
+   * branch. It says in which folder the objects are and how a folder stands for a package, so a
+   * change that could write it could send its own objects anywhere.
+   */
+  readonly settings?: string;
+  /**
+   * Whether a folder may stand for a package of the project only: the root package, a package
+   * whose name begins with the root's and `_`, or one the manifest names. With the folder logic
+   * PREFIX every package is one of these by its making. With FULL the name of a folder is the
+   * name of a package, of any package of the system, so a deployment asks for this.
+   */
+  readonly ownPackagesOnly?: boolean;
 }
+
+/**
+ * The form of the name of an object or a package: letters, digits, `_` and `$`, after a
+ * namespace in slashes where there is one. A name of another form is no name the system has,
+ * and it may be an attempt to reach something else through the address it is put into.
+ */
+const NAME = /^(?:\/[A-Z0-9_]{1,10}\/)?[A-Z0-9_$]{1,40}$/;
 
 export const SETTINGS_FILE = '.abapgit.xml';
 
@@ -170,13 +190,12 @@ function descriptionOf(type: string, values: Readonly<Record<string, unknown>>):
 
 const trimSlashes = (path: string) => path.replace(/^\/+|\/+$/g, '');
 
-function readSettings(files: ReadonlyMap<string, string>, problems: Remark[]): RepositorySettings {
+function readSettings(xml: string | undefined, problems: Remark[]): RepositorySettings {
   const fallback: RepositorySettings = {
     startingFolder: 'src',
     folderLogic: 'PREFIX',
     masterLanguage: null,
   };
-  const xml = files.get(SETTINGS_FILE);
   if (xml === undefined) {
     problems.push({
       path: SETTINGS_FILE,
@@ -225,6 +244,16 @@ function packageOfFolder(
   return name;
 }
 
+/** Whether a folder stands for a package of the project: see `ReadOptions.ownPackagesOnly`. */
+function ownPackage(folder: string, packageName: string, options: ReadOptions): boolean {
+  const root = options.rootPackage.toUpperCase();
+  return (
+    packageName === root ||
+    packageName.startsWith(`${root}_`) ||
+    options.folders?.[folder]?.toUpperCase() === packageName
+  );
+}
+
 const sha256 = (value: string) => createHash('sha256').update(value, 'utf8').digest('hex');
 
 /** Reads a revision of a repository from its files. */
@@ -234,7 +263,7 @@ export function readRepository(
 ): Repository {
   const problems: Remark[] = [];
   const ignored: Remark[] = [];
-  const settings = readSettings(files, problems);
+  const settings = readSettings(options.settings ?? files.get(SETTINGS_FILE), problems);
   const prefix = settings.startingFolder === '' ? '' : `${settings.startingFolder}/`;
 
   interface Collected {
@@ -311,6 +340,25 @@ export function readRepository(
         message: `${collected.type} ${collected.name} has no metadata file; abapGit writes one for every object.`,
       });
     }
+    const packageName = packageOfFolder(collected.folder, settings, options);
+    const path = collected.xml?.path ?? collected.sources[0]?.path ?? collected.folder;
+    if (!NAME.test(collected.name)) {
+      problems.push({
+        path,
+        message: `${collected.type} ${collected.name} has a name of a form that no name has.`,
+      });
+    } else if (!NAME.test(packageName)) {
+      problems.push({
+        path,
+        message: `The folder "${collected.folder}" stands for the package ${packageName}, which has a name of a form that no name has.`,
+      });
+    }
+    if (options.ownPackagesOnly && !ownPackage(collected.folder, packageName, options)) {
+      problems.push({
+        path,
+        message: `The folder "${collected.folder}" stands for the package ${packageName}, which is not a package of ${options.rootPackage.toUpperCase()} by its name. The manifest of the repository has to name the folder with its package before objects in it are deployed.`,
+      });
+    }
     const fingerprint = sha256(
       [
         ...(collected.xml ? [`xml ${sha256(collected.xml.content)}`] : []),
@@ -320,7 +368,7 @@ export function readRepository(
     objects.push({
       type: collected.type,
       name: collected.name,
-      package: packageOfFolder(collected.folder, settings, options),
+      package: packageName,
       folder: collected.folder,
       supported: SUPPORTED_TYPES.includes(collected.type),
       ...(collected.xml ? { xml: collected.xml } : {}),

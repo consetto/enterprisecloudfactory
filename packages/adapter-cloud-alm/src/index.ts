@@ -112,6 +112,7 @@ export function createCloudAlmClients(
   });
 }
 
+export { cloudAlmFailure } from './failure.ts';
 export {
   CloudAlmWorkItems,
   featureFromCloudAlm,

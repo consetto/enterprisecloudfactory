@@ -7,7 +7,7 @@
 import cds from '@sap/cds';
 import { forPerson } from './run-views.ts';
 import type { Token } from './settings.ts';
-import { settingsOf } from './settings.ts';
+import { readApart, settingsOf } from './settings.ts';
 
 const SEEN = 'ecf.NotificationsSeen';
 
@@ -17,6 +17,8 @@ export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 
 /** A time limit counts as close this long before it ends. */
 const DUE_SOON_MS = 48 * 60 * 60 * 1000;
+/** The most runs the bell is told of at once. */
+const MOST = 100;
 
 export interface Notification {
   run: string;
@@ -53,7 +55,9 @@ export async function notificationsOf(
     'and',
     forPerson(user),
   ];
-  const runs = (await service.run(query)) as Record<string, unknown>[];
+  // The longest waiting first cut off: a person with more than this has a work list to go to.
+  query.orderBy('since desc').limit(MOST);
+  const runs = await readApart<Record<string, unknown>[]>(service, query);
   if (runs.length === 0) return [];
   const seen = (await cds.tx(() =>
     SELECT.from(SEEN).where({ user: user.id, run: { in: runs.map((run) => run.ID as string) } }),

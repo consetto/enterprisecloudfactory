@@ -439,7 +439,7 @@ export const THREATS: readonly Threat[] = [
       },
     ],
     open: [
-      'A job does not report to ECF: ECF fetches the result from the git provider and checks the pinned pipeline, the step and the commit. The report of the job with its identity token (issuer, audience, expiry, token id) is not built; it comes with the deployment, when the pipeline can reach the backend.',
+      'A job does not report to ECF: ECF fetches the result from the git provider and checks the pinned pipeline, the step and the commit. The report of the job with its identity token (issuer, audience, expiry, token id) is not built.',
       'The unit tests of a change run in one process with the program that reports them. ECF keeps JavaScript of the change out of that process: it refuses sources that hand JavaScript to the transpiler and starts the process so that no text runs as program code. It relies on the transpiler and its runtime to make of ABAP only what the ABAP says; an error there that lets a change run JavaScript would let it write its own report. The checks of the system after the approval, and before it where a project has a sandbox, do not depend on this (code review of 2026-12-16, M-6).',
     ],
   },
@@ -603,7 +603,7 @@ export const THREATS: readonly Threat[] = [
       },
     ],
     open: [
-      'The secret store of the platform (SAP Credential Store, or a user-provided service) is not connected: until the deployment the keys come from the environment of the process.',
+      'On SAP BTP the keys are in user-provided services, which every Space Developer of the space can read; the SAP Credential Store, with rotation and a record of who read a key, is not connected. Elsewhere the keys come from the environment of the process.',
       'That the model key of the agent job belongs to an environment only the default branch may use is a setting at the git provider: the guide for the repository says it, no test of ECF proves it. Whoever may start pipelines of the repository by hand can still hand the agent a task of their own and so spend the key; a workspace of its own with a spending limit bounds that (code review of 2026-12-16, H-9).',
     ],
   },
@@ -876,7 +876,7 @@ export const THREATS: readonly Threat[] = [
     ],
     open: [
       'Who reaches a project follows the team of Cloud ALM at the next reading, not at once: a person taken out of a team sees the project for up to an hour, and for as long as Cloud ALM does not give the team. A system admin can refuse the person at once. That a real identity service names a person by the email address Cloud ALM has for them was not tried on BTP: where it does not, nobody but system admins sees a project until access is granted by hand (code review of 2026-12-16, H-5).',
-      'Sign-in through the application router with XSUAA, its CSRF protection and its session handling are not deployed and not tested.',
+      'Sign-in through the application router with XSUAA, its CSRF protection and its session handling were used on the first installation on SAP BTP and are tested by no test of ECF: the tests hold the configuration of the router only.',
     ],
   },
   {
@@ -932,6 +932,38 @@ export const THREATS: readonly Threat[] = [
           ...proof(
             `${INTEGRATION}/system-check.test.ts`,
             'refuses to deploy over what another open run has deployed there',
+          ),
+        ],
+      },
+      {
+        attack:
+          'A change brings its own settings of abapGit, or a folder with the name of a package of another project, or an object whose name is a path, so that its objects go where the project has no business',
+        refusedBy: [
+          ...proof(
+            'packages/abapgit/test/abapgit.test.ts',
+            'reads by the settings it is given, whatever the files of the revision say',
+            'refuses a name of an object or a package that has the form of no name',
+            'lets a folder stand for a package of the project only, when it is asked to',
+          ),
+          ...proof(
+            `${INTEGRATION}/system-check.test.ts`,
+            'is read from the protected branch: a change cannot send its objects to another package',
+            'is a package of the project only, where a folder names its package',
+          ),
+        ],
+      },
+      {
+        attack:
+          'A change is deployed over a version of an object that another change, or a person in the system, wrote since its branch started',
+        refusedBy: [
+          ...proof(
+            'packages/abap-deploy/test/deploy.test.ts',
+            'is refused before anything is written',
+            'is refused for an object that is written as values, and for an object that is deleted',
+          ),
+          ...proof(
+            `${INTEGRATION}/system-check.test.ts`,
+            'refuses to write over a version of an object the change did not start from',
           ),
         ],
       },

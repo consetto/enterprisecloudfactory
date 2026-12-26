@@ -1,7 +1,7 @@
 import type { WorkItem } from '@ecf/core';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { setStepExecutor, setTemplateSource, setWorkItemPort } from '../../srv/ports.ts';
-import { readAllProjects } from '../../srv/reading/reader.ts';
+import { readWorkItems } from '../../srv/reading/reader.ts';
 import { handleTransitions } from '../../srv/runs/transitions.ts';
 import {
   FeatureExecutor,
@@ -10,7 +10,7 @@ import {
   startImplementationOfRun,
 } from '../../srv/workitems/feature.ts';
 import { FakeWorkItems } from './fake-work-items.ts';
-import { MemoryTemplates, StandIn, until } from './stand-ins.ts';
+import { MemoryTemplates, readProjects, StandIn, until } from './stand-ins.ts';
 import { as, backend } from './support.ts';
 
 // A design stage carried out by a stand-in, the feature, then a gate at which the run waits.
@@ -117,7 +117,7 @@ async function requirement(before: (item: WorkItem) => void = () => {}) {
   };
   port.put(item);
   before(item);
-  await readAllProjects(port);
+  await readProjects(port, projectId);
   await POST(
     '/odata/v4/template/activate',
     { project: projectId, template: 'with-feature' },
@@ -128,7 +128,7 @@ async function requirement(before: (item: WorkItem) => void = () => {}) {
     fields: { ...item.fields, tags: ['ecf-with-feature'] },
     changedAt: `2026-12-08T11:00:${String(counter % 60).padStart(2, '0')}.000000Z`,
   });
-  await readAllProjects(port);
+  await readProjects(port, projectId);
   await handleTransitions(port);
   return item;
 }
@@ -316,6 +316,82 @@ describe('the feature of a run in Cloud ALM', () => {
     expect((await featureRow(run.ID))?.note).toContain(
       'transition from NOT_PLANNED is not allowed',
     );
+  });
+
+  it("is ECF's own where ECF created it or set its status: the reader calls neither a change of a person", async () => {
+    const item = await requirement();
+    const run = await runOf(item, 'awaiting-decision', 'wait');
+    const [created] = [...port.features.values()];
+    const id = created?.id as string;
+    // The feature as the reading at intervals finds it in Cloud ALM.
+    const feature: WorkItem = {
+      kind: 'feature',
+      id,
+      projectId: item.projectId,
+      type: 'CALMFEAT',
+      displayId: '6-1',
+      changedAt: '2026-12-08T12:00:00Z',
+      fields: { title: 'Shipping costs of an order', status: 'CREATED', tags: [] },
+    };
+    const origins = async () =>
+      (
+        await rows(
+          `SELECT field, toValue, origin FROM ecf_WorkItemTransitions WHERE workItem = '${id}' ORDER BY detectedAt, field`,
+        )
+      ).map((row) => `${row.field} ${row.tovalue} ${row.origin}`);
+    port.put(feature);
+    await readWorkItems(port, item.projectId, 'feature');
+    expect(await origins()).toEqual(['$appeared "CALMFEAT" ecf']);
+
+    await startImplementationOfRun(run.ID, 'system-check', 'A4HK900200');
+    port.put({
+      ...feature,
+      changedAt: '2026-12-08T12:05:00Z',
+      fields: { ...feature.fields, status: 'IN_REALIZATION' },
+    });
+    await readWorkItems(port, item.projectId, 'feature');
+    expect(await origins()).toEqual(['$appeared "CALMFEAT" ecf', 'status "IN_REALIZATION" ecf']);
+    // What a person does to it afterwards is theirs.
+    port.put({
+      ...feature,
+      changedAt: '2026-12-08T12:10:00Z',
+      fields: { ...feature.fields, status: 'IN_TESTING' },
+    });
+    await readWorkItems(port, item.projectId, 'feature');
+    expect((await origins()).at(-1)).toBe('status "IN_TESTING" external');
+  });
+
+  it("is a person's where ECF did not set the status: nothing is left that would explain it", async () => {
+    // A feature of somebody else comes first, so that the one of this run gets a key of its own.
+    const item = await requirement(() => personsFeature(7, []));
+    const run = await runOf(item, 'awaiting-decision', 'wait');
+    const created = [...port.features.values()].find((each) => each.marker !== null);
+    const id = created?.id as string;
+    const feature: WorkItem = {
+      kind: 'feature',
+      id,
+      projectId: item.projectId,
+      type: 'CALMFEAT',
+      displayId: '6-2',
+      changedAt: '2026-12-08T12:00:00Z',
+      fields: { title: 'Shipping costs of an order', status: 'CREATED', tags: [] },
+    };
+    port.put(feature);
+    await readWorkItems(port, item.projectId, 'feature');
+    // Cloud ALM refuses the status, and a person sets it a minute later.
+    port.statusRefusal = 'Feature status transition from CREATED is not allowed.';
+    await startImplementationOfRun(run.ID, 'system-check', 'A4HK900200');
+    port.put({
+      ...feature,
+      changedAt: '2026-12-08T12:05:00Z',
+      fields: { ...feature.fields, status: 'IN_REALIZATION' },
+    });
+    await readWorkItems(port, item.projectId, 'feature');
+    expect(
+      await rows(
+        `SELECT origin FROM ecf_WorkItemTransitions WHERE workItem = '${id}' AND field = 'status'`,
+      ),
+    ).toEqual([{ origin: 'external' }]);
   });
 
   it('is refused in a template when ECF may not write to Cloud ALM', () => {

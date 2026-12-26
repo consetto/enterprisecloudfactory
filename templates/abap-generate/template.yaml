@@ -8,10 +8,11 @@
 # agent's, and not rewritten by it. Code reaches the development system only after people
 # approved it; a project with a sandbox can have the system's checks before that as well.
 #
-# What the installation needs: the two pipelines ECF delivers on the default branch of the
-# repository, with a model key as a secret of the pipeline; the manifest .ecf/manifest.yaml on
-# the governing branch of the project; and the development system of the project, named by a
-# system admin. A developer starts the first stage and answers for what the agent writes.
+# What the installation needs: the pipelines ECF delivers on the default branch of the
+# repository, two for the agent and two for the unit tests, with a model key as a secret of the
+# environment "ecf-agent" of the repository; the manifest .ecf/manifest.yaml on the governing
+# branch of the project; and the development system of the project, named by a system admin. A
+# developer starts the first stage and answers for what the agent writes.
 schema: ecf/template/v1
 id: abap-generate
 name: ABAP change by an agent

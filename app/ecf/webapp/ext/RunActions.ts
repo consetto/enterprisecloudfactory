@@ -2,18 +2,31 @@ import type ResourceBundle from 'sap/base/i18n/ResourceBundle';
 import type ExtensionAPI from 'sap/fe/templates/ObjectPage/ExtensionAPI';
 import MessageBox from 'sap/m/MessageBox';
 import type Context from 'sap/ui/model/odata/v4/Context';
+import type ODataModel from 'sap/ui/model/odata/v4/ODataModel';
 import type ResourceModel from 'sap/ui/model/resource/ResourceModel';
-import session from '../session';
+import call from '../call';
 
 const SERVICE = '/odata/v4/run/';
 
-async function read<T>(path: string): Promise<T> {
-  const answer = await session.request(`${SERVICE}${path}`, {
-    headers: { accept: 'application/json' },
-  });
-  const body = (await answer.json()) as T & { error?: { message?: string } };
-  if (!answer.ok) throw new Error(body.error?.message ?? String(answer.status));
-  return body;
+const read = <T>(path: string): Promise<T> => call.read<T>(`${SERVICE}${path}`);
+
+/**
+ * Starts a run for a work item by hand: the dialog of the action, with its value helps, and the
+ * list read again when the run is there. An action of the list's own, so that it is shown only
+ * to the roles that may start a run (manifest).
+ */
+export async function startRun(this: ExtensionAPI): Promise<void> {
+  const texts = (this.getModel('i18n') as ResourceModel).getResourceBundle() as ResourceBundle;
+  try {
+    await this.getEditFlow().invokeAction('start', {
+      model: this.getModel() as ODataModel,
+      label: texts.getText('startRun'),
+    });
+  } catch {
+    // Closed without starting, or refused: the dialog has said why.
+    return;
+  }
+  await this.refresh();
 }
 
 /** Opens the change of the run: its pull request with the findings at their lines. */
@@ -52,7 +65,7 @@ export async function attachPullRequest(this: ExtensionAPI, context?: Context): 
       return;
     }
   } catch (error) {
-    MessageBox.error(error instanceof Error ? error.message : String(error));
+    MessageBox.error(call.problemText(error, (key) => texts.getText(key) ?? key));
     return;
   }
   await this.getEditFlow().invokeAction('RunService.attachPullRequest', {

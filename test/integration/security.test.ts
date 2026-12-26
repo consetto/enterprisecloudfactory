@@ -3,11 +3,11 @@
  * sections 8.1 and 8.7). Each must fail. The list of all attacks, with the test that proves each,
  * is `test/security/attacks.ts`.
  */
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import cds from '@sap/cds';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { UI_POLICY } from '../../srv/ui/static.ts';
 import { as, backend } from './support.ts';
 
@@ -17,6 +17,10 @@ writeFileSync(join(ui, 'index.html'), '<!doctype html><title>ECF</title>');
 writeFileSync(join(ui, 'app.js'), 'void 0;');
 // Beside the folder of the UI, where no request may reach.
 writeFileSync(`${ui}.secret`, 'not for anyone');
+afterAll(() => {
+  rmSync(ui, { recursive: true, force: true });
+  rmSync(`${ui}.secret`, { force: true });
+});
 
 const { test, sql } = backend();
 (cds.env as unknown as { ecf: { ui?: { folder: string } } }).ecf.ui = { folder: ui };
@@ -40,6 +44,37 @@ const served = (): Service[] =>
       entities: Object.keys(service.entities ?? {}),
     }))
     .filter((service) => service.path.startsWith('/'));
+
+const columns = async (table: string) =>
+  (
+    await sql(
+      `SELECT column_name, is_nullable, data_type FROM information_schema.columns
+         WHERE table_schema = current_schema() AND table_name = '${table}'`,
+    )
+  ).rows as { column_name: string; is_nullable: string; data_type: string }[];
+
+/**
+ * Writes a row past the services, as a run or the reading of Cloud ALM leaves it: the columns
+ * given, and something for every other column that must hold a value.
+ */
+const insert = async (table: string, values: Record<string, string>) => {
+  const needed = (await columns(table)).filter(
+    (column) => column.is_nullable === 'NO' && !(column.column_name in values),
+  );
+  const all: Record<string, string> = { ...values };
+  for (const column of needed) {
+    all[column.column_name] = /int|numeric|decimal/.test(column.data_type)
+      ? '0'
+      : /bool/.test(column.data_type)
+        ? 'false'
+        : /time|date/.test(column.data_type)
+          ? "'2026-12-10T08:00:00Z'"
+          : "'x'";
+  }
+  await sql(
+    `INSERT INTO ${table} (${Object.keys(all).join(', ')}) VALUES (${Object.values(all).join(', ')})`,
+  );
+};
 
 describe('a request without a sign-in', () => {
   it('gets nothing from any service: no data, no description of the data, no action', async () => {
@@ -129,31 +164,6 @@ describe('the services', () => {
     // A call of an agent with one tool call, as a run leaves them.
     const call = '2b4e28ba-2fa1-41d2-883f-0016d3cca427';
     const tool = `invocation_ID=${call},sequence=1`;
-    const columns = async (table: string) =>
-      (
-        await sql(
-          `SELECT column_name, is_nullable, data_type FROM information_schema.columns
-           WHERE table_schema = current_schema() AND table_name = '${table}'`,
-        )
-      ).rows as { column_name: string; is_nullable: string; data_type: string }[];
-    const insert = async (table: string, values: Record<string, string>) => {
-      const needed = (await columns(table)).filter(
-        (column) => column.is_nullable === 'NO' && !(column.column_name in values),
-      );
-      const all: Record<string, string> = { ...values };
-      for (const column of needed) {
-        all[column.column_name] = /int|numeric|decimal/.test(column.data_type)
-          ? '0'
-          : /bool/.test(column.data_type)
-            ? 'false'
-            : /time|date/.test(column.data_type)
-              ? "'2026-12-10T08:00:00Z'"
-              : "'x'";
-      }
-      await sql(
-        `INSERT INTO ${table} (${Object.keys(all).join(', ')}) VALUES (${Object.values(all).join(', ')})`,
-      );
-    };
     await insert('ecf_agentinvocations', { id: `'${call}'` });
     await insert('ecf_agenttoolcalls', {
       invocation_id: `'${call}'`,
@@ -195,16 +205,36 @@ const id = (digit: number) => `${digit}b4e28ba-2fa1-41d2-883f-0016d3cca427`;
 
 describe('the project a request names', () => {
   it('only ever narrows what is shown: a name that is none is no name', async () => {
-    const all = (await GET('/odata/v4/run/Projects', as('viewer'))).data.value as unknown[];
-    for (const named of ["' or '1'='1", 'x'.repeat(200), '*', '../..', '%']) {
-      const scoped = { ...as('viewer'), headers: { 'ECF-Project': named } };
-      const shown = (await GET('/odata/v4/run/Runs', scoped)).data.value as unknown[];
-      const unscoped = (await GET('/odata/v4/run/Runs', as('viewer'))).data.value as unknown[];
-      expect(shown, named).toEqual(unscoped);
+    // Two projects with a run each: without them every list here would be empty, and equal.
+    const runs = [id(1), id(2)];
+    for (const [index, project] of [id(5), id(6)].entries()) {
+      await insert('ecf_projects', { id: `'${project}'`, name: `'Project ${index + 1}'` });
+      await insert('ecf_runs', {
+        id: `'${runs[index]}'`,
+        project_id: `'${project}'`,
+        status: "'completed'",
+        state: "'{}'",
+      });
     }
+    const shownTo = async (headers: Record<string, string>) =>
+      (
+        (await GET('/odata/v4/run/Runs', { ...as('viewer'), headers })).data.value as {
+          ID: string;
+        }[]
+      )
+        .map((run) => run.ID)
+        .sort();
+    const all = (await GET('/odata/v4/run/Projects', as('viewer'))).data.value as unknown[];
+    expect(all).toHaveLength(2);
+    expect(await shownTo({})).toEqual(runs);
+    for (const named of ["' or '1'='1", 'x'.repeat(200), '*', '../..', '%']) {
+      expect(await shownTo({ 'ECF-Project': named }), named).toEqual(runs);
+    }
+    // A project that is named shows its own rows only.
+    expect(await shownTo({ 'ECF-Project': id(5) })).toEqual([id(1)]);
+    expect(await shownTo({ 'ECF-Project': id(6) })).toEqual([id(2)]);
     // A project that is not connected shows nothing, and never another project's rows.
-    const other = { ...as('viewer'), headers: { 'ECF-Project': id(7) } };
-    expect((await GET('/odata/v4/run/Runs', other)).data.value).toEqual([]);
+    expect(await shownTo({ 'ECF-Project': id(7) })).toEqual([]);
     expect((await GET('/odata/v4/run/Projects', as('viewer'))).data.value).toEqual(all);
   });
 });

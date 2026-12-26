@@ -1,12 +1,12 @@
 import type { AuditEntry } from '@ecf/core';
 import cds from '@sap/cds';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import {
   recordAuditEvent,
   runAuditVerification,
   verifyAuditRecord,
 } from '../../srv/audit/audit-store.ts';
-import { backend } from './support.ts';
+import { backend, emptyAuditRecord } from './support.ts';
 
 const { sql } = backend();
 
@@ -22,7 +22,14 @@ const storedSequences = async () =>
     Number(row.sequence),
   );
 
-// The tests of this file share one record and build on each other, in this order.
+/** A record of so many events, as a test finds it that is about something else. */
+const filled = async (events: number) => {
+  for (let n = 1; n <= events; n += 1) await recordAuditEvent(entry(n));
+};
+
+// Every test starts with an empty record, and puts in what it is about.
+beforeEach(() => emptyAuditRecord(sql));
+
 describe('audit record in PostgreSQL', () => {
   it('verifies an empty record', async () => {
     expect(await verifyAuditRecord()).toEqual({ ok: true, count: 0, head: undefined });
@@ -46,6 +53,7 @@ describe('audit record in PostgreSQL', () => {
   });
 
   it('stores an event together with the change it describes, or not at all', async () => {
+    await filled(2);
     await expect(
       cds.tx(async () => {
         await recordAuditEvent(entry(99));
@@ -67,12 +75,13 @@ describe('audit record in PostgreSQL', () => {
       Array.from({ length: 25 }, (_, n) => recordAuditEvent(entry(100 + n))),
     );
     expect(events.map((event) => event.sequence).sort((a, b) => a - b)).toEqual(
-      Array.from({ length: 25 }, (_, n) => 4 + n),
+      Array.from({ length: 25 }, (_, n) => 1 + n),
     );
-    expect(await verifyAuditRecord({ portion: 7 })).toMatchObject({ ok: true, count: 28 });
+    expect(await verifyAuditRecord({ portion: 7 })).toMatchObject({ ok: true, count: 25 });
   });
 
   it('refuses in the database to change, delete or empty the record', async () => {
+    await filled(3);
     await expect(
       sql("UPDATE ecf_AuditEvents SET actorId = 'x' WHERE sequence = 2"),
     ).rejects.toThrow(/append-only/);
@@ -87,7 +96,8 @@ describe('audit record in PostgreSQL', () => {
     await expect(DELETE.from('ecf.AuditEvents').where({ sequence: 2 })).rejects.toThrow(
       /append-only/,
     );
-    expect(await verifyAuditRecord()).toMatchObject({ ok: true, count: 28 });
+    expect(await verifyAuditRecord()).toMatchObject({ ok: true, count: 3 });
+    expect(await storedSequences()).toEqual([1, 2, 3]);
   });
 
   it('refuses in the database an event that does not continue the chain', async () => {
@@ -97,20 +107,26 @@ describe('audit record in PostgreSQL', () => {
            (sequence, time, actorKind, actorId, action, subjectType, subjectId, details, previousHash, hash)
          VALUES (${sequence}, now(), 'person', 'x', 'forged', 'run', 'r', '{}', '${previousHash}', '${'f'.repeat(64)}')`,
       );
-    const head = (await sql('SELECT hash FROM ecf_AuditEvents WHERE sequence = 28')).rows[0].hash;
+    await filled(3);
+    const head = (await sql('SELECT hash FROM ecf_AuditEvents WHERE sequence = 3')).rows[0].hash;
     // A gap, a second event at a taken place, and a wrong predecessor.
-    await expect(insert(30, head)).rejects.toThrow(/does not continue the chain/);
-    await expect(insert(28, head)).rejects.toThrow(/does not continue the chain|duplicate key/);
-    await expect(insert(29, '0'.repeat(64))).rejects.toThrow(/does not continue the chain/);
+    await expect(insert(5, head)).rejects.toThrow(/does not continue the chain/);
+    await expect(insert(3, head)).rejects.toThrow(/does not continue the chain|duplicate key/);
+    await expect(insert(4, '0'.repeat(64))).rejects.toThrow(/does not continue the chain/);
+    expect(await storedSequences()).toEqual([1, 2, 3]);
+    // What does continue it is taken: the refusals above were for the chain, not for the row.
+    await insert(4, head);
+    expect(await storedSequences()).toEqual([1, 2, 3, 4]);
   });
 
   it('stores and reports the outcome of a verification', async () => {
+    await filled(3);
     const outcome = await runAuditVerification('auditor');
     expect(outcome).toMatchObject({
       requestedBy: 'auditor',
       intact: true,
-      verified: 28,
-      headSequence: 28,
+      verified: 3,
+      headSequence: 3,
       brokenAt: null,
       reason: null,
     });
@@ -120,6 +136,7 @@ describe('audit record in PostgreSQL', () => {
   });
 
   it('finds an event that was changed behind the protection', async () => {
+    await filled(14);
     // What a database owner could do: switch the protection off, change a row, switch it on again.
     await sql('ALTER TABLE ecf_AuditEvents DISABLE TRIGGER ecf_audit_events_no_change');
     await sql("UPDATE ecf_AuditEvents SET actorId = 'someone.else' WHERE sequence = 12");
@@ -141,6 +158,7 @@ describe('audit record in PostgreSQL', () => {
   });
 
   it('finds a removed event', async () => {
+    await filled(7);
     await sql('ALTER TABLE ecf_AuditEvents DISABLE TRIGGER ecf_audit_events_no_change');
     await sql('DELETE FROM ecf_AuditEvents WHERE sequence = 5');
     await sql('ALTER TABLE ecf_AuditEvents ENABLE TRIGGER ecf_audit_events_no_change');

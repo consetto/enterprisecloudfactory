@@ -3,15 +3,19 @@
  *
  * Every test file gets a database schema of its own, deployed by the same program a deployment
  * runs, and dropped afterwards. Files therefore do not see each other's data, and the audit
- * record, which cannot be emptied, starts empty in each of them.
+ * record, which the backend cannot empty, starts empty in each of them.
+ *
+ * The backend starts with nothing from outside connected, whatever the shell of the developer
+ * has set: a test puts in the stand-ins it works with.
  */
-import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import cds from '@sap/cds';
 import pg from 'pg';
 import { afterAll, beforeAll } from 'vitest';
 import { deployDatabase } from '../../db/deploy.ts';
+import { CONNECTS } from '../environment.ts';
+import { dropLeftOverSchemas, schemaName } from '../schemas.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -36,8 +40,23 @@ export interface BackendOptions {
   users?: Record<string, { roles: string[]; attr?: Record<string, string> }>;
 }
 
+/**
+ * Takes the variables that connect the backend to something out of the environment of this
+ * process, and returns what puts them back.
+ */
+function withoutConnections(): () => void {
+  const taken = Object.entries(process.env).filter(([name]) => CONNECTS(name));
+  for (const [name] of taken) delete process.env[name];
+  return () => {
+    for (const [name, value] of taken) process.env[name] = value;
+  };
+}
+
 /** Runs statements on a connection of its own, outside the backend and its transactions. */
 export type RunSql = (sql: string) => Promise<pg.QueryResult>;
+
+/** The schemas of the integration tests: one for every file. */
+const SCHEMA = 'ecf_test_';
 
 export function backend(options: BackendOptions = {}) {
   const env = cds.env as unknown as {
@@ -47,22 +66,29 @@ export function backend(options: BackendOptions = {}) {
     };
     ecf?: {
       audit?: { verifyEvery?: string | false };
-      cloudAlm?: { readEvery?: string | false; readTeamsEvery?: string | false };
+      cloudAlm?: {
+        readEvery?: string | false;
+        readTeamsEvery?: string | false;
+        markEvery?: string | false;
+      };
       access?: { testUsers?: string };
-      git?: { readEvery?: string | false };
+      git?: { readEvery?: string | false; readJobsEvery?: string | false };
       runs?: { sweepEvery?: string | false };
+      tasks?: { watchEvery?: string | false };
     };
   };
-  const schema = `ecf_test_${randomUUID().replaceAll('-', '')}`;
+  const schema = schemaName(SCHEMA);
   const credentials = env.requires.db.credentials;
   credentials.schema = schema;
-  // Scheduled work runs only when a test starts it: a test decides when something is read.
+  // Scheduled work runs only when a test starts it: a test decides when something is read. The
+  // same holds for the watch over the scheduled tasks, which a test calls when it is about it.
   env.ecf = {
     audit: { verifyEvery: options.auditVerifyEvery ?? false },
-    cloudAlm: { readEvery: false, readTeamsEvery: false },
+    cloudAlm: { readEvery: false, readTeamsEvery: false, markEvery: false },
     ...(options.checkedAccess ? { access: { testUsers: 'checked' } } : {}),
-    git: { readEvery: false },
+    git: { readEvery: false, readJobsEvery: false },
     runs: { sweepEvery: false },
+    tasks: { watchEvery: false },
   };
 
   if (options.users && env.requires.auth?.users)
@@ -77,8 +103,11 @@ export function backend(options: BackendOptions = {}) {
   });
 
   // Registered before the server's own hooks, so the schema exists before the server starts and
-  // is dropped after the server has stopped.
+  // is dropped after the server has stopped. The same holds for the environment: start-up reads
+  // it when the server starts.
+  let restore = () => {};
   beforeAll(async () => {
+    restore = withoutConnections();
     try {
       await admin.connect();
     } catch (error) {
@@ -87,11 +116,13 @@ export function backend(options: BackendOptions = {}) {
         { cause: error },
       );
     }
+    await dropLeftOverSchemas(admin, SCHEMA);
     await admin.query(`CREATE SCHEMA "${schema}"`);
     await deployDatabase({ silent: true });
     await admin.query(`SET search_path TO "${schema}"`);
   });
   afterAll(async () => {
+    restore();
     await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
     await admin.end();
   });
@@ -99,6 +130,21 @@ export function backend(options: BackendOptions = {}) {
   const test = cds.test(root);
   const sql: RunSql = (statement) => admin.query(statement);
   return { test, sql, schema };
+}
+
+/**
+ * Empties the audit record of the schema of a test file, with the outcomes of its verifications,
+ * as only the owner of the table can: the protection against it is switched off for the moment.
+ * So that every test of the record starts with an empty one, and none builds on another.
+ */
+export async function emptyAuditRecord(sql: RunSql): Promise<void> {
+  await sql('ALTER TABLE ecf_AuditEvents DISABLE TRIGGER ecf_audit_events_no_truncate');
+  try {
+    await sql('TRUNCATE ecf_AuditEvents');
+  } finally {
+    await sql('ALTER TABLE ecf_AuditEvents ENABLE TRIGGER ecf_audit_events_no_truncate');
+  }
+  await sql('DELETE FROM ecf_AuditVerifications');
 }
 
 /** Basic authentication of a mocked user, as configured for development in package.json. */

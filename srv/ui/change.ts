@@ -24,6 +24,19 @@ const WHOLE_FROM = 9;
 /** How many files are asked of the git provider at the same time, where they are read one by one. */
 const FILES_AT_ONCE = 6;
 const COMMIT_ID = /^[0-9a-f]{40}$/;
+const LOG = cds.log('ecf');
+
+/** The git provider did not give what was asked of it. */
+class NotRead extends Error {}
+
+/** Asks the git provider, and marks a failure as one of the provider. */
+async function asked<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (error) {
+    throw new NotRead(error instanceof Error ? error.message : String(error), { cause: error });
+  }
+}
 
 /** Carries work out for every item, a few at a time, and returns the results in order. */
 async function inTurns<T, R>(
@@ -230,6 +243,25 @@ export async function changeOfRun(
   provider: GitProviderPort | undefined,
   run: string,
 ): Promise<RunChange | { none: string }> {
+  try {
+    return await readChange(provider, run);
+  } catch (error) {
+    if (!(error instanceof NotRead)) throw error;
+    // Said as what it is: the page shows the sentence, not a failure of ECF.
+    LOG.warn('the change of a run could not be read from the git provider', {
+      run,
+      reason: error.message,
+    });
+    return {
+      none: 'The git provider could not be asked for the change now. Try again in a moment.',
+    };
+  }
+}
+
+async function readChange(
+  provider: GitProviderPort | undefined,
+  run: string,
+): Promise<RunChange | { none: string }> {
   const link = await linkOf(run);
   if (!link) return { none: 'The run has no pull request.' };
   if (!provider) return { none: 'No git provider is configured for this installation.' };
@@ -238,11 +270,12 @@ export async function changeOfRun(
   let base = link.base;
   if (base === null) {
     // A run from before ECF noted the base: the target of the pull request as it is now.
-    const pull = await repository.pullRequest(link.number);
+    const pull = await asked(() => repository.pullRequest(link.number));
     if (!pull) return { none: `${link.repository} no longer has the pull request ${link.number}.` };
     base = pull.base.branch;
   }
-  const comparison = await repository.compare(base, link.commit);
+  const start = base;
+  const comparison = await asked(() => repository.compare(start, link.commit));
   const from = comparison.mergeBase ?? base;
   if (!comparison.complete) {
     notes.push('The git provider did not list all files of the change.');
@@ -257,13 +290,13 @@ export async function changeOfRun(
   const shown = Math.min(comparison.files.length, MAX_FILES);
   const whole =
     shown >= WHOLE_FROM && COMMIT_ID.test(from) && COMMIT_ID.test(link.commit)
-      ? await Promise.all([repository.files(from), repository.files(link.commit)])
+      ? await asked(() => Promise.all([repository.files(from), repository.files(link.commit)]))
       : undefined;
   const read = async (revision: 0 | 1, commit: string, path: string): Promise<string | null> => {
     const known = whole?.[revision].files.get(path);
     // What the whole revision left out, as too large or no text, is not asked for again.
     if (whole !== undefined) return known ?? null;
-    return repository.file(commit, path);
+    return asked(() => repository.file(commit, path));
   };
   const files = await inTurns(
     comparison.files,

@@ -1,6 +1,7 @@
 import { type AbapSystemPort, deploy, planDeployment } from '@ecf/abap-deploy';
 import { changesBetween, readRepository } from '@ecf/abapgit';
-import type { WorkItem } from '@ecf/core';
+import type { StepRequest, StepResult, WorkItem } from '@ecf/core';
+import cds from '@sap/cds';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { FakeSystem } from '../../packages/abap-deploy/test/fake-system.ts';
 import { classXml, packageXml, settings } from '../../packages/abapgit/test/fixture.ts';
@@ -12,12 +13,11 @@ import {
   setTemplateSource,
   setWorkItemPort,
 } from '../../srv/ports.ts';
-import { readAllProjects } from '../../srv/reading/reader.ts';
 import { handleTransitions } from '../../srv/runs/transitions.ts';
 import { SYSTEM_CHECK_NAME, SystemCheckExecutor } from '../../srv/systems/system-check.ts';
 import { FakeWorkItems } from './fake-work-items.ts';
 import { BASE, commitOf, MemoryGit, REPOSITORY } from './memory-git.ts';
-import { MemoryTemplates, until } from './stand-ins.ts';
+import { MemoryTemplates, readProjects, until } from './stand-ins.ts';
 import { as, backend } from './support.ts';
 
 const CLASS = 'src/zcl_order.clas.abap';
@@ -191,7 +191,7 @@ async function run(
     },
   };
   port.put(item);
-  await readAllProjects(port);
+  await readProjects(port, projectId);
   await POST(
     '/odata/v4/template/activate',
     { project: projectId, template: options.template ?? 'system-check' },
@@ -202,7 +202,7 @@ async function run(
     fields: { ...item.fields, tags: ['ecf-system-check'] },
     changedAt: `2026-12-05T11:00:${String(counter % 60).padStart(2, '0')}.000000Z`,
   });
-  await readAllProjects(port);
+  await readProjects(port, projectId);
   await handleTransitions(port);
   const waiting = await runOf(item, 'failed');
   const number = 200 + counter;
@@ -594,7 +594,278 @@ describe('a sandbox that ECF restores after the check (COD-07, DEP-10)', () => {
   });
 });
 
+describe('a deployment whose step is told to stop', () => {
+  /** The executor, with the signal of the step it carries out. */
+  class Watched extends SystemCheckExecutor {
+    signal: AbortSignal | undefined;
+    override execute(request: StepRequest): Promise<StepResult> {
+      this.signal = request.signal;
+      return super.execute(request);
+    }
+  }
+
+  it('takes back what it wrote and brings the sandbox back, although the run is cancelled', async () => {
+    const runs = (cds.env as unknown as { ecf: { runs: Record<string, unknown> } }).ecf.runs;
+    runs.heartbeatSeconds = 0.1;
+    const watched = new Watched();
+    setStepExecutor('check', watched);
+    const before = sandbox.objects.get('CLAS ZCL_ORDER')?.active?.get('main');
+    // The system takes its time with the change of the class: the run is cancelled meanwhile,
+    // and the write returns once the step was told to stop.
+    let written!: () => void;
+    const writing = new Promise<void>((resolve) => {
+      written = resolve;
+    });
+    const writePart = sandbox.writePart.bind(sandbox);
+    sandbox.writePart = async (object, part, options) => {
+      const outcome = await writePart(object, part, options);
+      if (watched.signal?.aborted === false) {
+        written();
+        await new Promise((resolve) =>
+          watched.signal?.addEventListener('abort', resolve, { once: true }),
+        );
+      }
+      return outcome;
+    };
+    try {
+      const at = await run(changed('  " changed', NEW_CLASS), 'awaiting-step', {
+        template: 'restored',
+      });
+      await writing;
+      // By now the new class is created and the old one written, and nothing is active.
+      expect(sandbox.objects.has('CLAS ZCL_NEW')).toBe(true);
+      await POST(`${RUNS}/Runs(${at.run.ID})/cancel`, {}, as('developer'));
+      await runOf(at.item, 'stopped');
+
+      // The step goes on to take back what it wrote, and keeps its record.
+      const deployments = await until(async () => {
+        const found = await rows(
+          `SELECT outcome, restores, report FROM ecf_Deployments WHERE run_ID = '${at.run.ID}' ORDER BY endedAt`,
+        );
+        return found.length === 2 && found;
+      }, 'the record of the deployment that was stopped');
+      expect(deployments.map((row) => `${row.outcome} ${row.restores}`)).toEqual([
+        'failed false',
+        'unchanged true',
+      ]);
+      const report = JSON.parse(deployments[0]?.report as string);
+      expect(report.problems).toEqual([
+        'The deployment was stopped: the step was cancelled, or its time was over. What it had written was taken back as far as the objects say.',
+      ]);
+      expect(report.objects.map((object: { result: string }) => object.result).sort()).toEqual([
+        'restored',
+        'withdrawn',
+      ]);
+      // The sandbox holds what it held, with nothing left that is not active.
+      expect(sandbox.objects.has('CLAS ZCL_NEW')).toBe(false);
+      expect(sandbox.objects.get('CLAS ZCL_ORDER')?.active?.get('main')).toBe(before);
+      expect(await sandbox.inactive()).toEqual([]);
+      expect(sandbox.changes).toEqual([
+        'create CLAS ZCL_NEW',
+        'write CLAS ZCL_ORDER main checked',
+        // What was created goes first, then what was changed is written back.
+        'delete CLAS ZCL_NEW',
+        'write CLAS ZCL_ORDER main',
+        'activate CLAS ZCL_ORDER',
+      ]);
+      expect((await kept(at.run.ID))[0]?.restore).toMatchObject({ outcome: 'restored' });
+    } finally {
+      delete runs.heartbeatSeconds;
+    }
+  });
+});
+
+describe('what ECF keeps of a deployment that did not end well', () => {
+  it('keeps the record when the sandbox cannot be brought back because git does not answer', async () => {
+    const at = await run(changed('  " changed'), 'awaiting-decision', { template: 'restored' });
+    // The commit the sandbox is to go back to is one git does not give any more.
+    const lost = 'c'.repeat(40);
+    await sql(
+      `UPDATE ecf_Deployments SET base = '${lost}' WHERE run_ID = '${at.run.ID}' AND restores = false`,
+    );
+    git.push(at.number, commitOf(2), changed('  " changed again'));
+    await readPullRequests(git);
+    const reason = await until(async () => {
+      const found = await reasonOf(at.run.ID);
+      return typeof found === 'string' && found.includes('could not be brought back') && found;
+    }, 'the reason of the failed restore');
+    expect(reason).toBe(
+      `The sandbox SBX could not be brought back to commit ${lost.slice(0, 10)} after the check: The sandbox could not be brought back: There is no commit ${lost}.`,
+    );
+    // The deployment happened, and ECF knows it: its record is kept, and what the sandbox
+    // holds of the run stays reserved for it.
+    const records = await kept(at.run.ID);
+    expect(records).toHaveLength(2);
+    expect(records[1]).toMatchObject({ commit: commitOf(2), deployment: 'deployed' });
+    expect(records[1].restore).toMatchObject({ to: lost, outcome: 'failed' });
+    expect(
+      await rows(`SELECT name, commit FROM ecf_DeployedObjects WHERE run_ID = '${at.run.ID}'`),
+    ).toEqual([{ name: 'ZCL_ORDER', commit: commitOf(2) }]);
+  });
+
+  it('notes what a deployment left active that failed after its activation', async () => {
+    const at = await run(changed('  " changed', NEW_CLASS), 'awaiting-decision');
+    // The next commit drops the new class, and the system refuses to delete it: by then the
+    // change of the other class is active, and nothing is taken back.
+    sandbox.undeletable.add('CLAS ZCL_NEW');
+    git.push(at.number, commitOf(2), changed('  " changed again'));
+    await readPullRequests(git);
+    await until(async () => (await kept(at.run.ID)).length === 2, 'the second deployment');
+    const [, second] = await kept(at.run.ID);
+    expect(second).toMatchObject({ commit: commitOf(2), deployment: 'failed' });
+    expect(second.objects).toEqual([
+      { object: 'CLAS ZCL_ORDER', package: '$ORDERS', result: 'changed' },
+      { object: 'CLAS ZCL_NEW', package: '$ORDERS', result: 'failed' },
+    ]);
+    expect(
+      await until(async () => {
+        const found = await rows(
+          `SELECT name, commit FROM ecf_DeployedObjects WHERE run_ID = '${at.run.ID}' ORDER BY name`,
+        );
+        return found.some((row) => row.commit === commitOf(2)) && found;
+      }, 'the note of what the system holds'),
+    ).toEqual([
+      // Not deleted: the system holds it as the commit before had it.
+      { name: 'ZCL_NEW', commit: commitOf(1) },
+      { name: 'ZCL_ORDER', commit: commitOf(2) },
+    ]);
+    await runOf(at.item, 'awaiting-change');
+  });
+});
+
+describe('where the objects of a change go', () => {
+  const PAYROLL = {
+    'src/zhr_payroll/zcl_payroll.clas.xml': classXml('ZCL_PAYROLL', 'Payroll'),
+    'src/zhr_payroll/zcl_payroll.clas.abap':
+      'CLASS zcl_payroll DEFINITION PUBLIC.\nENDCLASS.\nCLASS zcl_payroll IMPLEMENTATION.\n  " taken over\nENDCLASS.\n',
+  };
+  /** A class of another project, in a package of its own. */
+  const foreign = () => {
+    sandbox.seed({
+      type: 'CLAS',
+      name: 'ZCL_PAYROLL',
+      package: 'ZHR_PAYROLL',
+      description: 'Payroll',
+      definition: {
+        kind: 'source',
+        layout: 'kept',
+        parts: [{ part: 'main', source: 'CLASS zcl_payroll DEFINITION PUBLIC.\nENDCLASS.\n' }],
+      },
+    });
+  };
+
+  it('is read from the protected branch: a change cannot send its objects to another package', async () => {
+    foreign();
+    // The change says that a folder names its package, and puts a class into a folder with
+    // the name of a package of another project.
+    const at = await run(
+      { ...changed('  " changed'), '.abapgit.xml': settings('FULL'), ...PAYROLL },
+      'failed',
+    );
+    // Read by the settings of the protected branch, the folder is one below the root.
+    expect(await reasonOf(at.run.ID)).toBe(
+      'The deployment to SBX was refused before anything was written: CLAS ZCL_PAYROLL is in the package ZHR_PAYROLL in the system, and in $ORDERS_ZHR_PAYROLL in the files.',
+    );
+    expect(sandbox.changes).toEqual([]);
+    expect(sandbox.objects.get('CLAS ZCL_PAYROLL')?.active?.get('main')).not.toContain(
+      'taken over',
+    );
+  });
+
+  it('is a package of the project only, where a folder names its package', async () => {
+    foreign();
+    // The repository itself has the folder logic in which a folder names any package.
+    git.revisions.set(BASE, { ...baseFiles, '.abapgit.xml': settings('FULL') });
+    try {
+      const at = await run(
+        { ...changed('  " changed'), '.abapgit.xml': settings('FULL'), ...PAYROLL },
+        'awaiting-change',
+      );
+      const [record] = await kept(at.run.ID);
+      expect(record).toMatchObject({ deployment: 'refused', outcome: 'blocked' });
+      expect(record.findings.map((finding: { message: string }) => finding.message)).toEqual([
+        'src/zhr_payroll/zcl_payroll.clas.xml: The folder "zhr_payroll" stands for the package ZHR_PAYROLL, which is not a package of $ORDERS by its name. The manifest of the repository has to name the folder with its package before objects in it are deployed.',
+      ]);
+      expect(sandbox.changes).toEqual([]);
+    } finally {
+      git.revisions.set(BASE, baseFiles);
+    }
+  });
+
+  it('cannot be read without the settings of abapGit on the protected branch', async () => {
+    const without = { ...baseFiles };
+    delete without['.abapgit.xml'];
+    git.revisions.set(BASE, without);
+    try {
+      const at = await run(changed('  " changed'), 'failed');
+      expect(await reasonOf(at.run.ID)).toBe(
+        `The branch main of ${REPOSITORY} has no .abapgit.xml. It says where the objects of the repository are; a change cannot bring its own.`,
+      );
+      expect(sandbox.changes).toEqual([]);
+    } finally {
+      git.revisions.set(BASE, baseFiles);
+    }
+  });
+});
+
 describe('a system check in the development system', () => {
+  it('refuses to write over a version of an object the change did not start from', async () => {
+    const development = await systemWith('ZORDERS');
+    setDeploymentTarget('DEV', { role: 'development', system: portOf('DEV', development) });
+    // Another change was deployed since the branch of this one started, and its run is over:
+    // nothing of ECF's own records stands in the way.
+    const others = source('  " of another change');
+    development.objects.get('CLAS ZCL_ORDER')?.active?.set('main', others);
+    const at = await run(changed('  " changed'), 'failed', { template: 'to-development' });
+    expect(await reasonOf(at.run.ID)).toBe(
+      'The deployment to DEV was refused before anything was written: The system holds CLAS ZCL_ORDER in a version that is neither the one this change started from nor the one it brings, and the deployment would write over it. If another change was deployed since the branch started, update the branch from its target and have the change approved again. If the object was changed in the system directly, bring that version into git first, or take what was done there over into the change.',
+    );
+    expect(development.changes).toEqual([]);
+    expect(development.objects.get('CLAS ZCL_ORDER')?.active?.get('main')).toBe(others);
+    expect((await kept(at.run.ID))[0]).toMatchObject({ deployment: 'refused' });
+
+    // The target took the other change in, and the branch was brought up to date from it:
+    // the system holds what the branch now started from, and the change is deployed.
+    const target = commitOf(7);
+    git.revisions.set(target, changed('  " of another change'));
+    git.mergeBases.set(commitOf(2), target);
+    git.push(at.number, commitOf(2), changed('  " of another change\n  " changed'));
+    await readPullRequests(git);
+    await POST(`${RUNS}/Runs(${at.run.ID})/retry`, {}, as('developer'));
+    await runOf(at.item, 'awaiting-decision');
+    expect((await kept(at.run.ID)).at(-1)).toMatchObject({
+      commit: commitOf(2),
+      deployment: 'deployed',
+    });
+    expect(development.objects.get('CLAS ZCL_ORDER')?.active?.get('main')).toContain(
+      '" of another change\n  " changed',
+    );
+  });
+
+  it('does not look at a sandbox this way: ECF brings it to the commit and back whatever it holds', async () => {
+    sandbox.objects.get('CLAS ZCL_ORDER')?.active?.set('main', source('  " tried out by hand'));
+    const at = await run(changed('  " changed'), 'awaiting-decision');
+    expect((await kept(at.run.ID))[0]).toMatchObject({ deployment: 'deployed' });
+  });
+
+  it('creates no transport request for a commit that changes no object of the system', async () => {
+    const development = await systemWith('ZORDERS');
+    development.recording.add('ZORDERS');
+    setDeploymentTarget('DEV', { role: 'development', system: portOf('DEV', development) });
+    const at = await run(
+      { ...baseFiles, 'README.md': 'How the orders work.' },
+      'awaiting-decision',
+      {
+        template: 'to-development',
+      },
+    );
+    expect((await kept(at.run.ID))[0]).toMatchObject({ deployment: 'unchanged', transport: null });
+    expect(development.requests.size).toBe(0);
+    expect(
+      await rows(`SELECT request FROM ecf_WorkItemTransports WHERE workItem = '${at.item.id}'`),
+    ).toEqual([]);
+  });
+
   it('deploys only while the work item allows it (DEP-08)', async () => {
     const at = await run(changed('  " changed'), 'failed', {
       template: 'to-development',
@@ -827,5 +1098,59 @@ describe('a system check in the development system', () => {
       outcome: 'passed',
     });
     expect(development.held.get('CLAS ZCL_ORDER')).toBe('DEVK900001');
+  });
+
+  it('asks the system before it notes a request a developer names: one it does not have, or a released one, is refused', async () => {
+    const development = await systemWith('ZORDERS');
+    development.recording.add('ZORDERS');
+    development.open('DEVK900001', 'CALM');
+    development.open('DEVK900002', 'CALM');
+    const released = development.requests.get('DEVK900002');
+    if (released) released.released = true;
+    setDeploymentTarget('DEV', { role: 'development', system: portOf('DEV', development) });
+    const at = await run(changed('  " changed'), 'failed', { template: 'from-cloud-alm' });
+    const name = async (request: string) => {
+      try {
+        await POST(`${RUNS}/Runs(${at.run.ID})/nameTransport`, { request }, as('developer'));
+        return 'noted';
+      } catch (error) {
+        const { response } = error as {
+          response: { status: number; data: { error: { message: string } } };
+        };
+        return `${response.status} ${response.data.error.message}`;
+      }
+    };
+    const noted = async () =>
+      (
+        await sql(
+          `SELECT request FROM ecf_WorkItemTransports WHERE workItem = '${at.item.id}' AND system = 'DEV'`,
+        )
+      ).rows.map((row) => row.request);
+
+    // A slip of the keyboard, and a request that takes no more changes.
+    expect(await name('DEVK900009')).toBe('409 DEV has no transport request DEVK900009.');
+    expect(await name('DEVK900002')).toBe(
+      '409 The transport request DEVK900002 of DEV is released: it takes no more changes. Name one that is open.',
+    );
+    expect(await noted()).toEqual([]);
+
+    // A system that does not answer is no answer: nothing is noted, and the person tries again.
+    setDeploymentTarget('DEV', {
+      role: 'development',
+      system: {
+        label: 'DEV',
+        open: async () => {
+          throw new Error('The SAP system DEV could not be reached through ARC-1.');
+        },
+      },
+    });
+    expect(await name('DEVK900001')).toBe(
+      '502 DEV could not be asked for the transport request DEVK900001, and the request was not noted: The SAP system DEV could not be reached through ARC-1.',
+    );
+    expect(await noted()).toEqual([]);
+
+    setDeploymentTarget('DEV', { role: 'development', system: portOf('DEV', development) });
+    expect(await name('DEVK900001')).toBe('noted');
+    expect(await noted()).toEqual(['DEVK900001']);
   });
 });

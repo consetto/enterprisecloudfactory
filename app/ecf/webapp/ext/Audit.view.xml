@@ -58,10 +58,10 @@
           <columns>
             <Column id="colSequence" width="5rem" hAlign="End"><Text id="hSequence" text="{i18n>auditSequence}" /></Column>
             <Column id="colTime" width="11rem"><Text id="hTime" text="{i18n>auditTime}" /></Column>
-            <Column id="colActor" width="11rem"><Text id="hActor" text="{i18n>auditActor}" /></Column>
+            <Column id="colActor" width="11rem" minScreenWidth="Tablet" demandPopin="true"><Text id="hActor" text="{i18n>auditActor}" /></Column>
             <Column id="colAction" width="15rem"><Text id="hAction" text="{i18n>auditAction}" /></Column>
-            <Column id="colSubject" width="19rem"><Text id="hSubject" text="{i18n>auditSubject}" /></Column>
-            <Column id="colDetails"><Text id="hDetails" text="{i18n>auditDetails}" /></Column>
+            <Column id="colSubject" width="19rem" minScreenWidth="Desktop" demandPopin="true"><Text id="hSubject" text="{i18n>auditSubject}" /></Column>
+            <Column id="colDetails" minScreenWidth="Desktop" demandPopin="true"><Text id="hDetails" text="{i18n>auditDetails}" /></Column>
           </columns>
           <items>
             <ColumnListItem id="eventRow" type="Active" press=".onEvent" vAlign="Top">

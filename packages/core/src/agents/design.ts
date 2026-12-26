@@ -6,6 +6,16 @@
  * change in the pull request, and what later stages refer to once it is merged. Every text in
  * the form is what an agent wrote: later agents get the file as material, never as instruction.
  */
+import {
+  choiceFault,
+  copyOf,
+  entriesFault,
+  FormReading,
+  keysFault,
+  listPart,
+  textPart,
+} from './form.ts';
+
 export const DESIGN_OBJECT_CHANGES = ['new', 'changed', 'deleted', 'used'] as const;
 
 export interface Design {
@@ -34,7 +44,19 @@ export interface Design {
   readonly assumptions: readonly string[];
 }
 
-const text = (description: string) => ({ type: 'string', description });
+/** The limits of the form. The schema tells them to the agent, and `readDesign` holds them. */
+const MAX_TEXT = 8000;
+const MAX_SOLUTION = 30_000;
+const MAX_ITEMS = 60;
+const MAX_OBJECTS = 200;
+/** A type code such as CLAS, or the two or three words that name a thing that has none. */
+const MAX_TYPE = 80;
+const MAX_NAME = 120;
+const MAX_PURPOSE = 1000;
+const MAX_OPTION = 1000;
+const MAX_REASON = 2000;
+
+const text = (description: string, length = MAX_TEXT) => textPart(description, length);
 
 /** The form as JSON Schema, as an agent is given it. */
 export const DESIGN_SCHEMA: Readonly<Record<string, unknown>> = {
@@ -56,25 +78,28 @@ export const DESIGN_SCHEMA: Readonly<Record<string, unknown>> = {
     summary: text('What is to be built, in three sentences at most. Understandable alone.'),
     solution: text(
       'How the requirement is met: the solution in prose, in Markdown without a top heading. Say what happens where, in the order a developer builds it.',
+      MAX_SOLUTION,
     ),
     objects: {
       type: 'array',
-      description:
-        'Every development object the solution creates, changes or deletes, and those of the SAP standard or the project it builds on.',
+      description: `Every development object the solution creates, changes or deletes, and those of the SAP standard or the project it builds on. At most ${MAX_OBJECTS} entries.`,
       items: {
         type: 'object',
         additionalProperties: false,
         required: ['type', 'name', 'change', 'purpose'],
         properties: {
-          type: text('The object type, such as CLAS for a class or DDLS for a CDS view.'),
-          name: text('The name of the object.'),
+          type: text(
+            'The object type: its code, such as CLAS for a class or DDLS for a CDS view, or two or three words for a thing without a code, such as "Customizing activity". Paths and details belong to the purpose.',
+            MAX_TYPE,
+          ),
+          name: text('The name of the object.', MAX_NAME),
           change: {
             type: 'string',
             enum: [...DESIGN_OBJECT_CHANGES],
             description:
               'new: the solution creates it. changed, deleted: it exists and the solution changes or deletes it. used: the solution builds on it and leaves it as it is.',
           },
-          purpose: text('What the object does in the solution, in one sentence.'),
+          purpose: text('What the object does in the solution, in one sentence.', MAX_PURPOSE),
         },
       },
     },
@@ -92,109 +117,73 @@ export const DESIGN_SCHEMA: Readonly<Record<string, unknown>> = {
     ),
     alternatives: {
       type: 'array',
-      description: 'Other ways to meet the requirement that you considered, each with why not.',
+      description: `Other ways to meet the requirement that you considered, each with why not. At most ${MAX_ITEMS} entries.`,
       items: {
         type: 'object',
         additionalProperties: false,
         required: ['option', 'reason'],
         properties: {
-          option: text('The alternative, in one sentence.'),
-          reason: text('Why the design does not take it.'),
+          option: text('The alternative, in one sentence.', MAX_OPTION),
+          reason: text('Why the design does not take it.', MAX_REASON),
         },
       },
     },
-    openPoints: {
-      type: 'array',
-      description:
-        'What a person has to decide or find out before or while the solution is built. Empty when nothing is open.',
-      items: { type: 'string' },
-    },
-    assumptions: {
-      type: 'array',
-      description: 'What the design assumes because the material did not say.',
-      items: { type: 'string' },
-    },
+    openPoints: listPart(
+      'What a person has to decide or find out before or while the solution is built. Empty when nothing is open.',
+      MAX_ITEMS,
+      MAX_TEXT,
+    ),
+    assumptions: listPart(
+      'What the design assumes because the material did not say.',
+      MAX_ITEMS,
+      MAX_TEXT,
+    ),
   },
 };
-
-const MAX_TEXT = 8000;
-const MAX_SOLUTION = 30_000;
-const MAX_ITEMS = 60;
-const MAX_OBJECTS = 200;
-
-type Fault = string | undefined;
-
-function textFault(value: unknown, where: string, length = MAX_TEXT): Fault {
-  if (typeof value !== 'string') return `${where} is not a text`;
-  if (value.trim() === '') return `${where} is empty`;
-  if (value.length > length) return `${where} is longer than ${length} characters`;
-  return undefined;
-}
-
-function listFault(value: unknown, where: string): Fault {
-  if (!Array.isArray(value)) return `${where} is not a list`;
-  if (value.length > MAX_ITEMS) return `${where} has more than ${MAX_ITEMS} entries`;
-  return value
-    .map((entry, index) => textFault(entry, `${where}[${index}]`))
-    .find((found) => found !== undefined);
-}
-
-function keysFault(value: unknown, keys: readonly string[], where: string): Fault {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return `${where} is not an object`;
-  }
-  const unknown = Object.keys(value).find((key) => !keys.includes(key));
-  if (unknown !== undefined) return `${where} has an unknown part "${unknown}"`;
-  const missing = keys.find((key) => !Object.hasOwn(value, key));
-  return missing === undefined ? undefined : `${where} lacks "${missing}"`;
-}
 
 /**
  * Checks an answer against the form (AI-02).
  *
- * @returns The design, or what is wrong with the answer.
+ * @returns The design, with what was cut of texts longer than their part allows, or what is
+ *   wrong with the answer. The answer itself is left as it is.
  */
-export function readDesign(answer: unknown): { design: Design } | { fault: string } {
-  const design = answer as Design;
+export function readDesign(
+  answer: unknown,
+): { design: Design; cut: readonly string[] } | { fault: string } {
+  const design = copyOf(answer) as Design;
+  const form = new FormReading();
+  const texts = { items: MAX_ITEMS, length: MAX_TEXT };
   const fault =
-    keysFault(answer, DESIGN_SCHEMA.required as string[], 'The answer') ??
-    textFault(design.summary, 'summary') ??
-    textFault(design.solution, 'solution', MAX_SOLUTION) ??
-    (Array.isArray(design.objects) ? undefined : 'objects is not a list') ??
-    (design.objects.length > MAX_OBJECTS
-      ? `objects has more than ${MAX_OBJECTS} entries`
-      : undefined) ??
+    keysFault(design, DESIGN_SCHEMA.required as string[], 'The answer') ??
+    form.text(design, 'summary', 'summary', MAX_TEXT) ??
+    form.text(design, 'solution', 'solution', MAX_SOLUTION) ??
+    entriesFault(design.objects, 'objects', MAX_OBJECTS) ??
     design.objects
       .map(
         (entry, index) =>
           keysFault(entry, ['type', 'name', 'change', 'purpose'], `objects[${index}]`) ??
-          textFault(entry.type, `objects[${index}].type`, 40) ??
-          textFault(entry.name, `objects[${index}].name`, 120) ??
-          (DESIGN_OBJECT_CHANGES.includes(entry.change)
-            ? undefined
-            : `objects[${index}].change is none of ${DESIGN_OBJECT_CHANGES.join(', ')}`) ??
-          textFault(entry.purpose, `objects[${index}].purpose`, 1000),
+          form.text(entry, 'type', `objects[${index}].type`, MAX_TYPE) ??
+          form.text(entry, 'name', `objects[${index}].name`, MAX_NAME) ??
+          choiceFault(entry.change, DESIGN_OBJECT_CHANGES, `objects[${index}].change`) ??
+          form.text(entry, 'purpose', `objects[${index}].purpose`, MAX_PURPOSE),
       )
       .find((found) => found !== undefined) ??
-    textFault(design.dataModel, 'dataModel') ??
-    textFault(design.interfaces, 'interfaces') ??
-    textFault(design.authorisations, 'authorisations') ??
-    textFault(design.tests, 'tests') ??
-    (Array.isArray(design.alternatives) ? undefined : 'alternatives is not a list') ??
-    (design.alternatives.length > MAX_ITEMS
-      ? `alternatives has more than ${MAX_ITEMS} entries`
-      : undefined) ??
+    form.text(design, 'dataModel', 'dataModel', MAX_TEXT) ??
+    form.text(design, 'interfaces', 'interfaces', MAX_TEXT) ??
+    form.text(design, 'authorisations', 'authorisations', MAX_TEXT) ??
+    form.text(design, 'tests', 'tests', MAX_TEXT) ??
+    entriesFault(design.alternatives, 'alternatives', MAX_ITEMS) ??
     design.alternatives
       .map(
         (entry, index) =>
           keysFault(entry, ['option', 'reason'], `alternatives[${index}]`) ??
-          textFault(entry.option, `alternatives[${index}].option`, 1000) ??
-          textFault(entry.reason, `alternatives[${index}].reason`, 2000),
+          form.text(entry, 'option', `alternatives[${index}].option`, MAX_OPTION) ??
+          form.text(entry, 'reason', `alternatives[${index}].reason`, MAX_REASON),
       )
       .find((found) => found !== undefined) ??
-    listFault(design.openPoints, 'openPoints') ??
-    listFault(design.assumptions, 'assumptions');
-  return fault === undefined ? { design } : { fault: `${fault}.` };
+    form.list(design, 'openPoints', 'openPoints', texts) ??
+    form.list(design, 'assumptions', 'assumptions', texts);
+  return fault === undefined ? { design, cut: form.cut } : { fault: `${fault}.` };
 }
 
 export interface DesignContext {

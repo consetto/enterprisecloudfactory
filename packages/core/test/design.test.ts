@@ -27,14 +27,13 @@ const context = {
 
 describe('the design an agent drafts', () => {
   it('is read when it has every part a design needs', () => {
-    expect(readDesign(design())).toEqual({ design: design() });
+    expect(readDesign(design())).toEqual({ design: design(), cut: [] });
     expect(DESIGN_SCHEMA.required).toHaveLength(10);
   });
 
   it('is refused with the place of what is missing or wrong', () => {
     const faults: [Record<string, unknown>, RegExp][] = [
       [{ solution: '' }, /solution is empty/],
-      [{ solution: 'x'.repeat(30_001) }, /solution is longer/],
       [{ objects: [{ type: 'CLAS', name: 'Z', change: 'renamed', purpose: 'p' }] }, /none of new/],
       [{ objects: [{ type: 'CLAS', name: 'Z', change: 'new' }] }, /lacks "purpose"/],
       [{ authorisations: undefined }, /authorisations is not a text/],
@@ -51,6 +50,77 @@ describe('the design an agent drafts', () => {
     }
     const { tests: _tests, ...without } = design();
     expect(readDesign(without)).toEqual({ fault: 'The answer lacks "tests".' });
+  });
+});
+
+describe('the limits of the design form', () => {
+  const objects = (
+    DESIGN_SCHEMA as unknown as {
+      properties: {
+        objects: { items: { properties: Record<string, { description: string }> } };
+      };
+    }
+  ).properties.objects.items.properties;
+
+  it('are told to the agent in the form, from the numbers the reader holds', () => {
+    const properties = (DESIGN_SCHEMA as { properties: Record<string, { description: string }> })
+      .properties;
+    expect(properties.summary?.description).toMatch(/At most 8000 characters\.$/);
+    expect(properties.solution?.description).toMatch(/At most 30000 characters\.$/);
+    expect(properties.openPoints?.description).toMatch(
+      /At most 60 entries, each at most 8000 characters\.$/,
+    );
+    expect(objects.type?.description).toMatch(/At most 80 characters\.$/);
+    expect(objects.name?.description).toMatch(/At most 120 characters\.$/);
+    expect(objects.purpose?.description).toMatch(/At most 1000 characters\.$/);
+  });
+
+  it('take a type of some words, as a thing without a type code has', () => {
+    const type = 'Customizing activity (SPRO, Sales and Distribution, Pricing)';
+    const read = readDesign(
+      design({ objects: [{ type, name: 'V_T683V', change: 'changed', purpose: 'p' }] }),
+    );
+    expect('design' in read && read.design.objects[0]?.type).toBe(type);
+    expect('design' in read && read.cut).toEqual([]);
+  });
+
+  it('cut a text that is longer, and never refuse a design for it', () => {
+    const answer = design({
+      solution: 'x'.repeat(30_001),
+      objects: [{ type: 'T'.repeat(81), name: 'N'.repeat(121), change: 'new', purpose: 'p' }],
+      alternatives: [{ option: 'o'.repeat(1001), reason: 'r' }],
+    });
+    const read = readDesign(answer);
+    if (!('design' in read)) throw new Error(read.fault);
+    expect(read.design.solution).toHaveLength(30_000);
+    expect(
+      read.design.solution.endsWith(
+        '\n[cut by ECF: the text had 30001 characters, and this part holds 30000]',
+      ),
+    ).toBe(true);
+    // A cell of the table of objects: an ellipsis, on the line.
+    expect(read.design.objects[0]?.type).toBe(`${'T'.repeat(79)}…`);
+    expect(read.design.objects[0]?.name).toHaveLength(120);
+    expect(read.cut).toEqual([
+      'solution was cut: it had 30001 characters, and the part holds 30000',
+      'objects[0].type was cut: it had 81 characters, and the part holds 80',
+      'objects[0].name was cut: it had 121 characters, and the part holds 120',
+      'alternatives[0].option was cut: it had 1001 characters, and the part holds 1000',
+    ]);
+    // The answer itself is left as it came, for the record of what the agent wrote.
+    expect(answer.solution).toHaveLength(30_001);
+    expect(renderDesign(read.design, context)).toContain(
+      `| ${'T'.repeat(79)}… ${'N'.repeat(119)}… |`,
+    );
+  });
+
+  it('do not split a character in two where they cut', () => {
+    const read = readDesign(
+      design({
+        objects: [{ type: `${'T'.repeat(78)}😀😀`, name: 'N', change: 'new', purpose: 'p' }],
+      }),
+    );
+    expect('design' in read && read.design.objects[0]?.type).toBe(`${'T'.repeat(78)}…`);
   });
 });
 

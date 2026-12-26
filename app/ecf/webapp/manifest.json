@@ -39,7 +39,6 @@
         "sap.m": {},
         "sap.ui.core": {},
         "sap.ui.layout": {},
-        "sap.tnt": {},
         "sap.fe.core": {},
         "sap.fe.templates": {},
         "sap.fe.macros": {}
@@ -57,6 +56,9 @@
           "supportedLocales": [""],
           "fallbackLocale": ""
         }
+      },
+      "person": {
+        "type": "sap.ui.model.json.JSONModel"
       },
       "": {
         "dataSource": "run",
@@ -204,6 +206,18 @@
               "contextPath": "/Runs",
               "initialLoad": "Enabled",
               "variantManagement": "None",
+              "controlConfiguration": {
+                "@com.sap.vocabularies.UI.v1.LineItem": {
+                  "actions": {
+                    "startRun": {
+                      "press": "ecf.ui.ext.RunActions.startRun",
+                      "text": "{i18n>startRun}",
+                      "visible": "{person>/canStart}",
+                      "requiresSelection": false
+                    }
+                  }
+                }
+              },
               "navigation": {
                 "Runs": {
                   "detail": {

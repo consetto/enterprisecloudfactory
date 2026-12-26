@@ -24,7 +24,12 @@ export type Reply =
       readonly headers?: Readonly<Record<string, string>>;
     }
   | { readonly status?: number; readonly bytes: Uint8Array }
-  | { readonly status: number; readonly text: string; readonly retryAfter?: number }
+  | {
+      readonly status: number;
+      readonly text: string;
+      readonly retryAfter?: number;
+      readonly headers?: Readonly<Record<string, string>>;
+    }
   /** GitHub gives no answer until the call is given up. */
   | { readonly hangs: true }
   /** No connection comes about, or one breaks, with the code of the failure. */
@@ -52,6 +57,8 @@ export function fakeGitHub(
     callTimeoutMs?: number;
     /** The most bytes of one download. */
     downloadLimitBytes?: number;
+    /** Told every pause the adapter asks for: a test whose time moves lets it pass here. */
+    onPause?: (ms: number) => void;
   } = {},
 ) {
   const calls: Seen[] = [];
@@ -64,6 +71,8 @@ export function fakeGitHub(
       options.installed === false
         ? { status: 404, json: { message: 'Not Found' } }
         : { json: { id: 77 } },
+    // The App is installed in one place.
+    'GET /app/installations': () => ({ json: options.installed === false ? [] : [{ id: 77 }] }),
     'POST /app/installations/77/access_tokens': (seen) => {
       issued += 1;
       const permissions = (seen.body as { permissions: Record<string, string> }).permissions;
@@ -108,7 +117,10 @@ export function fakeGitHub(
     if ('text' in reply) {
       return new Response(reply.text === '' ? null : reply.text, {
         status: reply.status,
-        headers: reply.retryAfter === undefined ? {} : { 'retry-after': String(reply.retryAfter) },
+        headers: {
+          ...(reply.retryAfter === undefined ? {} : { 'retry-after': String(reply.retryAfter) }),
+          ...reply.headers,
+        },
       });
     }
     return Response.json(reply.json, {
@@ -124,6 +136,7 @@ export function fakeGitHub(
     api: {
       pause: async (ms) => {
         paused.push(Math.round(ms));
+        options.onPause?.(ms);
       },
       ...(options.callTimeoutMs === undefined ? {} : { callTimeoutMs: options.callTimeoutMs }),
       ...(options.downloadLimitBytes === undefined

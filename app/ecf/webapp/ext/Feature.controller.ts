@@ -8,13 +8,18 @@ import DateFormat from 'sap/ui/core/format/DateFormat';
 import type HTML from 'sap/ui/core/HTML';
 import JSONModel from 'sap/ui/model/json/JSONModel';
 import type ResourceModel from 'sap/ui/model/resource/ResourceModel';
+import call from '../call';
+import idle from '../idle';
 import nav from '../nav';
-import session from '../session';
 import { editorOf, editorTheme } from './editor';
 import { languageOf } from './languages';
 import { isMarkdown, markdownOf } from './markdown';
 
 const SERVICE = '/odata/v4/run/';
+/** More entries than a list of a model shows unless told otherwise. */
+const MOST_ENTRIES = 5000;
+/** How often the page asks where the feature stands, while a run for it is not ended. */
+const EVERY_MS = 30_000;
 
 /** The page of a feature, as the backend returns it (`Features(<id>)/page()`). */
 interface FeatureFile {
@@ -66,6 +71,7 @@ interface FeaturePage {
       requirements: { displayId: string; title: string }[];
       criteria: { criterion: string; state: string; evidence: string }[];
       notRead: string[];
+      notGiven: string[];
       notReviewed: string[];
     } | null;
     git: {
@@ -143,6 +149,8 @@ export default class FeatureController extends PageController {
     let model = view?.getModel('page') as JSONModel | undefined;
     if (!model) {
       model = new JSONModel({ loading: true, state: '', heading: '' });
+      // Every file of the feature is listed, not the first hundred.
+      model.setSizeLimit(MOST_ENTRIES);
       view?.setModel(model, 'page');
     }
     return model;
@@ -153,15 +161,40 @@ export default class FeatureController extends PageController {
     return DateFormat.getDateTimeInstance({ style: 'medium' }).format(new Date(time));
   }
 
+  private timer: number | undefined;
+
+  /**
+   * The page stays alive when the person leaves it: each visit shows the feature of its
+   * address, as it is then. Another visit of the same feature keeps the file that was shown.
+   */
+  private readonly onAddress = (): void => {
+    if (idOfAddress()) void this.show(idOfAddress() === held.feature);
+  };
+
   onInit(): void {
     super.onInit();
     this.model().setProperty('/state', this.text('featLoading'));
     void this.show();
-    // The page stays alive when the person leaves it: each visit shows the feature of its
-    // address.
-    window.addEventListener('hashchange', () => {
-      if (idOfAddress() && idOfAddress() !== held.feature) void this.show();
-    });
+    window.addEventListener('hashchange', this.onAddress);
+    // While a run for the feature is not ended, the page follows it: where it stands, its pull
+    // requests, its check. The file the person reads stays as it is.
+    this.timer = window.setInterval(() => {
+      const following = this.model().getProperty('/following') === true;
+      if (following && idOfAddress() === held.feature && idle.attended()) void this.show(true);
+    }, EVERY_MS);
+  }
+
+  onExit(): void {
+    window.removeEventListener('hashchange', this.onAddress);
+    window.clearInterval(this.timer);
+    const shown = held.editor?.getModel();
+    held.editor?.dispose();
+    shown?.original.dispose();
+    shown?.modified.dispose();
+    held.editor = undefined;
+    held.feature = undefined;
+    held.path = undefined;
+    held.sources = new Map();
   }
 
   onBack(): void {
@@ -191,7 +224,15 @@ export default class FeatureController extends PageController {
     if (held.editor && host.contains(held.editor.getContainerDomNode())) return;
     if (host.dataset.filling) return;
     host.dataset.filling = 'yes';
-    const monaco = await editorOf();
+    let monaco: typeof Monaco;
+    try {
+      monaco = await editorOf();
+    } catch {
+      // Said, and tried again when the place for the editor is drawn the next time.
+      delete host.dataset.filling;
+      this.model().setProperty('/fileNote', this.text('editorNotLoaded'));
+      return;
+    }
     held.editor?.dispose();
     held.monaco = monaco;
     held.editor = monaco.editor.createDiffEditor(host, {
@@ -218,32 +259,52 @@ export default class FeatureController extends PageController {
     this.render();
   }
 
-  private async read<T>(path: string): Promise<T | null> {
-    try {
-      const answer = await session.request(`${SERVICE}${path}`, {
-        headers: { accept: 'application/json' },
-      });
-      if (!answer.ok) return null;
-      return JSON.parse(((await answer.json()) as { value: string }).value) as T;
-    } catch {
-      return null;
-    }
+  /**
+   * Reads a function of the feature, which answers JSON as text.
+   *
+   * @throws {CallError} When the backend refused, failed or did not answer.
+   */
+  private async read<T>(path: string): Promise<T> {
+    const answer = await call.read<{ value: string }>(`${SERVICE}${path}`);
+    return JSON.parse(answer.value) as T;
   }
 
-  private async show(): Promise<void> {
+  /** What to say about a read that did not work. */
+  private problem(error: unknown, notThere: string): string {
+    return call.problemText(error, (key) => this.text(key), notThere);
+  }
+
+  /**
+   * Reads the feature of the address and shows it.
+   *
+   * @param quiet The same feature is shown already: what the person reads stays, the file
+   *   and the versions compared, and a read that fails changes nothing.
+   */
+  private async show(quiet = false): Promise<void> {
     const id = idOfAddress();
     if (!id) return;
     const model = this.model();
-    if (id !== held.feature) {
+    const before = model.getData() as Record<string, unknown>;
+    const follows = quiet && id === held.feature && before.loading === false;
+    if (!follows) {
       model.setData({ loading: true, state: this.text('featLoading'), heading: '' });
     }
     held.feature = id;
-    const page = await this.read<FeaturePage>(`Features(${quoted(id)})/page()`);
-    if (idOfAddress() !== id) return;
-    if (!page) {
-      model.setData({ loading: true, state: this.text('featNotFound'), heading: '' });
+    let page: FeaturePage;
+    try {
+      page = await this.read<FeaturePage>(`Features(${quoted(id)})/page()`);
+    } catch (error) {
+      if (idOfAddress() !== id || follows) return;
+      model.setData({
+        loading: true,
+        state: this.problem(error, 'featNotFound'),
+        heading: '',
+        // A failure of the backend may pass: the page offers to read again.
+        again: call.noAnswer(error),
+      });
       return;
     }
+    if (idOfAddress() !== id) return;
     // The file to start with: the first that is source code, where there is one.
     const first =
       page.code.files.find((file) => /\.(abap|asddls|asbdef|cds)$/i.test(file.path)) ??
@@ -284,11 +345,16 @@ export default class FeatureController extends PageController {
           };
         }),
       },
-      versions: [],
-      others: [],
-      shownKey: HEAD,
-      otherKey: '',
-      fileNote: '',
+      // Whether a run for the feature is under way: the page then reads again by itself.
+      following: page.standing !== null && !page.standing.ended,
+      // What the person chose and reads stays when the page only follows the feature.
+      versions: follows ? before.versions : [],
+      others: follows ? before.others : [],
+      shownKey: follows ? before.shownKey : HEAD,
+      otherKey: follows ? before.otherKey : '',
+      fileNote: follows ? before.fileNote : '',
+      markdown: follows ? before.markdown : false,
+      viewMode: follows ? before.viewMode : held.mode,
       pullRequests: page.pullRequests.map((pull) => ({
         ...pull,
         label: this.text('changePull', String(pull.number)),
@@ -437,6 +503,7 @@ export default class FeatureController extends PageController {
               this.text('featCheckReviewNothing'),
           ),
           summary: page.check.review.summary ?? '',
+          notGiven: (page.check.review.notGiven ?? []).map((text) => ({ text })),
           criteria: page.check.review.criteria.map((entry) => ({
             stateText: this.text(
               entry.state === 'met'
@@ -452,7 +519,8 @@ export default class FeatureController extends PageController {
         },
       },
     });
-    if (keep) await this.open(keep);
+    // The file shown stays while the page only follows; a file that is gone gives way.
+    if (keep && !(follows && keep === held.path)) await this.open(keep);
   }
 
   /** Another file was chosen in the list. */
@@ -469,10 +537,16 @@ export default class FeatureController extends PageController {
     held.path = path;
     held.sources = new Map();
     const model = this.model();
-    const file = await this.read<FileView>(`Features(${quoted(id)})/file(path=${quoted(path)})`);
+    let file: FileView | undefined;
+    let failed = '';
+    try {
+      file = await this.read<FileView>(`Features(${quoted(id)})/file(path=${quoted(path)})`);
+    } catch (error) {
+      failed = this.problem(error, 'featNoFile');
+    }
     if (held.path !== path || held.feature !== id) return;
     if (!file) {
-      held.sources.set(HEAD, { content: null, note: this.text('featNoFile') });
+      held.sources.set(HEAD, { content: null, note: failed });
       model.setProperty('/versions', [{ key: HEAD, text: this.text('featHead', '') }]);
       model.setProperty('/others', [{ key: '', text: this.text('featNothing') }]);
     } else {
@@ -506,11 +580,19 @@ export default class FeatureController extends PageController {
     const wanted = [model.getProperty('/shownKey'), model.getProperty('/otherKey')] as string[];
     for (const key of wanted) {
       if (key === '' || held.sources.has(key)) continue;
-      const version = await this.read<VersionView>(
-        `Features(${quoted(id)})/version(path=${quoted(path)},commit=${quoted(key)})`,
-      );
+      let version: VersionView;
+      try {
+        version = await this.read<VersionView>(
+          `Features(${quoted(id)})/version(path=${quoted(path)},commit=${quoted(key)})`,
+        );
+      } catch (error) {
+        // Not kept: the version is asked for again when it is chosen again.
+        if (held.path !== path) return;
+        model.setProperty('/fileNote', this.problem(error, 'featNoFile'));
+        return;
+      }
       if (held.path !== path) return;
-      held.sources.set(key, version ?? { content: null, note: this.text('featNoFile') });
+      held.sources.set(key, version);
     }
     this.render();
   }

@@ -494,6 +494,8 @@ export class TransportGitExecutor implements StepExecutor {
         (await session.inactive()).map((object) => `${object.type} ${object.name}`),
       );
       for (const entry of check.objects) {
+        // The session is not ended with the step, so the step looks itself between two objects.
+        request.signal?.throwIfAborted();
         const [type = '', name = ''] = entry.object.split(' ');
         const ref = { type, name };
         const known = gitObjects.get(entry.object);

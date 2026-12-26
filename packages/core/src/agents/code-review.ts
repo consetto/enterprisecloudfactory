@@ -6,6 +6,17 @@
  * recommends; it never changes code.
  */
 import type { Severity } from '../templates/model.ts';
+import {
+  atMost,
+  choiceFault,
+  copyOf,
+  entriesFault,
+  type Fault,
+  FormReading,
+  keysFault,
+  listPart,
+  textPart,
+} from './form.ts';
 
 export const CODE_VERDICTS = ['pass', 'changes-needed'] as const;
 export type CodeVerdict = (typeof CODE_VERDICTS)[number];
@@ -64,7 +75,14 @@ export interface CodeReview {
   readonly assumptions: readonly string[];
 }
 
-const text = (description: string) => ({ type: 'string', description });
+/** The limits of the form. The schema tells them to the agent, and the reader holds them. */
+const MAX_TEXT = 6000;
+const MAX_FINDINGS = 60;
+const MAX_ITEMS = 40;
+/** The longest path of a finding. */
+const MAX_PATH = 500;
+
+const text = (description: string) => textPart(description, MAX_TEXT);
 const optional = (description: string, type: 'string' | 'integer') => ({
   anyOf: [{ type }, { type: 'null' }],
   description,
@@ -88,8 +106,7 @@ export const CODE_REVIEW_SCHEMA: Readonly<Record<string, unknown>> = {
     summary: text('What the review found, in three sentences at most. Understandable alone.'),
     criteria: {
       type: 'array',
-      description:
-        'One entry for each acceptance criterion of the requirement. Empty when the requirement states none.',
+      description: `One entry for each acceptance criterion of the requirement. Empty when the requirement states none. At most ${MAX_ITEMS} entries.`,
       items: {
         type: 'object',
         additionalProperties: false,
@@ -106,7 +123,7 @@ export const CODE_REVIEW_SCHEMA: Readonly<Record<string, unknown>> = {
     },
     findings: {
       type: 'array',
-      description: 'What is wrong with the change, most severe first.',
+      description: `What is wrong with the change, most severe first. At most ${MAX_FINDINGS} entries: where there is more, keep the most severe and say in the summary that there is more.`,
       items: {
         type: 'object',
         additionalProperties: false,
@@ -131,80 +148,39 @@ export const CODE_REVIEW_SCHEMA: Readonly<Record<string, unknown>> = {
           title: text('The finding in one line.'),
           detail: text('What is wrong and why it matters.'),
           suggestion: optional(
-            'What to do about it: in words, or the code as it should be. Null when you have none.',
+            `What to do about it: in words, or the code as it should be. Null when you have none. ${atMost(MAX_TEXT)}`,
             'string',
           ),
         },
       },
     },
-    notReviewed: {
-      type: 'array',
-      description:
-        'Files or objects of the change you could not look at, each with the reason. Empty when you looked at all of the change. Only parts of the change belong here: a document you were not given, or tests you could not run, is an assumption.',
-      items: { type: 'string' },
-    },
-    assumptions: {
-      type: 'array',
-      description: 'What the review assumed because the material did not say.',
-      items: { type: 'string' },
-    },
+    notReviewed: listPart(
+      'Files or objects of the change you could not look at, each with the reason. Empty when you looked at all of the change. Only parts of the change belong here: a document you were not given, or tests you could not run, is an assumption.',
+      MAX_ITEMS,
+      MAX_TEXT,
+    ),
+    assumptions: listPart(
+      'What the review assumed because the material did not say.',
+      MAX_ITEMS,
+      MAX_TEXT,
+    ),
   },
 };
 
-const MAX_TEXT = 6000;
-const MAX_FINDINGS = 60;
-const MAX_ITEMS = 40;
-
-type Fault = string | undefined;
-
-function textFault(value: unknown, where: string): Fault {
-  if (typeof value !== 'string') return `${where} is not a text`;
-  if (value.trim() === '') return `${where} is empty`;
-  if (value.length > MAX_TEXT) return `${where} is longer than ${MAX_TEXT} characters`;
-  return undefined;
-}
-
-/** The longest path of a finding. */
-const MAX_PATH = 500;
-
 /** A path names a file: one line, without control characters. Anything else is no path. */
 function pathFault(value: unknown, where: string): Fault {
-  const fault = textFault(value, where);
-  if (fault !== undefined) return fault;
-  const path = value as string;
-  if (path.length > MAX_PATH) return `${where} is longer than ${MAX_PATH} characters`;
-  const control = [...path].some((character) => {
+  if (typeof value !== 'string') return `${where} is not a text`;
+  if (value.trim() === '') return `${where} is empty`;
+  // Not cut as a text is: a path that lost its end names another file, or none.
+  if (value.length > MAX_PATH) return `${where} is longer than ${MAX_PATH} characters`;
+  const control = [...value].some((character) => {
     const code = character.codePointAt(0) ?? 0;
     return code < 32 || code === 127 || code === 0x2028 || code === 0x2029;
   });
   return control ? `${where} is no path: it holds a line break or a control character` : undefined;
 }
 
-function listFault(value: unknown, where: string): Fault {
-  if (!Array.isArray(value)) return `${where} is not a list`;
-  if (value.length > MAX_ITEMS) return `${where} has more than ${MAX_ITEMS} entries`;
-  return value
-    .map((entry, index) => textFault(entry, `${where}[${index}]`))
-    .find((found) => found !== undefined);
-}
-
-function choiceFault(value: unknown, values: readonly string[], where: string): Fault {
-  return typeof value === 'string' && values.includes(value)
-    ? undefined
-    : `${where} is none of ${values.join(', ')}`;
-}
-
-function keysFault(value: unknown, keys: readonly string[], where: string): Fault {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return `${where} is not an object`;
-  }
-  const unknown = Object.keys(value).find((key) => !keys.includes(key));
-  if (unknown !== undefined) return `${where} has an unknown part "${unknown}"`;
-  const missing = keys.find((key) => !Object.hasOwn(value, key));
-  return missing === undefined ? undefined : `${where} lacks "${missing}"`;
-}
-
-function findingFault(finding: CodeFinding, where: string): Fault {
+function findingFault(form: FormReading, finding: CodeFinding, where: string): Fault {
   return (
     keysFault(
       finding,
@@ -217,50 +193,53 @@ function findingFault(finding: CodeFinding, where: string): Fault {
     (finding.line === null || (Number.isInteger(finding.line) && finding.line >= 1)
       ? undefined
       : `${where}.line is no line number`) ??
-    textFault(finding.title, `${where}.title`) ??
-    textFault(finding.detail, `${where}.detail`) ??
-    (finding.suggestion === null ? undefined : textFault(finding.suggestion, `${where}.suggestion`))
+    form.text(finding, 'title', `${where}.title`, MAX_TEXT) ??
+    form.text(finding, 'detail', `${where}.detail`, MAX_TEXT) ??
+    (finding.suggestion === null
+      ? undefined
+      : form.text(finding, 'suggestion', `${where}.suggestion`, MAX_TEXT))
   );
 }
 
 /**
  * Checks an answer against the form (AI-02).
  *
- * @returns The review, or what is wrong with the answer.
+ * @returns The review, with what was cut of texts longer than their part allows, or what is
+ *   wrong with the answer. The answer itself is left as it is.
  */
-export function readCodeReview(answer: unknown): { review: CodeReview } | { fault: string } {
-  const review = answer as CodeReview;
+export function readCodeReview(
+  answer: unknown,
+): { review: CodeReview; cut: readonly string[] } | { fault: string } {
+  const review = copyOf(answer) as CodeReview;
+  const form = new FormReading();
+  const texts = { items: MAX_ITEMS, length: MAX_TEXT };
   const fault =
     keysFault(
-      answer,
+      review,
       ['verdict', 'summary', 'criteria', 'findings', 'notReviewed', 'assumptions'],
       'The answer',
     ) ??
     choiceFault(review.verdict, CODE_VERDICTS, 'verdict') ??
-    textFault(review.summary, 'summary') ??
-    (Array.isArray(review.criteria) ? undefined : 'criteria is not a list') ??
-    (review.criteria.length > MAX_ITEMS
-      ? `criteria has more than ${MAX_ITEMS} entries`
-      : undefined) ??
+    form.text(review, 'summary', 'summary', MAX_TEXT) ??
+    entriesFault(review.criteria, 'criteria', MAX_ITEMS) ??
     review.criteria
       .map(
         (entry, index) =>
           keysFault(entry, ['criterion', 'state', 'evidence'], `criteria[${index}]`) ??
-          textFault(entry.criterion, `criteria[${index}].criterion`) ??
+          form.text(entry, 'criterion', `criteria[${index}].criterion`, MAX_TEXT) ??
           choiceFault(entry.state, CRITERION_STATES, `criteria[${index}].state`) ??
-          textFault(entry.evidence, `criteria[${index}].evidence`),
+          form.text(entry, 'evidence', `criteria[${index}].evidence`, MAX_TEXT),
       )
       .find((found) => found !== undefined) ??
-    (Array.isArray(review.findings) ? undefined : 'findings is not a list') ??
-    (review.findings.length > MAX_FINDINGS
-      ? `findings has more than ${MAX_FINDINGS} entries`
-      : undefined) ??
+    // More findings than the form takes stay a fault: leaving some out could turn a review
+    // that blocks into one that passes.
+    entriesFault(review.findings, 'findings', MAX_FINDINGS) ??
     review.findings
-      .map((finding, index) => findingFault(finding, `findings[${index}]`))
+      .map((finding, index) => findingFault(form, finding, `findings[${index}]`))
       .find((found) => found !== undefined) ??
-    listFault(review.notReviewed, 'notReviewed') ??
-    listFault(review.assumptions, 'assumptions');
-  return fault === undefined ? { review } : { fault: `${fault}.` };
+    form.list(review, 'notReviewed', 'notReviewed', texts) ??
+    form.list(review, 'assumptions', 'assumptions', texts);
+  return fault === undefined ? { review, cut: form.cut } : { fault: `${fault}.` };
 }
 
 /** How a review counts at the gate of its stage (COD-08). */

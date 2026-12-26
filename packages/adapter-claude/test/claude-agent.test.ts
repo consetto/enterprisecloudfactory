@@ -91,6 +91,8 @@ function endpoint(
     script?: Record<string, unknown>[];
     status?: number;
     hang?: boolean;
+    /** The answer begins, and then nothing more arrives until the request is aborted. */
+    stalls?: boolean;
     /** What happens to the first requests for an answer, one after the other, before one is answered. */
     faults?: Fault[];
     /** The same for the requests that count the input. */
@@ -185,6 +187,20 @@ function endpoint(
       ...answers.script?.[answered],
     };
     const all = events(message);
+    if (answers.stalls) {
+      const begun = all.slice(0, all.indexOf('event: content_block_stop'));
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(begun));
+            init?.signal?.addEventListener('abort', () =>
+              controller.error(new DOMException('aborted', 'AbortError')),
+            );
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'text/event-stream', ...headers } },
+      );
+    }
     // An answer that breaks off: it begins, says some of its text, and the connection ends.
     const fault = faulty(answers.faults, () =>
       stream(all.slice(0, all.indexOf('event: content_block_stop')), true),
@@ -413,8 +429,15 @@ describe('the Claude agent', () => {
       expect(agent(fake).problems()).toEqual([]);
     });
 
-    it('knows a price for every model it passes requests on to by default', () => {
-      expect(DEFAULT_PRICES['claude-opus-4-8']).toBeDefined();
+    it('knows a price for every model it passes requests on to by default', async () => {
+      // The models as a request names them: the one asked, and those it may be passed on to.
+      const fake = endpoint();
+      await agent(fake).run(task());
+      const body = fake.creates()[0]?.body as { model: string; fallbacks?: { model: string }[] };
+      const named = [body.model, ...(body.fallbacks ?? []).map((entry) => entry.model)];
+      expect(named.length).toBeGreaterThan(1);
+      for (const model of named) expect(DEFAULT_PRICES[model], model).toBeDefined();
+      expect(agent(fake).problems()).toEqual([]);
       expect(agent(endpoint(), { fallbackModels: ['claude-unknown'] }).problems()).toHaveLength(1);
     });
 
@@ -522,6 +545,31 @@ describe('the Claude agent', () => {
       expect(refused.sent).toHaveLength(1);
     });
 
+    it('ends the pause it really makes when the time limit passes, and makes a pause that is asked for', async () => {
+      // Without a stand-in for the pause: half a minute is asked for, and not waited out.
+      const fake = endpoint({ faults: [{ status: 429, headers: { 'retry-after': '30' } }] });
+      const controller = new AbortController();
+      const started = Date.now();
+      const running = failure(
+        agent({ fetch: fake.fetch }).run(task({ signal: controller.signal })),
+      );
+      setTimeout(() => controller.abort(), 20);
+      expect((await running).kind).toBe('overdue');
+      expect(Date.now() - started).toBeLessThan(5000);
+      expect(fake.creates()).toHaveLength(1);
+      // A limit that passed before the pause begins is not waited for either.
+      const passed = new AbortController();
+      const before = endpoint({ faults: [{ status: 429, headers: { 'retry-after': '30' } }] });
+      const stopping: typeof fetch = async (...args) => {
+        const response = await before.fetch(...args);
+        if (response.status === 429) passed.abort();
+        return response;
+      };
+      const error = await failure(agent({ fetch: stopping }).run(task({ signal: passed.signal })));
+      expect(error.kind).toBe('overdue');
+      expect(before.creates()).toHaveLength(1);
+    });
+
     it('stops waiting for the next try when the time limit passes', async () => {
       const fake = endpoint({ status: 529 });
       const controller = new AbortController();
@@ -621,8 +669,43 @@ describe('the Claude agent', () => {
       expect(error).toMatchObject({
         kind: 'no-answer',
         message:
-          'The answer was cut off at its cap of 3394 tokens. A higher cost limit allows a longer answer.',
+          'The answer was cut off at its cap of 3394 tokens, which is what the cost limit of 0.20 US dollars left for it. A higher cost limit allows a longer answer, up to 16000 tokens.',
       });
+    });
+
+    it('names the bound that cut the answer: not the cost limit when that was not it', async () => {
+      const fake = endpoint({ message: { stop_reason: 'max_tokens' } });
+      const error = await failure(agent(fake).run(task({ costLimit: 5 })));
+      expect(error).toMatchObject({
+        kind: 'no-answer',
+        message:
+          'The answer was cut off at 16000 tokens, the largest answer this installation asks for (the setting maxAnswerTokens of the Claude adapter). A higher cost limit does not change that: a higher maxAnswerTokens does, where the model allows it, or a task that needs a shorter answer.',
+      });
+    });
+
+    it('says so when the conversation no longer fits the model, and does not ask again', async () => {
+      const fake = endpoint({
+        message: {
+          stop_reason: 'model_context_window_exceeded',
+          content: [{ type: 'text', text: '{"verdict":' }],
+        },
+      });
+      const error = await failure(agent(fake).run(task()));
+      expect(error).toMatchObject({
+        kind: 'no-answer',
+        message:
+          'The conversation no longer fits the model: its context was full after 1 request(s), before the answer was whole. Fewer turns of lookups, or less material in the task, leave room for the answer.',
+        usage: { inputTokens: 5000, outputTokens: 1200 },
+      });
+      expect(fake.creates()).toHaveLength(1);
+    });
+
+    it('does not continue a turn the model paused', async () => {
+      const fake = endpoint({ message: { stop_reason: 'pause_turn', content: [] } });
+      const error = await failure(agent(fake).run(task()));
+      expect(error.kind).toBe('no-answer');
+      expect(error.message).toContain('pause_turn');
+      expect(fake.creates()).toHaveLength(1);
     });
 
     it('fails when the answer is not in the form asked for', async () => {
@@ -647,11 +730,93 @@ describe('the Claude agent', () => {
       });
     });
 
+    it('counts what a request took when the time limit passes while the model answers', async () => {
+      const fake = endpoint({ stalls: true });
+      const controller = new AbortController();
+      const running = failure(agent(fake).run(task({ signal: controller.signal })));
+      setTimeout(() => controller.abort(), 30);
+      const error = await running;
+      expect(error).toMatchObject({
+        kind: 'overdue',
+        message:
+          'The time limit passed while the model answered. What had arrived of the answer is paid for and is not used.',
+        // The request was taken: its input is billed, and what had been written of the answer.
+        usage: { inputTokens: 5000, outputTokens: 1 },
+      });
+      expect(error.cost).toBeCloseTo(0.02002, 10);
+    });
+
     it('never puts the key into what it reports', async () => {
       const fake = endpoint({ status: 401 });
       const error = await failure(agent(fake).run(task()));
       expect(error.kind).toBe('unavailable');
       expect(JSON.stringify({ ...error, message: error.message })).not.toContain(KEY);
+    });
+  });
+
+  describe('and an answer with a fault in its form', () => {
+    const check = (result: unknown) =>
+      (result as { verdict?: string }).verdict === 'ready'
+        ? undefined
+        : 'verdict is none of ready.';
+
+    it('asks once more in the same conversation, with the fault named', async () => {
+      const fake = endpoint({
+        script: [{ content: [{ type: 'text', text: '{"verdict":"fine"}' }] }, {}],
+      });
+      const answer = await agent(fake).run(task({ check }));
+      expect(answer.result).toEqual({ verdict: 'ready' });
+      expect(answer.requests).toBe(2);
+      // Both requests are paid for.
+      expect(answer.usage).toEqual({ inputTokens: 10_000, outputTokens: 2400 });
+      expect(answer.notes).toEqual([
+        'The first answer did not fit the form (verdict is none of ready.). The model was asked once more in the same conversation, which is paid for like any request.',
+      ]);
+      const [, second] = fake.creates() as [Sent, Sent];
+      const messages = second.body.messages as { role: string; content: unknown }[];
+      expect(messages).toHaveLength(3);
+      expect(messages[1]).toMatchObject({ role: 'assistant' });
+      expect(messages[2]).toEqual({
+        role: 'user',
+        content:
+          'Your answer cannot be used as it is: verdict is none of ready. Give the whole answer again, in the form asked for, with this put right and everything else as it was.',
+      });
+    });
+
+    it('asks only once: a second answer with a fault goes to the caller as it is', async () => {
+      const wrong = { content: [{ type: 'text', text: '{"verdict":"fine"}' }] };
+      const fake = endpoint({ script: [wrong, wrong, {}] });
+      const answer = await agent(fake).run(task({ check }));
+      expect(answer.result).toEqual({ verdict: 'fine' });
+      expect(fake.creates()).toHaveLength(2);
+    });
+
+    it('asks nothing again for an answer that fits', async () => {
+      const fake = endpoint();
+      const answer = await agent(fake).run(task({ check }));
+      expect(answer).toMatchObject({ result: { verdict: 'ready' }, requests: 1 });
+      expect(answer.notes).toBeUndefined();
+    });
+
+    it('returns the first answer when the second cannot be had', async () => {
+      const wrong = { content: [{ type: 'text', text: '{"verdict":"fine"}' }] };
+      // The second answer is cut off.
+      const cut = endpoint({ script: [wrong, { stop_reason: 'max_tokens' }] });
+      const first = await agent(cut).run(task({ check }));
+      expect(first.result).toEqual({ verdict: 'fine' });
+      expect(first.notes?.at(-1)).toBe(
+        'The second answer was cut off at its cap of 16000 tokens: the first answer is returned as it came.',
+      );
+      // The cost limit leaves no room for a second answer: nothing more is sent.
+      const dear = endpoint({
+        script: [{ ...wrong, usage: { input_tokens: 5000, output_tokens: 8000 } }],
+      });
+      const kept = await agent(dear).run(task({ check, costLimit: 0.22 }));
+      expect(kept.result).toEqual({ verdict: 'fine' });
+      expect(dear.creates()).toHaveLength(1);
+      expect(kept.notes?.at(-1)).toBe(
+        'The cost limit left no room to ask for the answer again: the first answer is returned as it came.',
+      );
     });
   });
 
@@ -890,10 +1055,58 @@ describe('the Claude agent', () => {
         'none',
       ]);
       expect(answer.notes).toEqual([
-        `A turn in which the model wanted to look something up was cut off at its cap of ${LOOKUP_TURN_TOKENS} tokens. It was paid for and gave nothing; the model was asked for its answer with what it had looked up until then.`,
+        `A turn in which the model could still look things up was cut off at its cap of ${LOOKUP_TURN_TOKENS} tokens, before it asked for a lookup or gave a whole answer. It was paid for and gave nothing; the model was asked for its answer with what it had looked up until then.`,
       ]);
       // The cut turn is paid for all the same.
       expect(answer.usage.outputTokens).toBe(LOOKUP_TURN_TOKENS + 1200);
+    });
+
+    it('gives a turn of lookups the room of the answer: the model may answer in it', async () => {
+      const fake = endpoint();
+      await agent(fake).run(
+        withTools(async () => ({ text: 'ok', failed: false }), { answerTokens: 16_000 }),
+      );
+      const [only] = fake.creates() as [Sent];
+      expect(only.body.tool_choice).toEqual({ type: 'auto' });
+      // Not the 8000 of a turn that only looks up: a design of 12,000 tokens would be cut there,
+      // paid for, and asked for again.
+      expect(only.body.max_tokens).toBe(16_000);
+      // Never more than the largest answer of the installation.
+      const small = endpoint();
+      await agent(small, { maxAnswerTokens: 10_000 }).run(
+        withTools(async () => ({ text: 'ok', failed: false }), { answerTokens: 16_000 }),
+      );
+      expect((small.creates()[0] as Sent).body.max_tokens).toBe(10_000);
+    });
+
+    it('asks for the answer while there is time to give it, when the step has a deadline', async () => {
+      const again = asks(lookup('t', 'SAPSearch', { query: 'x' }));
+      const fake = endpoint({ script: [again, again, again, {}] });
+      // Twenty minutes for the step; every look at the clock is four minutes later.
+      let clock = 0;
+      const now = () => {
+        clock += 4 * 60_000;
+        return clock;
+      };
+      const answer = await agent(fake, { now }).run(
+        withTools(
+          async () => ({ text: 'ok', failed: false }),
+          { deadline: 4 * 60_000 + 20 * 60_000 },
+          20,
+        ),
+      );
+      // Started at minute 4, due at minute 24, five minutes kept for the answer: lookups at
+      // minutes 8, 12 and 16, and at minute 20 the answer is asked for.
+      expect(fake.creates().map((s) => (s.body.tool_choice as { type: string }).type)).toEqual([
+        'auto',
+        'auto',
+        'auto',
+        'none',
+      ]);
+      expect(answer.result).toEqual({ verdict: 'ready' });
+      expect(answer.notes).toEqual([
+        'The time limit of the step was near after 3 turn(s) of lookups: the model was asked for its answer with what it had looked up until then.',
+      ]);
     });
 
     it('stops looking things up when the money left only allows the answer', async () => {

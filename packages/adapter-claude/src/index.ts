@@ -76,11 +76,15 @@ export const MIN_ANSWER_TOKENS = 2000;
 const INPUT_MARGIN = 1.05;
 
 /**
- * The cap for the answer of a turn in which the model asks for lookups: its thinking and the
- * calls. A turn that is cut off here is paid for and gives nothing, so the cap leaves room for
- * the thinking of a model that thinks before it asks.
+ * The least cap for the answer of a turn in which the model may ask for lookups: its thinking
+ * and the calls. A turn that is cut off here is paid for and gives nothing, so the cap leaves
+ * room for the thinking of a model that thinks before it asks. A model may also give its final
+ * answer in such a turn, so the cap is never below what the answer of the task may take.
  */
 export const LOOKUP_TURN_TOKENS = 8000;
+
+/** The least time kept for the final answer of a task that has a deadline, in milliseconds. */
+export const MIN_ANSWER_MS = 120_000;
 
 /** How often a request that the interface did not take is sent again, unless the settings say. */
 export const DEFAULT_RETRIES = 3;
@@ -129,6 +133,8 @@ export interface ClaudeSettings {
   retries?: number;
   /** For tests: how a pause before a request is sent again is waited. */
   wait?: (milliseconds: number, signal: AbortSignal) => Promise<void>;
+  /** For tests: the time, in milliseconds since the epoch. */
+  now?: () => number;
   /** For tests: the function that sends the requests. */
   fetch?: typeof fetch;
 }
@@ -244,6 +250,12 @@ const sleep = (milliseconds: number, signal: AbortSignal): Promise<void> =>
     signal.addEventListener('abort', stop, { once: true });
   });
 
+/** What a check of the caller said about an answer, as one line of bounded length. */
+function oneLine(fault: string | undefined): string | undefined {
+  const text = fault?.replace(/\s+/g, ' ').trim().slice(0, 400);
+  return text === undefined || text === '' ? undefined : text;
+}
+
 /** A reason for a record: one line, and never what a key or a header said. */
 function reasonOf(error: unknown): string {
   if (error instanceof BrokenOff) {
@@ -274,6 +286,7 @@ export class ClaudeAgent implements AgentPort {
   private readonly prices: Readonly<Record<string, Price>>;
   private readonly retries: number;
   private readonly wait: (milliseconds: number, signal: AbortSignal) => Promise<void>;
+  private readonly now: () => number;
 
   constructor(settings: ClaudeSettings) {
     if (settings.apiKey.trim() === '') throw new Error('The key for the Claude API is empty.');
@@ -288,6 +301,7 @@ export class ClaudeAgent implements AgentPort {
         ? Math.floor(settings.retries)
         : DEFAULT_RETRIES;
     this.wait = settings.wait ?? sleep;
+    this.now = settings.now ?? Date.now;
     const workspaceId = settings.workspaceId?.trim();
     // The id becomes a header: nothing but the characters of an id gets that far.
     if (workspaceId !== undefined && !/^[\w-]{1,128}$/.test(workspaceId)) {
@@ -404,9 +418,10 @@ export class ClaudeAgent implements AgentPort {
       const message = await stream.finalMessage();
       return { ...message, _request_id: stream.request_id ?? null } as unknown as Reply;
     } catch (error) {
-      // Once the answer has begun, the request was taken and is billed.
+      // Once the answer has begun, the request was taken and is billed: also when it ended
+      // because the time limit passed, which the caller tells by the signal.
       const begun = stream.currentMessage as unknown as Reply | undefined;
-      if (begun === undefined || signal.aborted) throw error;
+      if (begun === undefined) throw error;
       throw new BrokenOff(begun, error);
     }
   }
@@ -485,21 +500,56 @@ export class ClaudeAgent implements AgentPort {
       this.maxAnswerTokens,
       Math.max(MIN_ANSWER_TOKENS, Math.floor(task.answerTokens ?? MIN_ANSWER_TOKENS)),
     );
+    // A turn in which the model may still look things up may also be the one it answers in.
+    const turnCap = Math.max(LOOKUP_TURN_TOKENS, reserve);
+    // The time kept for the final answer: a quarter of what the task has, two minutes at
+    // least, and never more than half of it.
+    const started = this.now();
+    const span = task.deadline === undefined ? undefined : task.deadline - started;
+    const answerMs = span === undefined ? 0 : Math.min(Math.max(MIN_ANSWER_MS, span / 4), span / 2);
     const notes: string[] = [];
     let sentAgain = 0;
     const again = () => {
       sentAgain += 1;
     };
+    const answered = (result: unknown, reply: Reply): AgentAnswer => ({
+      result,
+      model: reply.model,
+      usage: total.usage,
+      cost: total.cost,
+      requestId: reply._request_id ?? null,
+      requests,
+      ...(sentAgain > 0
+        ? {
+            notes: [
+              ...notes,
+              `${sentAgain} request(s) were sent again, because the interface was overloaded or could not be reached. Such a request costs nothing.`,
+            ],
+          }
+        : notes.length > 0
+          ? { notes }
+          : {}),
+    });
 
     let lookupTurns = 0;
     let requests = 0;
     // Whether the model is asked to conclude: no tools from here on.
     let conclude = tools === undefined;
+    // An answer with a fault in its form, kept while the model is asked once more.
+    let faulty: { result: unknown; reply: Reply } | undefined;
     for (;;) {
       let reply: Reply;
       let cap: number;
       try {
         if (tools && lookupTurns >= tools.maxTurns) conclude = true;
+        if (!conclude && task.deadline !== undefined && task.deadline - this.now() < answerMs) {
+          // Money is not all a task can run out of: what was looked up is lost with the time
+          // limit, so the answer is asked for while there is time to give it.
+          conclude = true;
+          notes.push(
+            `The time limit of the step was near after ${lookupTurns} turn(s) of lookups: the model was asked for its answer with what it had looked up until then.`,
+          );
+        }
         const request = {
           ...base,
           messages,
@@ -517,9 +567,9 @@ export class ClaudeAgent implements AgentPort {
         if (!conclude) {
           // A turn that looks something up is allowed only while a final answer still fits
           // after it: with this turn at its cap, and its lookups returning all they may.
-          const afterLookup = left - highestCost(inputTokens, LOOKUP_TURN_TOKENS, prices);
+          const afterLookup = left - highestCost(inputTokens, turnCap, prices);
           const inputThen = Math.ceil(
-            (counted.input_tokens + LOOKUP_TURN_TOKENS + LOOKUP_TOKENS_PER_TURN) * INPUT_MARGIN,
+            (counted.input_tokens + turnCap + LOOKUP_TOKENS_PER_TURN) * INPUT_MARGIN,
           );
           if (answerTokensWithin(afterLookup, inputThen, prices) < reserve) {
             conclude = true;
@@ -528,7 +578,13 @@ export class ClaudeAgent implements AgentPort {
         }
         cap = conclude
           ? Math.min(this.maxAnswerTokens, answerTokensWithin(left, inputTokens, prices))
-          : LOOKUP_TURN_TOKENS;
+          : turnCap;
+        if (cap < MIN_ANSWER_TOKENS && faulty) {
+          notes.push(
+            'The cost limit left no room to ask for the answer again: the first answer is returned as it came.',
+          );
+          return answered(faulty.result, faulty.reply);
+        }
         if (cap < MIN_ANSWER_TOKENS) {
           throw failure(
             'over-budget',
@@ -552,11 +608,16 @@ export class ClaudeAgent implements AgentPort {
         );
       } catch (error) {
         if (error instanceof AgentFailure) throw error;
-        if (task.signal.aborted) {
-          throw failure('overdue', 'The time limit passed before the model answered.');
-        }
-        // What had arrived of an answer that broke off is paid for.
+        // What had arrived of an answer that broke off is paid for, whatever ended it.
         if (error instanceof BrokenOff) add(error.begun);
+        if (task.signal.aborted) {
+          throw failure(
+            'overdue',
+            error instanceof BrokenOff
+              ? 'The time limit passed while the model answered. What had arrived of the answer is paid for and is not used.'
+              : 'The time limit passed before the model answered.',
+          );
+        }
         const tried =
           sentAgain === 0 ? '' : ` The request was sent again ${sentAgain} time(s) before.`;
         throw failure('unavailable', `${reasonOf(error)}${tried}`.slice(0, 600));
@@ -568,6 +629,20 @@ export class ClaudeAgent implements AgentPort {
         throw failure(
           'declined',
           `The model declined the task${category ? ` (${category})` : ''}${this.fallbacks.length > 0 ? ', and so did every model it was passed on to' : ''}.`,
+        );
+      }
+
+      if (reply.stop_reason === 'model_context_window_exceeded') {
+        // Asking again in the same conversation would end the same way, and be paid again.
+        throw failure(
+          'no-answer',
+          `The conversation no longer fits the model: its context was full after ${requests} request(s), before the answer was whole. Fewer turns of lookups, or less material in the task, leave room for the answer.`,
+        );
+      }
+      if (reply.stop_reason === 'pause_turn') {
+        throw failure(
+          'no-answer',
+          'The model paused its turn without an answer (stop reason pause_turn). ECF uses no tool that makes a turn pause, and does not continue such a turn; a retry asks again.',
         );
       }
 
@@ -610,15 +685,24 @@ export class ClaudeAgent implements AgentPort {
       }
 
       if (reply.stop_reason === 'max_tokens') {
+        if (faulty) {
+          notes.push(
+            `The second answer was cut off at its cap of ${cap} tokens: the first answer is returned as it came.`,
+          );
+          return answered(faulty.result, faulty.reply);
+        }
         if (conclude) {
+          // Which bound cut it: only one of them moves with the cost limit.
           throw failure(
             'no-answer',
-            `The answer was cut off at its cap of ${cap} tokens. A higher cost limit allows a longer answer.`,
+            cap >= this.maxAnswerTokens
+              ? `The answer was cut off at ${cap} tokens, the largest answer this installation asks for (the setting maxAnswerTokens of the Claude adapter). A higher cost limit does not change that: a higher maxAnswerTokens does, where the model allows it, or a task that needs a shorter answer.`
+              : `The answer was cut off at its cap of ${cap} tokens, which is what the cost limit of ${task.costLimit.toFixed(2)} US dollars left for it. A higher cost limit allows a longer answer, up to ${this.maxAnswerTokens} tokens.`,
           );
         }
-        // The turn was spent without a lookup and without an answer. Ask for the answer.
+        // The turn was spent without a lookup and without a whole answer. Ask for the answer.
         notes.push(
-          `A turn in which the model wanted to look something up was cut off at its cap of ${cap} tokens. It was paid for and gave nothing; the model was asked for its answer with what it had looked up until then.`,
+          `A turn in which the model could still look things up was cut off at its cap of ${cap} tokens, before it asked for a lookup or gave a whole answer. It was paid for and gave nothing; the model was asked for its answer with what it had looked up until then.`,
         );
         conclude = true;
         continue;
@@ -632,6 +716,12 @@ export class ClaudeAgent implements AgentPort {
       try {
         result = JSON.parse(text);
       } catch {
+        if (faulty) {
+          notes.push(
+            'The second answer was not in the form asked for: the first answer is returned as it came.',
+          );
+          return answered(faulty.result, faulty.reply);
+        }
         if (conclude) throw failure('no-answer', 'The answer is not in the form asked for.');
         // The model stopped looking things up but did not answer in the form. Ask once more.
         messages.push({ role: 'assistant', content: reply.content });
@@ -639,24 +729,25 @@ export class ClaudeAgent implements AgentPort {
         conclude = true;
         continue;
       }
-      return {
-        result,
-        model: reply.model,
-        usage: total.usage,
-        cost: total.cost,
-        requestId: reply._request_id ?? null,
-        requests,
-        ...(sentAgain > 0
-          ? {
-              notes: [
-                ...notes,
-                `${sentAgain} request(s) were sent again, because the interface was overloaded or could not be reached. Such a request costs nothing.`,
-              ],
-            }
-          : notes.length > 0
-            ? { notes }
-            : {}),
-      };
+      if (task.check && !faulty) {
+        const fault = oneLine(task.check(result));
+        if (fault !== undefined) {
+          // The answer is paid for and nearly right: the model is told what is wrong and asked
+          // once more, in the same conversation and without tools, instead of from the start.
+          faulty = { result, reply };
+          notes.push(
+            `The first answer did not fit the form (${fault}). The model was asked once more in the same conversation, which is paid for like any request.`,
+          );
+          messages.push({ role: 'assistant', content: reply.content });
+          messages.push({
+            role: 'user',
+            content: `Your answer cannot be used as it is: ${fault} Give the whole answer again, in the form asked for, with this put right and everything else as it was.`,
+          });
+          conclude = true;
+          continue;
+        }
+      }
+      return answered(result, reply);
     }
   }
 }

@@ -6,11 +6,20 @@ annotate RunService.Runs with {
   ID          @UI.Hidden;
   displayId   @title: 'Work item';
   title       @title: 'Title';
-  kind        @title: 'Kind';
+  kind        @title: 'Kind'  @Common.Text: kindText  @Common.TextArrangement: #TextOnly;
+  kindText    @UI.Hidden;
   workItem    @title: 'Key in Cloud ALM';
   template    @title: 'Template';
-  status      @title: 'Status'  @Common.Text: statusText  @Common.TextArrangement: #TextOnly;
-  statusText  @title: 'Status'  @UI.HiddenFilter;
+  // Shown by its words, and filtered by them: the filter offers the words of the list below.
+  status      @title: 'Status'  @Common.Text: statusText  @Common.TextArrangement: #TextOnly  @UI.HiddenFilter;
+  statusText  @title: 'Status'  @Common.ValueListWithFixedValues  @Common.ValueList: {
+    CollectionPath: 'RunStates',
+    Parameters    : [{
+      $Type            : 'Common.ValueListParameterInOut',
+      LocalDataProperty: statusText,
+      ValueListProperty: 'name'
+    }]
+  };
   stage       @title: 'Stage';
   round       @title: 'Round';
   step        @title: 'Step';
@@ -25,11 +34,26 @@ annotate RunService.Runs with {
   startedBy   @title: 'Started by';
   startedAt   @title: 'Started';
   endedAt     @title: 'Ended';
-  endReason   @title: 'How it ended';
+  endReason   @title: 'How it ended'  @Common.Text: endReasonText  @Common.TextArrangement: #TextOnly;
+  endReasonText @UI.Hidden;
   endDetail   @title: 'Why it ended';
   waiting     @title: 'Waits for a person';
   forMe       @title: 'Waits for me';
-  project     @title: 'Project'  @Common.Text: project.name  @Common.TextArrangement: #TextOnly;
+  project     @title: 'Project'  @Common.Text: project.name  @Common.TextArrangement: #TextOnly
+              @Common.ValueListWithFixedValues  @Common.ValueList: {
+    CollectionPath: 'Projects',
+    Parameters    : [
+      {
+        $Type            : 'Common.ValueListParameterInOut',
+        LocalDataProperty: project_ID,
+        ValueListProperty: 'ID'
+      },
+      {
+        $Type            : 'Common.ValueListParameterDisplayOnly',
+        ValueListProperty: 'name'
+      }
+    ]
+  };
   workItemUrl @UI.Hidden;
   statusColour @UI.Hidden;
   events      @UI.Hidden;
@@ -49,6 +73,58 @@ annotate RunService.Runs with {
   canRaiseCost @UI.Hidden;
 };
 
+// What ECF fills for each read is in no table: the lists offer no filter and no sorting by it.
+annotate RunService.Runs with @(
+  Capabilities.FilterRestrictions: {NonFilterableProperties: [
+    detail,
+    dueAt,
+    workItemUrl,
+    canPause,
+    canResume,
+    canCancel,
+    canRetry,
+    canStartStage,
+    canAttach,
+    canName,
+    hasChange,
+    costSpent,
+    costLimitNow,
+    canRaiseCost
+  ]},
+  Capabilities.SortRestrictions  : {NonSortableProperties: [
+    detail,
+    dueAt,
+    workItemUrl,
+    forMe,
+    canPause,
+    canResume,
+    canCancel,
+    canRetry,
+    canStartStage,
+    canAttach,
+    canName,
+    hasChange,
+    costSpent,
+    costLimitNow,
+    canRaiseCost
+  ]}
+);
+
+annotate RunService.Requirements with @(
+  Capabilities.FilterRestrictions: {NonFilterableProperties: [url]},
+  Capabilities.SortRestrictions  : {NonSortableProperties: [url]}
+);
+
+annotate RunService.Features with @(
+  Capabilities.FilterRestrictions: {NonFilterableProperties: [url]},
+  Capabilities.SortRestrictions  : {NonSortableProperties: [url]}
+);
+
+annotate RunService.PullRequestList with @(
+  Capabilities.FilterRestrictions: {NonFilterableProperties: [runUrl]},
+  Capabilities.SortRestrictions  : {NonSortableProperties: [runUrl]}
+);
+
 annotate RunService.Runs with @(
   UI.HeaderInfo                    : {
     TypeName      : 'Run',
@@ -57,41 +133,92 @@ annotate RunService.Runs with @(
     Description   : {Value: title}
   },
   UI.SelectionFields               : [
-    status,
+    statusText,
     template,
     project_ID
   ],
+  // "Start a run" is an action of the list's own (manifest): it is shown to the roles that
+  // may start one.
+  // The widths of the columns are said here: UI5 would take them from the longest value a
+  // field can hold, and then hide half of the columns on a screen of a notebook. What does not
+  // fit on a narrow screen goes behind "Show Details", the columns of high importance last.
   UI.LineItem                      : [
-    {Value: displayId},
-    {Value: title},
     {
-      Value      : status,
-      Criticality: statusColour
+      Value             : displayId,
+      ![@HTML5.CssDefaults]: {width: '6rem'},
+      ![@UI.Importance] : #High
     },
-    {Value: stage},
-    {Value: asked},
-    {Value: template},
-    {Value: project_ID},
-    {Value: startedAt},
     {
-      $Type : 'UI.DataFieldForAction',
-      Action: 'RunService.EntityContainer/start',
-      Label : 'Start a run'
+      Value             : title,
+      ![@HTML5.CssDefaults]: {width: '16rem'},
+      ![@UI.Importance] : #High
+    },
+    {
+      Value             : status,
+      ![@HTML5.CssDefaults]: {width: '10rem'},
+      Criticality       : statusColour,
+      ![@UI.Importance] : #High
+    },
+    {
+      Value             : stage,
+      ![@HTML5.CssDefaults]: {width: '8rem'}
+    },
+    {
+      Value             : asked,
+      ![@HTML5.CssDefaults]: {width: '12rem'},
+      ![@UI.Importance] : #High
+    },
+    {
+      Value             : template,
+      ![@HTML5.CssDefaults]: {width: '8rem'}
+    },
+    {
+      Value             : project_ID,
+      ![@HTML5.CssDefaults]: {width: '10rem'}
+    },
+    {
+      Value             : startedAt,
+      ![@HTML5.CssDefaults]: {width: '10rem'}
     }
   ],
   // The work list: what is asked, of whom, since when.
   UI.LineItem #work                : [
-    {Value: displayId},
-    {Value: title},
     {
-      Value      : asked,
-      Criticality: statusColour
+      Value             : displayId,
+      ![@HTML5.CssDefaults]: {width: '6rem'},
+      ![@UI.Importance] : #High
     },
-    {Value: detail},
-    {Value: stage},
-    {Value: since},
-    {Value: dueAt},
-    {Value: project_ID}
+    {
+      Value             : title,
+      ![@HTML5.CssDefaults]: {width: '16rem'},
+      ![@UI.Importance] : #High
+    },
+    {
+      Value             : asked,
+      ![@HTML5.CssDefaults]: {width: '12rem'},
+      Criticality       : statusColour,
+      ![@UI.Importance] : #High
+    },
+    {
+      Value             : detail,
+      ![@HTML5.CssDefaults]: {width: '12rem'}
+    },
+    {
+      Value             : stage,
+      ![@HTML5.CssDefaults]: {width: '8rem'}
+    },
+    {
+      Value             : since,
+      ![@HTML5.CssDefaults]: {width: '10rem'}
+    },
+    {
+      Value             : dueAt,
+      ![@HTML5.CssDefaults]: {width: '10rem'}
+    },
+    {
+      Value             : project_ID,
+      ![@HTML5.CssDefaults]: {width: '10rem'}
+    }
   ],
   UI.SelectionPresentationVariant #mine   : {
     Text               : 'For me',
@@ -389,7 +516,23 @@ annotate RunService.Runs actions {
     Common.SideEffects     : {TargetEntities: [in]}
   )(
     request @title: 'Transport request',
-    role    @title: 'System role: development or sandbox'
+    role    @title: 'System'
+    @Common.ValueListWithFixedValues
+    @Common.ValueList: {
+      Label         : 'Systems of the project',
+      CollectionPath: 'SystemRoles',
+      Parameters    : [
+        {
+          $Type            : 'Common.ValueListParameterInOut',
+          LocalDataProperty: role,
+          ValueListProperty: 'code'
+        },
+        {
+          $Type            : 'Common.ValueListParameterDisplayOnly',
+          ValueListProperty: 'name'
+        }
+      ]
+    }
   );
   raiseCostLimit    @(
     Core.OperationAvailable: {$edmJson: {$Path: 'in/canRaiseCost'}},
@@ -400,7 +543,23 @@ annotate RunService.Runs actions {
 };
 
 annotate RunService.start with (
-  kind     @title: 'Kind: task or feature',
+  kind     @title: 'Kind'
+  @Common.ValueListWithFixedValues
+  @Common.ValueList: {
+    Label         : 'Kinds of work item',
+    CollectionPath: 'WorkItemKinds',
+    Parameters    : [
+      {
+        $Type            : 'Common.ValueListParameterInOut',
+        LocalDataProperty: kind,
+        ValueListProperty: 'code'
+      },
+      {
+        $Type            : 'Common.ValueListParameterDisplayOnly',
+        ValueListProperty: 'name'
+      }
+    ]
+  },
   workItem @title: 'Work item'  @Common.ValueList: {
     CollectionPath: 'WorkItems',
     Parameters    : [
@@ -430,6 +589,21 @@ annotate RunService.start with (
   }
 );
 
+// The fixed lists: a code is shown by its name.
+annotate RunService.WorkItemKinds with {
+  code @title: 'Kind'  @Common.Text: name  @Common.TextArrangement: #TextOnly;
+  name @title: 'Kind';
+};
+
+annotate RunService.SystemRoles with {
+  code @title: 'System'  @Common.Text: name  @Common.TextArrangement: #TextOnly;
+  name @title: 'System';
+};
+
+annotate RunService.RunStates with {
+  name @title: 'Status';
+};
+
 annotate RunService.WorkItems with {
   ID        @title: 'Key in Cloud ALM';
   kind      @title: 'Kind';
@@ -444,8 +618,10 @@ annotate RunService.Steps with {
   step         @title: 'Step';
   attempt      @title: 'Attempt';
   executor     @title: 'Carried out by';
-  state        @title: 'State';
-  checks       @title: 'Checks';
+  state        @title: 'State'  @Common.Text: stateText  @Common.TextArrangement: #TextOnly;
+  stateText    @UI.Hidden;
+  checks       @title: 'Checks'  @Common.Text: checksText  @Common.TextArrangement: #TextOnly;
+  checksText   @UI.Hidden;
   summary      @title: 'Result';
   reason       @title: 'Why it failed';
   dispatchedAt @title: 'Asked for';
@@ -476,7 +652,8 @@ annotate RunService.Steps with @(UI: {
 annotate RunService.Stages with {
   stage        @title: 'Stage';
   round        @title: 'Round';
-  state        @title: 'State';
+  state        @title: 'State'  @Common.Text: stateText  @Common.TextArrangement: #TextOnly;
+  stateText    @UI.Hidden;
   accountable  @title: 'Accountable';
   enteredAt    @title: 'Entered';
   leftAt       @title: 'Left';
@@ -502,7 +679,8 @@ annotate RunService.Stages with @(UI: {
 });
 
 annotate RunService.Artifacts with {
-  kind        @title: 'Kind';
+  kind        @title: 'Kind'  @Common.Text: kindText  @Common.TextArrangement: #TextOnly;
+  kindText    @UI.Hidden;
   stage       @title: 'Stage';
   round       @title: 'Round';
   step        @title: 'Step';
@@ -563,7 +741,8 @@ annotate RunService.AgentCalls with {
   attempt      @title: 'Attempt';
   product      @title: 'Agent';
   model        @title: 'Model';
-  outcome      @title: 'How it ended';
+  outcome      @title: 'How it ended'  @Common.Text: outcomeText  @Common.TextArrangement: #TextOnly;
+  outcomeText  @UI.Hidden;
   reason       @title: 'Why';
   cost         @title: 'Cost in USD';
   costLimit    @title: 'Cost limit';
@@ -595,11 +774,13 @@ annotate RunService.AgentCalls with @(UI: {
 });
 
 annotate RunService.RunnerJobs with {
-  kind        @title: 'Kind';
+  kind        @title: 'Kind'  @Common.Text: kindText  @Common.TextArrangement: #TextOnly;
+  kindText    @UI.Hidden;
   stage       @title: 'Stage';
   step        @title: 'Step';
   attempt     @title: 'Attempt';
-  state       @title: 'State';
+  state       @title: 'State'  @Common.Text: stateText  @Common.TextArrangement: #TextOnly;
+  stateText   @UI.Hidden;
   branch      @title: 'Branch';
   pipelineRun @title: 'Run of the pipeline';
   commit      @title: 'Commit by ECF';
@@ -634,11 +815,14 @@ annotate RunService.RunnerJobs with @(UI: {
 
 annotate RunService.Deployments with {
   system      @title: 'System';
-  role        @title: 'Role';
+  role        @title: 'Role'  @Common.Text: roleText  @Common.TextArrangement: #TextOnly;
+  roleText    @UI.Hidden;
   rootPackage @title: 'Package';
   commit      @title: 'Commit';
-  outcome     @title: 'Deployment';
-  checks      @title: 'Checks';
+  outcome     @title: 'Deployment'  @Common.Text: outcomeText  @Common.TextArrangement: #TextOnly;
+  outcomeText @UI.Hidden;
+  checks      @title: 'Checks'  @Common.Text: checksText  @Common.TextArrangement: #TextOnly;
+  checksText  @UI.Hidden;
   transport   @title: 'Transport request';
   restores    @title: 'Restores the sandbox';
   startedAt   @title: 'Started';
@@ -667,8 +851,10 @@ annotate RunService.Deployments with @(UI: {
 annotate RunService.Decisions with {
   stage    @title: 'Stage';
   round    @title: 'Round';
-  outcome  @title: 'Decision';
-  channel  @title: 'Where it was made';
+  outcome  @title: 'Decision'  @Common.Text: outcomeText  @Common.TextArrangement: #TextOnly;
+  outcomeText @UI.Hidden;
+  channel  @title: 'Where it was made'  @Common.Text: channelText  @Common.TextArrangement: #TextOnly;
+  channelText @UI.Hidden;
   person   @title: 'By';
   revision @title: 'Commit or revision';
   comment  @title: 'Comment';
@@ -695,7 +881,8 @@ annotate RunService.Decisions with @(UI: {
 annotate RunService.History with {
   sequence  @title: 'No.';
   time      @title: 'When';
-  what      @title: 'What happened';
+  what      @title: 'What happened'  @Common.Text: whatText  @Common.TextArrangement: #TextOnly;
+  whatText  @UI.Hidden;
   stage     @title: 'Stage';
   round     @title: 'Round';
   step      @title: 'Step';
@@ -721,8 +908,10 @@ annotate RunService.History with @(UI: {
 });
 
 annotate RunService.PullRequests with {
-  number @title: 'Pull request';
-  state  @title: 'State';
+  number    @title: 'Pull request';
+  state     @title: 'State'  @Common.Text: stateText  @Common.TextArrangement: #TextOnly;
+  stateText @UI.Hidden;
+  waitsFor  @UI.Hidden;
 };
 
 annotate RunService.RunFeatures with {
@@ -798,36 +987,40 @@ annotate RunService.Requirements with @(
   UI.LineItem                            : [
     {
       Value             : displayId,
+      ![@HTML5.CssDefaults]: {width: '6rem'},
       ![@UI.Importance] : #High
     },
     {
       Value             : title,
+      ![@HTML5.CssDefaults]: {width: '20rem'},
       ![@UI.Importance] : #High
     },
     {
       Value             : statusText,
+      ![@HTML5.CssDefaults]: {width: '10rem'},
       ![@UI.Importance] : #High
     },
     {
       Value             : approvalText,
-      ![@UI.Importance] : #Medium
+      ![@HTML5.CssDefaults]: {width: '9rem'}
     },
     {
       Value             : priorityText,
-      ![@UI.Importance] : #Medium
+      ![@HTML5.CssDefaults]: {width: '7rem'}
     },
     {
       Value             : ecfState,
+      ![@HTML5.CssDefaults]: {width: '11rem'},
       Criticality       : ecfColour,
       ![@UI.Importance] : #High
     },
     {
       Value             : runSince,
-      ![@UI.Importance] : #Medium
+      ![@HTML5.CssDefaults]: {width: '10rem'}
     },
     {
       Value             : project_ID,
-      ![@UI.Importance] : #Low
+      ![@HTML5.CssDefaults]: {width: '10rem'}
     }
   ],
   UI.SelectionPresentationVariant #ecf   : {
@@ -862,6 +1055,14 @@ annotate RunService.Requirements with @(
 );
 
 annotate RunService.Requirements with {
+  ecfState @Common.ValueListWithFixedValues  @Common.ValueList: {
+    CollectionPath: 'RunStates',
+    Parameters    : [{
+      $Type            : 'Common.ValueListParameterInOut',
+      LocalDataProperty: ecfState,
+      ValueListProperty: 'name'
+    }]
+  };
   project @Common.ValueListWithFixedValues  @Common.ValueList: {
     CollectionPath: 'Projects',
     Parameters    : [
@@ -922,32 +1123,36 @@ annotate RunService.Features with @(
   UI.LineItem                          : [
     {
       Value             : displayId,
+      ![@HTML5.CssDefaults]: {width: '6rem'},
       ![@UI.Importance] : #High
     },
     {
       Value             : title,
+      ![@HTML5.CssDefaults]: {width: '22rem'},
       ![@UI.Importance] : #High
     },
     {
       Value             : statusText,
+      ![@HTML5.CssDefaults]: {width: '11rem'},
       ![@UI.Importance] : #High
     },
     {
       Value             : priorityText,
-      ![@UI.Importance] : #Medium
+      ![@HTML5.CssDefaults]: {width: '7rem'}
     },
     {
       Value             : ecfState,
+      ![@HTML5.CssDefaults]: {width: '11rem'},
       Criticality       : ecfColour,
       ![@UI.Importance] : #High
     },
     {
       Value             : runSince,
-      ![@UI.Importance] : #Medium
+      ![@HTML5.CssDefaults]: {width: '10rem'}
     },
     {
       Value             : project_ID,
-      ![@UI.Importance] : #Low
+      ![@HTML5.CssDefaults]: {width: '10rem'}
     }
   ],
   UI.SelectionPresentationVariant #ecf : {
@@ -982,6 +1187,14 @@ annotate RunService.Features with @(
 );
 
 annotate RunService.Features with {
+  ecfState @Common.ValueListWithFixedValues  @Common.ValueList: {
+    CollectionPath: 'RunStates',
+    Parameters    : [{
+      $Type            : 'Common.ValueListParameterInOut',
+      LocalDataProperty: ecfState,
+      ValueListProperty: 'name'
+    }]
+  };
   project @Common.ValueListWithFixedValues  @Common.ValueList: {
     CollectionPath: 'Projects',
     Parameters    : [
@@ -1041,44 +1254,50 @@ annotate RunService.PullRequestList with @(
     {
       $Type             : 'UI.DataFieldWithUrl',
       Value             : number,
+      ![@HTML5.CssDefaults]: {width: '6rem'},
       Url               : url,
       ![@UI.Importance] : #High
     },
     {
       $Type             : 'UI.DataFieldWithUrl',
       Value             : displayId,
+      ![@HTML5.CssDefaults]: {width: '6rem'},
       Url               : runUrl,
       ![@UI.Importance] : #High
     },
     {
       Value             : title,
+      ![@HTML5.CssDefaults]: {width: '16rem'},
       ![@UI.Importance] : #High
     },
     {
       Value             : stateText,
+      ![@HTML5.CssDefaults]: {width: '7rem'},
       Criticality       : stateColour,
       ![@UI.Importance] : #High
     },
     {
       Value             : checksText,
+      ![@HTML5.CssDefaults]: {width: '8rem'},
       Criticality       : checksColour,
       ![@UI.Importance] : #High
     },
     {
       Value             : asked,
+      ![@HTML5.CssDefaults]: {width: '11rem'},
       ![@UI.Importance] : #High
     },
     {
       Value             : askedOf,
-      ![@UI.Importance] : #Medium
+      ![@HTML5.CssDefaults]: {width: '10rem'}
     },
     {
       Value             : attachedAt,
-      ![@UI.Importance] : #Medium
+      ![@HTML5.CssDefaults]: {width: '10rem'}
     },
     {
       Value             : repository,
-      ![@UI.Importance] : #Low
+      ![@HTML5.CssDefaults]: {width: '10rem'}
     }
   ],
   UI.SelectionPresentationVariant #open : {

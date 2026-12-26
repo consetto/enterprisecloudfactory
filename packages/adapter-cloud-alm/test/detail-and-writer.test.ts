@@ -97,6 +97,11 @@ describe('Cloud ALM, one work item at a time', () => {
       ]);
       answer('GET', `${TASKS}/tasks/${TASK}/references`, 200, [
         { id: 'l1', name: 'Specification', url: 'https://example.com/spec' },
+        // What is no address of the web is no link: a page would run it, or open a file.
+        { id: 'l2', name: 'Click', url: 'javascript:alert(1)' },
+        { id: 'l3', name: 'Share', url: 'file:///etc/passwd' },
+        { id: 'l4', name: 'Data', url: 'data:text/html,<script>x</script>' },
+        { id: 'l5', name: 'No address', url: 'see the ticket' },
       ]);
 
       const detail = await port(false).readDetail(ref);

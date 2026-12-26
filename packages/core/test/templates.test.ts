@@ -253,6 +253,48 @@ describe('validating a template', () => {
     expect(messages(allowed)).toEqual([]);
   });
 
+  it('lets only an agent in the runner run commands', () => {
+    const inBackend = changed((t) => {
+      stepAt(t, 0, 0).commands = ['npm test'];
+    });
+    expect(validateTemplate(inBackend, fullSupport).problems).toEqual([
+      {
+        path: ['stages', 0, 'steps', 0, 'commands'],
+        message: 'Step "review" runs in the backend, where an agent runs no commands.',
+      },
+    ]);
+    const inRunner = changed((t) => {
+      stepAt(t, 3, 0).commands = ['npm test'];
+    });
+    expect(messages(inRunner)).toEqual([]);
+  });
+
+  it('takes what steers a check only where that check runs: restore in a sandbox, notRun without a system', () => {
+    const offline = changed((t) => {
+      Object.assign(stepAt(t, 3, 1), { restore: 'keep', notRun: 'block' });
+    });
+    expect(validateTemplate(offline, fullSupport).problems).toEqual([
+      {
+        path: ['stages', 3, 'steps', 1, 'restore'],
+        message:
+          'Step "offline" does not check in a sandbox; restore is for checks in a sandbox, which ECF restores after each check.',
+      },
+    ]);
+    const development = changed((t) => {
+      Object.assign(stepAt(t, 5, 0), { restore: 'keep', notRun: 'block' });
+    });
+    expect(messages(development)).toEqual([
+      'Step "system" does not check in a sandbox; restore is for checks in a sandbox, which ECF restores after each check.',
+      'Step "system" checks in a system, where a check that did not run always stops the stage; notRun is for checks without a system.',
+    ]);
+    const sandbox = changed((t) => {
+      Object.assign(stepAt(t, 5, 0), { target: 'sandbox', restore: 'keep' });
+      delete stepAt(t, 5, 0).unapproved;
+      delete stepAt(t, 5, 0).workItemStatus;
+    });
+    expect(messages(sandbox)).toEqual([]);
+  });
+
   it('refuses durations it cannot read', () => {
     const template = changed((t) => {
       (t.stages[2]?.steps?.[0] as { limits?: object }).limits = { time: '2 hours' };
@@ -262,6 +304,25 @@ describe('validating a template', () => {
       '"two weeks" is not a duration such as 10m, 4h or 14d.',
       '"2 hours" is not a duration such as 10m, 4h or 14d.',
     ]);
+  });
+
+  it('refuses a step that may take longer than a step can be watched for', () => {
+    // 25 days no longer fit the whole number a limit is kept as, nor a timer.
+    const template = changed((t) => {
+      const step = t.stages[2]?.steps?.[0] as { id: string; limits?: object };
+      step.limits = { ...step.limits, time: '25d' };
+    });
+    const id = abapFeature.stages[2]?.steps?.[0]?.id;
+    expect(messages(template)).toEqual([
+      `Step "${id}" may take 25d, and a step may take 14 days at most. A wait for people is a gate with a time limit.`,
+    ]);
+    // What the bound allows is taken, and a gate may wait as long as its template says.
+    const allowed = changed((t) => {
+      const step = t.stages[2]?.steps?.[0] as { limits?: object };
+      step.limits = { ...step.limits, time: '14d' };
+      (t.stages[0]?.gate as { timeLimit: string }).timeLimit = '90d';
+    });
+    expect(messages(allowed)).toEqual([]);
   });
 
   it('refuses a time limit on a gate nobody decides at', () => {
@@ -387,6 +448,36 @@ describe('validating a template', () => {
   });
 
   describe('rework', () => {
+    it('may send a stage back for a review that asks for changes, where a pull request decides', () => {
+      const design = (gate: object, more: object = {}) =>
+        changed((t) => {
+          Object.assign(t.stages[1] as object, more, {
+            gate: { ...(t.stages[1] as { gate: object }).gate, ...gate },
+          });
+        });
+      // The design is reworked, as often as the stage may be entered.
+      expect(
+        messages(design({ onChangeRequest: { returnTo: 'design' } }, { maxRounds: 3 })),
+      ).toEqual([]);
+      expect(messages(design({ onChangeRequest: { returnTo: 'drafting' } }))).toEqual([
+        'No stage is called "drafting".',
+      ]);
+      expect(messages(design({ onChangeRequest: { returnTo: 'review' } }))).toEqual([
+        'A rejected stage returns to itself or to an earlier stage. "review" comes later.',
+      ]);
+      // In Cloud ALM nobody asks for changes: there is approved and rejected.
+      const inCloudAlm = changed((t) => {
+        const gate = (t.stages[0] as { gate: object }).gate;
+        (t.stages[0] as { gate: object }).gate = {
+          ...gate,
+          onChangeRequest: { returnTo: 'requirement-review' },
+        };
+      });
+      expect(messages(inCloudAlm)).toEqual([
+        'Changes are asked for in a pull request: onChangeRequest needs an approval with the channel pull-request.',
+      ]);
+    });
+
     it('returns to a stage that exists, and not forward', () => {
       const unknown = changed((t) => {
         (t.stages[4] as { gate: object }).gate = { onReject: { returnTo: 'coding' } };
@@ -418,6 +509,19 @@ describe('validating a template', () => {
       expect(messages(template)).toEqual(['A feature has no field "approvalState".']);
     });
 
+    it('reads an approval in Cloud ALM from the approval state or the status only', () => {
+      const template = changed((t) => {
+        (t.stages[0]?.gate?.approval as { field: string }).field = 'priority';
+      });
+      expect(validateTemplate(template, fullSupport).problems).toEqual([
+        {
+          path: ['stages', 0, 'gate', 'approval', 'field'],
+          message:
+            'An approval in Cloud ALM uses the field "approvalState" or "status", not "priority".',
+        },
+      ]);
+    });
+
     it('tells approved from rejected', () => {
       const template = changed((t) => {
         (t.stages[0]?.gate?.approval as { rejected: string }).rejected = 'APPROVED';
@@ -437,6 +541,19 @@ describe('validating a template', () => {
 
     it('refuses unapproved code in the development system unless the template allows it', () => {
       expect(messages(withoutAllowance(() => {}))).toEqual([refusal]);
+    });
+
+    it('wants the statuses of the work item that allow a deployment to the development system', () => {
+      const template = changed((t) => {
+        delete stepAt(t, 5, 0).workItemStatus;
+      });
+      expect(validateTemplate(template, fullSupport).problems).toEqual([
+        {
+          path: ['stages', 5, 'steps', 0, 'workItemStatus'],
+          message:
+            'Step "system" deploys to the development system, so it names the statuses of the work item that allow it (workItemStatus).',
+        },
+      ]);
     });
 
     it('accepts it after an approval in a pull request, and then says nothing', () => {

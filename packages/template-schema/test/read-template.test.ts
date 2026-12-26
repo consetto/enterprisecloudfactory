@@ -255,6 +255,16 @@ describe('reading a template file', () => {
         '10: Must be "stop", or returnTo with the name of a stage.',
       ]);
     });
+
+    it('takes a way of its own for a review that asks for changes, with the stage it returns to', () => {
+      const gate = (line: string) => problemsOf(withLine('    gate:', `    gate:\n      ${line}`));
+      // The form. What it needs beside that, a pull request to ask in, the core domain says.
+      expect(gate('onChangeRequest: { returnTo: approval }')).toEqual([]);
+      expect(gate('onChangeRequest: stop')).toEqual(['10: Must be object.']);
+      expect(gate('onChangeRequest: { returnTo: approval, after: commit }')).toEqual([
+        '10: Unknown key "after".',
+      ]);
+    });
   });
 });
 

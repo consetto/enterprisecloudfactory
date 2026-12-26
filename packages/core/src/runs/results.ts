@@ -28,8 +28,13 @@ export function resultProblem(
     return `No result definition is called "${step.result}".`;
   }
   // A step that checks says how its checks went. Silence is never read as passed (COD-08).
-  if ((step.type === 'check' || definition?.checks) && result.checks === undefined) {
+  const checks = step.type === 'check' || definition?.checks === true;
+  if (checks && result.checks === undefined) {
     return 'The result does not say whether its checks passed.';
+  }
+  // And only such a step says it: checks that did not pass stop the stage, whoever reports them.
+  if (!checks && result.checks !== undefined) {
+    return 'The result says how checks went, and the step runs none.';
   }
   if (step.type !== 'agent' || !definition) return undefined;
 

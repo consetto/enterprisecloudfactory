@@ -237,6 +237,17 @@
             }
           ]
         },
+        "onChangeRequest": {
+          "description": "Where the stage goes when a reviewer asks for changes in the pull request, in place of where a rejection goes: back to this or an earlier stage, whose agent reworks what was reviewed with what the reviewers wrote. Only with an approval in a pull request. Without it, asking for changes rejects the stage.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["returnTo"],
+          "properties": {
+            "returnTo": {
+              "$ref": "#/$defs/id"
+            }
+          }
+        },
         "timeLimit": {
           "description": "After this time the run is marked as overdue.",
           "$ref": "#/$defs/duration"

@@ -120,6 +120,38 @@ define table zpromo_a {
     });
   });
 
+  it('is refused for a value that would be read as something else in the definition', () => {
+    const header = (extra = '') => `   <DD02V>
+    <TABNAME>ZPROMO_B</TABNAME>
+    <TABCLASS>TRANSP</TABCLASS>
+    <DDTEXT>Promotions</DDTEXT>${extra}
+   </DD02V>`;
+    const fields = (...list: Record<string, string>[]) =>
+      `   <DD03P_TABLE>\n${list.map(row).join('\n')}\n   </DD03P_TABLE>`;
+    const translated = (content: string) =>
+      tableSource(table(objects({ zpromo_b: xml(content) }), 'ZPROMO_B'));
+
+    expect(
+      translated(`${header()}\n${fields({ FIELDNAME: 'ID', DATATYPE: 'CHAR', LENG: 'abc' })}`),
+    ).toEqual({
+      problems: ['ZPROMO_B: "abc" stands where a number belongs, which cannot be written.'],
+    });
+    expect(
+      translated(
+        `${header()}\n${fields({ FIELDNAME: 'ID" : abap.char(1); x', DATATYPE: 'CHAR', LENG: '000010' })}`,
+      ),
+    ).toEqual({
+      problems: [
+        'ZPROMO_B: "ID" : abap.char(1); x" stands where a name belongs, which cannot be written.',
+      ],
+    });
+    expect(
+      translated(
+        `${header('\n    <CONTFLAG>A @AbapCatalog.x</CONTFLAG>')}\n${fields({ FIELDNAME: 'ID', DATATYPE: 'CHAR', LENG: '000010' })}`,
+      ),
+    ).toEqual({ problems: ['ZPROMO_B: the delivery class A @AbapCatalog.x is not known.'] });
+  });
+
   it('writes a structure, with an include under a group name', () => {
     const read = objects({
       zpromo_s: xml(`   <DD02V>

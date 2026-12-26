@@ -19,6 +19,7 @@ import {
   isTimestamp,
   type KnowledgeDocument,
   type LinkedFeature,
+  type PortFailure,
   type WorkItem,
   type WorkItemDetail,
   type WorkItemKind,
@@ -29,6 +30,7 @@ import {
   type WorkItemWriter,
 } from '@ecf/core';
 import { readFeatureDetail, readKnowledgeDocument, readTaskDetail } from './detail.ts';
+import { cloudAlmFailure } from './failure.ts';
 import { CloudAlmWriter, linkedFeature } from './writer.ts';
 
 /** Rows asked for per request. */
@@ -36,6 +38,43 @@ export const PAGE_SIZE = 500;
 
 /** How often a read of several pages is repeated to get two passes that agree. */
 const MAX_PASSES = 3;
+
+/**
+ * A page with fewer rows than this is the last one. Cloud ALM may give fewer rows than ECF
+ * asks for, so a page that is not full says nothing by itself; no interface cuts its pages
+ * this short, and the read of a minute, which brings a few rows, needs no second request.
+ */
+const SHORT_PAGE = 50;
+
+/** More pages than this are no list any more: the interface does not move on. */
+const MAX_PAGES = 400;
+
+/** How many records that could not be read one answer names. */
+const MAX_UNREADABLE = 20;
+
+/** One page of a list, and whether the interface said that more follows. */
+interface Page {
+  readonly rows: readonly unknown[];
+  readonly more: boolean;
+}
+
+/** Whether a page of an OData list says that it is not the whole list. */
+const hasNext = (page: ODataCollection<unknown> | undefined): boolean =>
+  typeof page?.['@odata.nextLink'] === 'string' || typeof page?.['@nextLink'] === 'string';
+
+/**
+ * The rows of a list ECF reads in one request. A list that Cloud ALM gives only a part of is
+ * refused: what ECF does with these lists is wrong with a part of them.
+ */
+function wholeList(page: ODataCollection<unknown> | undefined, what: string): CloudAlmRecord[] {
+  if (!Array.isArray(page?.value)) {
+    throw new UnexpectedResponseError(`Cloud ALM did not return ${what}`);
+  }
+  if (hasNext(page)) {
+    throw new UnexpectedResponseError(`Cloud ALM returned only a part of ${what}`);
+  }
+  return page.value as CloudAlmRecord[];
+}
 
 type CloudAlmRecord = Record<string, unknown>;
 
@@ -170,6 +209,10 @@ export class CloudAlmWorkItems implements WorkItemPort {
     return type === REQUIREMENT_TYPE ? 'requirement' : undefined;
   }
 
+  failureOf(error: unknown): PortFailure | undefined {
+    return cloudAlmFailure(error);
+  }
+
   readDetail(ref: WorkItemRef): Promise<WorkItemDetail | undefined> {
     return ref.kind === 'task'
       ? readTaskDetail(this.clients, ref, taskFromCloudAlm)
@@ -211,10 +254,7 @@ export class CloudAlmWorkItems implements WorkItemPort {
     const page = (await this.clients.listOData('features', 'ExternalReferences', {
       filter: `id eq ${odataString(marker)}`,
     })) as ODataCollection<unknown> | undefined;
-    if (!Array.isArray(page?.value)) {
-      throw new UnexpectedResponseError('Cloud ALM did not return a list of external references');
-    }
-    for (const row of page.value as CloudAlmRecord[]) {
+    for (const row of wholeList(page, 'a list of external references')) {
       const found =
         typeof row?.parent_uuid === 'string' ? await this.feature(row.parent_uuid) : undefined;
       if (found) return found;
@@ -233,10 +273,7 @@ export class CloudAlmWorkItems implements WorkItemPort {
       const page = (await this.clients.listOData('features', set, {
         filter: `parent_uuid eq ${odataString(feature.id)}`,
       })) as ODataCollection<unknown> | undefined;
-      if (!Array.isArray(page?.value)) {
-        throw new UnexpectedResponseError('Cloud ALM did not return the transports of a feature');
-      }
-      for (const row of page.value as CloudAlmRecord[]) {
+      for (const row of wholeList(page, 'the transports of a feature')) {
         const id = typeof row?.id === 'string' ? row.id.trim().toUpperCase() : '';
         // What is no number of a request is not asked of a system.
         if (/^[A-Z0-9]{3}K\d{6}$/.test(id) && !found.has(id)) found.set(id, { id, origin });
@@ -250,11 +287,8 @@ export class CloudAlmWorkItems implements WorkItemPort {
     const page = (await this.clients.listOData('features', 'TaskAssignments', {
       filter: `parent_uuid eq ${odataString(feature.id)}`,
     })) as ODataCollection<unknown> | undefined;
-    if (!Array.isArray(page?.value)) {
-      throw new UnexpectedResponseError('Cloud ALM did not return the tasks of a feature');
-    }
     const tasks = new Map<string, { ref: WorkItemRef; type: string }>();
-    for (const row of page.value as CloudAlmRecord[]) {
+    for (const row of wholeList(page, 'the tasks of a feature')) {
       // The key of an assignment is the id of the task.
       const id = typeof row?.uuid === 'string' ? row.uuid : '';
       if (isGuid(id)) {
@@ -283,6 +317,25 @@ export class CloudAlmWorkItems implements WorkItemPort {
       }
       throw error;
     }
+  }
+
+  async listProjects(): Promise<readonly WorkItemProject[]> {
+    // The interface gives its projects as one list, without pages.
+    const rows = await this.clients.getRest('projects', '/projects');
+    if (!Array.isArray(rows)) {
+      throw new UnexpectedResponseError('Cloud ALM did not return a list of projects');
+    }
+    const projects = new Map<string, WorkItemProject>();
+    for (const row of rows as (CloudAlmRecord | null)[]) {
+      // What has no id of a project could not be connected: it is left out.
+      const id = typeof row?.id === 'string' ? row.id : '';
+      if (!isGuid(id)) continue;
+      const name = typeof row?.name === 'string' ? row.name.trim() : '';
+      projects.set(id, { id, name: name === '' ? id : name });
+    }
+    return [...projects.values()].sort(
+      (a, b) => a.name.localeCompare(b.name, 'en') || a.id.localeCompare(b.id),
+    );
   }
 
   async teamOf(projectId: string): Promise<readonly string[]> {
@@ -331,29 +384,56 @@ export class CloudAlmWorkItems implements WorkItemPort {
     // twice and another not at all. Cloud ALM offers no snapshot and, for tasks, no sort order.
     // Two passes that return the same items with the same change times were not disturbed.
     let pass = await readPages();
-    if (pass.pages <= 1) return { items: pass.items, complete: true };
+    // A record that cannot be read is left out and named, and the others are given.
+    const answer = (read: typeof pass, complete: boolean): ChangedWorkItems => ({
+      items: read.items,
+      complete,
+      ...(read.unreadable.length > 0 ? { unreadable: read.unreadable } : {}),
+    });
+    if (pass.pages <= 1) return answer(pass, true);
     for (let attempt = 1; attempt < MAX_PASSES; attempt++) {
       const next = await readPages();
-      if (fingerprint(next.items) === fingerprint(pass.items)) {
-        return { items: next.items, complete: true };
-      }
+      if (fingerprint(next.items) === fingerprint(pass.items)) return answer(next, true);
       pass = next;
     }
-    return { items: pass.items, complete: false };
+    return answer(pass, false);
   }
 
+  /**
+   * Reads a list page by page. The next page starts behind the rows that came, however many
+   * ECF asked for, and the list ends with a page that is empty or short.
+   *
+   * @returns `pages`: the requests made. More than one is more than one moment.
+   */
   private async readPaged(
-    readPage: (offset: number) => Promise<unknown[]>,
+    readPage: (offset: number) => Promise<Page>,
     convert: (record: unknown) => WorkItem,
     projectId: string,
-  ): Promise<{ items: WorkItem[]; pages: number }> {
+  ): Promise<{ items: WorkItem[]; pages: number; unreadable: string[] }> {
     const byId = new Map<string, WorkItem>();
+    const unreadable = new Set<string>();
+    const short = Math.min(SHORT_PAGE, this.pageSize);
     let pages = 0;
-    for (let offset = 0; ; offset += this.pageSize) {
-      const rows = await readPage(offset);
+    for (let offset = 0; ; ) {
+      if (pages === MAX_PAGES) {
+        throw new UnexpectedResponseError(
+          `Cloud ALM did not end a list after ${MAX_PAGES} pages and ${offset} rows`,
+        );
+      }
+      const { rows, more } = await readPage(offset);
       pages += 1;
+      const known = byId.size + unreadable.size;
       for (const row of rows) {
-        const item = convert(row);
+        let item: WorkItem;
+        try {
+          item = convert(row);
+        } catch (error) {
+          // One record in a form ECF does not know must not keep the others of its project
+          // from being read. What it says is its key and the name of a field, no content.
+          if (!(error instanceof UnexpectedResponseError)) throw error;
+          unreadable.add(error.message);
+          continue;
+        }
         if (item.projectId !== projectId) {
           throw new UnexpectedResponseError(
             `Cloud ALM returned ${item.kind} ${item.id} of another project than the one asked for`,
@@ -361,9 +441,22 @@ export class CloudAlmWorkItems implements WorkItemPort {
         }
         byId.set(item.id, item);
       }
-      if (rows.length < this.pageSize) break;
+      if (rows.length === 0) break;
+      if (!more && rows.length < short) break;
+      // A page behind the first that brings nothing new: the interface does not look at where
+      // ECF asked it to start, and would be asked for ever.
+      if (offset > 0 && byId.size + unreadable.size === known) {
+        throw new UnexpectedResponseError(
+          'Cloud ALM returned a page of a list that holds nothing the pages before did not hold',
+        );
+      }
+      offset += rows.length;
     }
-    return { items: [...byId.values()], pages };
+    return {
+      items: [...byId.values()],
+      pages,
+      unreadable: [...unreadable].sort().slice(0, MAX_UNREADABLE),
+    };
   }
 
   private readTasks(projectId: string, since: string | undefined) {
@@ -379,7 +472,7 @@ export class CloudAlmWorkItems implements WorkItemPort {
         if (!Array.isArray(rows)) {
           throw new UnexpectedResponseError('Cloud ALM did not return a list of tasks');
         }
-        return rows;
+        return { rows, more: false };
       },
       taskFromCloudAlm,
       projectId,
@@ -401,7 +494,7 @@ export class CloudAlmWorkItems implements WorkItemPort {
         if (!Array.isArray(page?.value)) {
           throw new UnexpectedResponseError('Cloud ALM did not return a list of features');
         }
-        return page.value;
+        return { rows: page.value, more: hasNext(page) };
       },
       featureFromCloudAlm,
       projectId,

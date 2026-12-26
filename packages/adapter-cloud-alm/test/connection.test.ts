@@ -95,8 +95,10 @@ describe('connection to Cloud ALM', () => {
       }),
     );
     finished.sort((a, b) => a - b);
-    // Two at once, two a window later, the last one two windows later.
-    expect(finished[1]).toBeLessThan(share.windowMs);
+    // Two at once, two a window later, the last one two windows later. That the first two are
+    // not held back is said by their distance, which a slow machine does not stretch as it
+    // stretches the time since the start.
+    expect((finished[1] as number) - (finished[0] as number)).toBeLessThan(share.windowMs / 2);
     expect(finished[2]).toBeGreaterThanOrEqual(share.windowMs - 5);
     expect(finished[4]).toBeGreaterThanOrEqual(2 * share.windowMs - 5);
   });

@@ -13,11 +13,11 @@ import File from 'sap/ui/core/util/File';
 import JSONModel from 'sap/ui/model/json/JSONModel';
 import type ResourceModel from 'sap/ui/model/resource/ResourceModel';
 import call from '../call';
+import csvCell from '../csv';
 import nav from '../nav';
+import person from '../person';
 import plain from '../plain';
-import session from '../session';
 
-const RUN = '/odata/v4/run/';
 const AUDIT = '/odata/v4/audit/';
 /** How many events the page reads at a time, and how many an export takes at most. */
 const PAGE = 50;
@@ -82,19 +82,31 @@ export default class AuditController extends PageController {
     return this.getView()?.getModel('audit') as JSONModel;
   }
 
+  /** The page stays alive when the person leaves it: each visit reads again. */
+  private readonly onAddress = (): void => {
+    if (!/^#\/?Audit/.test(window.location.hash)) return;
+    this.model().setProperty('/search', searchOfAddress());
+    void this.load();
+  };
+
   onInit(): void {
     super.onInit();
-    this.getView()?.setModel(
-      new JSONModel({ allowed: false, state: '', search: searchOfAddress(), events: [] }),
-      'audit',
-    );
-    void this.load();
-    // The page stays alive when the person leaves it: each visit reads again.
-    window.addEventListener('hashchange', () => {
-      if (!/^#\/?Audit/.test(window.location.hash)) return;
-      this.model().setProperty('/search', searchOfAddress());
-      void this.load();
+    const model = new JSONModel({
+      allowed: false,
+      state: '',
+      search: searchOfAddress(),
+      events: [],
     });
+    // A list of a model shows a hundred entries unless told otherwise; the record is shown as
+    // far as the person asked for more.
+    model.setSizeLimit(EXPORT_MOST);
+    this.getView()?.setModel(model, 'audit');
+    void this.load();
+    window.addEventListener('hashchange', this.onAddress);
+  }
+
+  onExit(): void {
+    window.removeEventListener('hashchange', this.onAddress);
   }
 
   onBack(): void {
@@ -117,12 +129,13 @@ export default class AuditController extends PageController {
     return time ? DateFormat.getDateTimeInstance({ style: 'medium' }).format(new Date(time)) : '';
   }
 
-  private async read<T>(service: string, path: string): Promise<T> {
-    const answer = await session.request(`${service}${path}`, {
-      headers: { accept: 'application/json' },
-    });
-    if (!answer.ok) throw new Error((await call.problemOf(answer)) ?? String(answer.status));
-    return (await answer.json()) as T;
+  private read<T>(service: string, path: string): Promise<T> {
+    return call.read<T>(`${service}${path}`);
+  }
+
+  /** What to say about a call that did not work. */
+  private problem(error: unknown): string {
+    return call.problemText(error, (key) => this.text(key));
   }
 
   /** The events that match the search, a part of them, newest first. */
@@ -148,19 +161,25 @@ export default class AuditController extends PageController {
 
   private async load(): Promise<void> {
     const model = this.model();
-    try {
-      const me = await this.read<{ roles?: string[] }>(RUN, 'me()');
-      if (me.roles?.includes('Auditor') !== true) {
-        model.setProperty('/allowed', false);
-        model.setProperty('/state', this.text('auditNotAllowed'));
-        return;
-      }
-      model.setProperty('/allowed', true);
-      model.setProperty('/state', '');
-      await Promise.all([this.readVerification(), this.readEvents(false)]);
-    } catch (error) {
+    if (!(await person.roles()).includes('Auditor')) {
       model.setProperty('/allowed', false);
-      model.setProperty('/state', this.text('adminNotRead', (error as Error).message));
+      model.setProperty('/state', this.text('auditNotAllowed'));
+      return;
+    }
+    model.setProperty('/allowed', true);
+    model.setProperty('/state', '');
+    const table = this.getView()?.byId('auditEvents') as Control | undefined;
+    table?.setBusy(true);
+    try {
+      // Each for itself: the record is shown also when its verification cannot be read.
+      await Promise.all([
+        this.readVerification().catch((error: unknown) => {
+          model.setProperty('/state', this.problem(error));
+        }),
+        this.readEvents(false),
+      ]);
+    } finally {
+      table?.setBusy(false);
     }
   }
 
@@ -184,7 +203,7 @@ export default class AuditController extends PageController {
         this.text('auditEvents', String(events.length), String(found.count)),
       );
     } catch (error) {
-      MessageBox.error(this.text('adminNotRead', (error as Error).message));
+      MessageBox.error(this.problem(error));
     }
   }
 
@@ -243,14 +262,10 @@ export default class AuditController extends PageController {
     const button = this.getView()?.byId('auditVerify') as Button | undefined;
     button?.setBusy(true);
     try {
-      const answer = await call.post(AUDIT, 'verify');
-      if (!answer.ok) {
-        MessageBox.error((await call.problemOf(answer)) ?? this.text('adminRefused'));
-        return;
-      }
-      this.model().setProperty('/verification', this.shown((await answer.json()) as Verification));
-    } catch {
-      MessageBox.error(this.text('adminRefused'));
+      const verification = await call.act<Verification>(AUDIT, 'verify');
+      this.model().setProperty('/verification', this.shown(verification));
+    } catch (error) {
+      MessageBox.error(this.problem(error));
     } finally {
       button?.setBusy(false);
     }
@@ -310,15 +325,14 @@ export default class AuditController extends PageController {
         if (found.value.length === 0 || all.length >= found.count || all.length >= EXPORT_MOST)
           break;
       }
-      const cell = (value: unknown) => `"${String(value ?? '').replaceAll('"', '""')}"`;
       const lines = [
         COLUMNS.join(','),
-        ...all.reverse().map((event) => COLUMNS.map((column) => cell(event[column])).join(',')),
+        ...all.reverse().map((event) => COLUMNS.map((column) => csvCell(event[column])).join(',')),
       ];
       File.save(lines.join('\r\n'), 'ecf-audit-record', 'csv', 'text/csv', 'utf-8', true);
       MessageToast.show(this.text('auditExported', String(all.length)));
     } catch (error) {
-      MessageBox.error(this.text('adminNotRead', (error as Error).message));
+      MessageBox.error(this.problem(error));
     } finally {
       button?.setBusy(false);
     }

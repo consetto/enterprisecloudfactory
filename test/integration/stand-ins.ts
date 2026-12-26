@@ -15,8 +15,11 @@ import type {
   StepExecutor,
   StepRequest,
   StepResult,
+  WorkItemPort,
 } from '@ecf/core';
+import { WORK_ITEM_KINDS } from '@ecf/core';
 import { setStepExecutor } from '../../srv/ports.ts';
+import { type ReadResult, readWorkItems } from '../../srv/reading/reader.ts';
 import type { LoadedTemplate, TemplateSource } from '../../srv/templates/source.ts';
 
 export const FIXTURES = join(import.meta.dirname, '..', 'fixtures', 'templates');
@@ -134,6 +137,24 @@ export class Persons implements PersonDirectory {
   }
 }
 
+/**
+ * Reads Cloud ALM for the projects named, as the reading of all projects does for each of them.
+ *
+ * A test file connects a project for every test. Reading all of them every time is work that
+ * grows with the square of the tests, and more than half the time of a file was spent on it. What
+ * the reading of all projects does beyond this, tests of the reading itself show.
+ */
+export async function readProjects(
+  port: WorkItemPort,
+  ...projects: string[]
+): Promise<ReadResult[]> {
+  const results: ReadResult[] = [];
+  for (const project of projects) {
+    for (const kind of WORK_ITEM_KINDS) results.push(await readWorkItems(port, project, kind));
+  }
+  return results;
+}
+
 /** Waits until something is the case: the queue works in the background. */
 export async function until<T>(
   probe: () => Promise<T | undefined | false>,
@@ -181,6 +202,12 @@ export class FakeGit implements GitProviderPort {
       },
       protection: async () => this.protection,
       branchHead: async () => 'c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00',
+      branches: async (options) => ({
+        branches: [
+          { name: 'main', commit: 'c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00', protected: true },
+        ].filter((branch) => branch.name.startsWith(options?.prefix ?? '')),
+        complete: true,
+      }),
       files: async (commit) => ({ commit, files: new Map(), skipped: [] }),
     };
     return new Proxy(answers as GitRepository, {
@@ -191,6 +218,18 @@ export class FakeGit implements GitProviderPort {
         };
       },
     });
+  }
+
+  async repositories() {
+    return {
+      repositories: [await this.repository(FakeGit.REPOSITORY).info()],
+      complete: true,
+    };
+  }
+
+  /** Every id is a person, whose name the stand-in does not tell: the name a test typed stays. */
+  async account(id: string) {
+    return { id, login: '', kind: 'person' as const };
   }
 
   delivery(): { accepted: false; reason: string } {

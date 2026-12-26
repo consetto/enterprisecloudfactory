@@ -78,8 +78,18 @@ export interface TransportCheckRecord {
   readonly objects: readonly {
     object: string;
     transports: readonly string[];
-    /** `checked`, or `not-there`: the system has no such object, as after a deletion. */
+    /**
+     * `checked`: the system has the object, and the checks of the step were asked for it.
+     * `not-there`: the system has no such object, as after a deletion.
+     */
     state: 'checked' | 'not-there';
+    /**
+     * The checks that ran on the object and gave a result. None for an object of a kind the
+     * checks of the step do not cover, such as a data element with a syntax check: the system
+     * has it and nothing looked at it, which `notChecked` says as well. Not there in records
+     * of versions that did not tell the two apart.
+     */
+    checks?: readonly string[];
   }[];
   /** What the requests hold and ECF did not check, each with the request and why. */
   readonly notChecked: readonly string[];
@@ -121,6 +131,10 @@ export function judgeChecks(reports: readonly CheckReport[]): {
   return { findings, notRun };
 }
 
+/** Whether a check looked at an object: it is there, and at least one check gave a result. */
+const wasChecked = (object: TransportCheckRecord['objects'][number]): boolean =>
+  object.state === 'checked' && (object.checks === undefined || object.checks.length > 0);
+
 /** One line for people: how the check went. */
 export function transportCheckTitle(record: TransportCheckRecord): string {
   const outcome =
@@ -130,7 +144,7 @@ export function transportCheckTitle(record: TransportCheckRecord): string {
         ? 'Blocked'
         : 'Incomplete';
   const errors = record.findings.filter((finding) => finding.severity === 'error').length;
-  const checked = record.objects.filter((object) => object.state === 'checked').length;
+  const checked = record.objects.filter(wasChecked).length;
   return `${outcome}: ${checked} object(s) of ${record.transports.length} transport request(s) checked in ${record.system}${
     errors > 0 ? `, ${errors} error(s)` : ''
   }${record.notChecked.length > 0 ? `, ${record.notChecked.length} entr(ies) not checked` : ''}`;
@@ -332,6 +346,8 @@ export class TransportCheckExecutor implements StepExecutor {
       // deleted, which the request carries on.
       const there: { type: string; name: string }[] = [];
       for (const [key, holder] of holders) {
+        // The session is not ended with the step, so the step looks itself between two objects.
+        request.signal?.throwIfAborted();
         if (holder.type === 'DEVC') {
           notChecked.push(`${key} (${holder.transports.join(', ')}): a package holds no code.`);
           continue;
@@ -383,14 +399,40 @@ export class TransportCheckExecutor implements StepExecutor {
             : false,
         },
         (ref) => SOURCE_TYPES.includes(ref.type),
+        request.signal,
       );
     } finally {
       await session.close().catch(() => undefined);
     }
 
+    // Which checks gave a result for which object. An object none of them looked at is in the
+    // system and in the request, and is no object that was checked: a table with a syntax
+    // check, a class without tests where only the tests are asked for.
+    const ran = new Map<string, string[]>();
+    for (const report of reports) {
+      if (report.status !== 'passed' && report.status !== 'failed' && report.status !== 'not-run') {
+        continue;
+      }
+      const key = `${report.type} ${report.name}`;
+      ran.set(key, [...(ran.get(key) ?? []), report.check]);
+    }
+    for (const object of objects) {
+      if (object.state !== 'checked') continue;
+      object.checks = ran.get(object.object) ?? [];
+      if (object.checks.length > 0) continue;
+      const asked = reports.some((report) => `${report.type} ${report.name}` === object.object);
+      notChecked.push(
+        `${object.object} (${object.transports.join(', ')}): ${
+          asked
+            ? 'no check of this step gave a result for it'
+            : `the checks of this step have none for objects of the type ${object.object.split(' ')[0]}`
+        }.`,
+      );
+    }
+
     const judged = judgeChecks(reports);
     findings.push(...judged.findings);
-    const checkedObjects = objects.filter((object) => object.state === 'checked').length;
+    const checkedObjects = objects.filter(wasChecked).length;
     if (origins.size === 0) {
       notes.push(
         'The feature names no transport request in Cloud ALM, and ECF knows of none for it: there was nothing to check.',

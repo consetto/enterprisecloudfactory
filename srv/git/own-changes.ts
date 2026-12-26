@@ -146,6 +146,10 @@ export async function commitOnBranch(
  * commit the pull request shows, and a provider shows a new commit a moment after the branch
  * has it.
  *
+ * A pull request that was closed or merged takes no further commit: the provider leaves it at
+ * the commit it ended with. The run gets an open one in its place then, and the record says
+ * which one it had before.
+ *
  * @returns The number of the pull request.
  */
 export async function pullRequestOfRun(
@@ -168,6 +172,14 @@ export async function pullRequestOfRun(
     SELECT.one.from(LINKS).columns('number').where({ run_ID: input.run }),
   )) as { number: number } | undefined;
   let number = link?.number;
+  let replaces: number | undefined;
+  if (number !== undefined) {
+    const linked = await repository.pullRequest(number);
+    if (linked && linked.state !== 'open') {
+      replaces = number;
+      number = undefined;
+    }
+  }
   if (number === undefined) {
     const pull =
       (await repository.pullRequestsOf(input.branch)).find((entry) => entry.state === 'open') ??
@@ -193,6 +205,9 @@ export async function pullRequestOfRun(
         attachedBy: 'run-engine',
         readAt: null,
         note: null,
+        waitsFor: null,
+        // The comment ECF keeps up to date was in the pull request before this one.
+        ...(replaces === undefined ? {} : { commentId: null }),
       });
       await recordAuditEvent({
         actor: { kind: 'system', id: 'run-engine' },
@@ -203,6 +218,7 @@ export async function pullRequestOfRun(
           repository: repository.name,
           number: pull.number,
           commit: input.commit,
+          ...(replaces === undefined ? {} : { replaces }),
         },
       });
     });

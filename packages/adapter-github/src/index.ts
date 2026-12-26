@@ -7,11 +7,18 @@
  *
  * This package is the only one that speaks to GitHub.
  */
-import type { Delivery, GitCapabilities, GitProviderPort, GitRepository } from '@ecf/core';
-import { Api, type ApiOptions, type Fetch } from './api.ts';
+import type {
+  Delivery,
+  GitAccount,
+  GitCapabilities,
+  GitProviderPort,
+  GitRepository,
+  RepositoryInfo,
+} from '@ecf/core';
+import { Api, type ApiOptions, type Fetch, path } from './api.ts';
 import { AppAuth } from './app-auth.ts';
 import { readDelivery } from './deliveries.ts';
-import { GitHubRepository } from './repository.ts';
+import { accountOf, GitHubRepository, repositoryInfoOf } from './repository.ts';
 
 export { API_VERSION, GitHubError } from './api.ts';
 export { SCOPES, type Scope } from './app-auth.ts';
@@ -34,6 +41,8 @@ export interface GitHubConnection {
 }
 
 const GITHUB = 'https://api.github.com';
+/** How many repositories a list for a person holds at most. */
+const REPOSITORIES_LISTED = 1000;
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 export class GitHub implements GitProviderPort {
@@ -46,7 +55,7 @@ export class GitHub implements GitProviderPort {
   private readonly api: Api;
   private readonly auth: AppAuth;
   private readonly secret: string | undefined;
-  private readonly repositories = new Map<string, GitRepository>();
+  private readonly known = new Map<string, GitRepository>();
 
   /** @throws When the connection is one ECF does not open. Nothing of the key is in the message. */
   constructor(connection: GitHubConnection) {
@@ -72,12 +81,71 @@ export class GitHub implements GitProviderPort {
   }
 
   repository(name: string): GitRepository {
-    let repository = this.repositories.get(name);
+    let repository = this.known.get(name);
     if (!repository) {
       repository = new GitHubRepository(this.api, this.auth, name);
-      this.repositories.set(name, repository);
+      this.known.set(name, repository);
     }
     return repository;
+  }
+
+  /**
+   * The repositories the App is installed on, over all its installations, by name. Read with a
+   * token that sees nothing but which repositories there are.
+   */
+  async repositories(): Promise<{
+    readonly repositories: readonly RepositoryInfo[];
+    readonly complete: boolean;
+  }> {
+    const found = new Map<string, RepositoryInfo>();
+    let complete = true;
+    for (const installation of await this.auth.installationIds()) {
+      const room = REPOSITORIES_LISTED - found.size;
+      if (room <= 0) {
+        complete = false;
+        break;
+      }
+      const read = await this.api.list<Readonly<Record<string, unknown>>>(
+        '/installation/repositories',
+        // The address is the same for every installation: the token says whose list it is.
+        { token: await this.auth.listingToken(installation), whose: String(installation) },
+        room,
+        (page) => (page as { repositories?: unknown } | undefined)?.repositories,
+      );
+      complete &&= read.complete;
+      for (const row of read.entries) {
+        const info = repositoryInfoOf(row);
+        if (info.name !== '') found.set(info.name, info);
+      }
+    }
+    return {
+      repositories: [...found.values()]
+        .sort((one, other) => one.name.localeCompare(other.name, 'en'))
+        .slice(0, REPOSITORIES_LISTED),
+      complete: complete && found.size <= REPOSITORIES_LISTED,
+    };
+  }
+
+  /**
+   * @throws When the App is installed nowhere: GitHub answers an App only through one of its
+   *   installations.
+   */
+  async account(id: string): Promise<GitAccount | null> {
+    if (!/^\d{1,20}$/.test(id)) return null;
+    const [installation] = await this.auth.installationIds();
+    if (installation === undefined) {
+      throw new Error(
+        'The GitHub App of ECF is installed nowhere, so GitHub cannot be asked about an account.',
+      );
+    }
+    const answer = await this.api.json<Readonly<Record<string, unknown>>>(
+      path('user', id),
+      { token: await this.auth.listingToken(installation) },
+      [404],
+    );
+    if (answer.status === 404 || answer.body === undefined) return null;
+    const account = accountOf(answer.body);
+    return account.id === id ? account : null;
   }
 
   delivery(headers: Readonly<Record<string, string | undefined>>, body: Uint8Array): Delivery {

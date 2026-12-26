@@ -344,7 +344,7 @@ describe('the UI of ECF in a browser', () => {
     await page.getByText('As a clerk I want the net amount of an invoice.').waitFor();
     await page.getByText(/^Read from Cloud ALM on /).waitFor();
     await page.getByText('This waits for you.').waitFor();
-    await page.getByText('Waits for approval: Reviewer is asked to "Approve"').waitFor();
+    await page.getByText('Waits for approval: Reviewer is asked to "Approve and merge"').waitFor();
     // The review, in words for people who are not technical.
     await page.getByText('Open points should be clarified first').waitFor();
     await page.getByText('How is the amount rounded?').waitFor();
@@ -463,7 +463,7 @@ describe('the UI of ECF in a browser', () => {
       designs: [],
       files: [{ path: 'zcl_tax.clas.abap', object: 'CLAS ZCL_TAX', lines: 40 }],
       notRead: [],
-      notGiven: [],
+      notGiven: ['of requirement 13-1: a picture, which ECF does not give to the agent'],
     };
     await sql(
       `INSERT INTO ecf_Artifacts (ID, run_ID, stage, round, step, kind, content, hash, aiGenerated, createdAt)
@@ -543,6 +543,11 @@ describe('the UI of ECF in a browser', () => {
     await page.getByText('AI review against the specification').waitFor();
     await page.getByText('The tax rate is fixed in the code.').waitFor();
     await page.getByText('The rate comes from the table: Line 12 sets 19.').waitFor();
+    // What of the specification the review did without, under its own heading.
+    await page.getByText('What the review was not given').waitFor();
+    await page
+      .getByText('of requirement 13-1: a picture, which ECF does not give to the agent')
+      .waitFor();
     await page.getByText('Not met', { exact: true }).waitFor();
     await page.getByText('zcl_tax.clas.abap, line 12').waitFor();
     // The comparison with git, with the pull request ECF opened.
@@ -630,7 +635,7 @@ describe('the UI of ECF in a browser', () => {
     const heading = page.locator('[id$="fe::DynamicPageTitle"]').filter({ visible: true });
     await heading.getByText('Pull requests', { exact: true }).waitFor();
     expect(await heading.getByText('Enterprise Cloud Factory').count()).toBe(0);
-    await page.getByText('Approve and merge').first().waitFor();
+    await page.getByText('Approve and merge').filter({ visible: true }).first().waitFor();
     await context.close();
   });
 
@@ -716,7 +721,7 @@ describe('the UI of ECF in a browser', () => {
     await page.locator('.ecfBell .sapMBadgeIndicator[data-badge="1"]').waitFor();
     await page.locator('.ecfBell').click();
     const note = page.locator('.sapMNLI').filter({ hasText: 'Net amount of an invoice' });
-    await note.getByText(/^Approve: Pull request \d+/).waitFor();
+    await note.getByText(/^Approve and merge: Pull request \d+/).waitFor();
     // Seen now: the bell counts what comes after.
     await until(
       async () =>
@@ -778,7 +783,11 @@ describe('the UI of ECF in a browser', () => {
     // What ECF refuses, it says, and the dialog stays.
     await page.locator('.sapMMessageBoxError').waitFor();
     await page.locator('.sapMMessageBoxError').getByRole('button').first().click();
-    await dialog.locator('input').fill(projectId);
+    // The project is chosen by its name from those Cloud ALM shows, and not from those that
+    // are connected already.
+    await dialog.locator('input').fill('Orders');
+    expect(await page.getByRole('option', { name: /^Project 1/ }).count()).toBe(0);
+    await page.getByRole('option', { name: /^Orders \{2027\}/ }).click();
     await dialog.getByRole('button', { name: 'Connect' }).click();
     // By its id: the name of the repository of the other projects says "orders" as well.
     const row = page.locator('tr').filter({ hasText: projectId });
@@ -786,13 +795,57 @@ describe('the UI of ECF in a browser', () => {
     await row.getByRole('button').click();
     await page.locator('.sapMMenu, .sapUiMnu').getByText('Repository', { exact: true }).click();
     await dialog.getByText('Orders {2027}', { exact: true }).waitFor();
-    await dialog.locator('input').first().fill(REPOSITORY);
+    // The repository is chosen from those the provider shows, and the branch from its branches.
+    await dialog.locator('input').first().fill(REPOSITORY.slice(0, 4));
+    await page.getByRole('option', { name: new RegExp(`^${REPOSITORY}`) }).click();
+    await dialog.locator('input').nth(1).click();
+    await page.keyboard.press('F4');
+    await page.getByRole('option', { name: /^main\s*Protected/ }).click();
     await dialog.getByRole('button', { name: 'Connect' }).click();
     await page
       .getByText(/Connected\. A change to main needs a pull request and 1 approval/)
       .waitFor();
     await page.locator('.sapMMessageBoxInfo').getByRole('button').first().click();
     await row.getByText(`${REPOSITORY}, pull requests go to main`).waitFor();
+    // An empty name disconnects the repository, and not without a question.
+    await row.getByRole('button').click();
+    await page.locator('.sapMMenu, .sapUiMnu').getByText('Repository', { exact: true }).click();
+    await dialog.locator('input').first().fill('');
+    await dialog.getByRole('button', { name: 'Connect' }).click();
+    await page
+      .getByText(`Disconnect the repository ${REPOSITORY} from Orders {2027}?`, { exact: false })
+      .waitFor();
+    await page.locator('.sapMMessageBox').getByRole('button', { name: 'Cancel' }).click();
+    await page.locator('.sapMMessageBox').waitFor({ state: 'detached' });
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await dialog.waitFor({ state: 'detached' });
+    await row.getByText(`${REPOSITORY}, pull requests go to main`).waitFor();
+    // Where the provider cannot be asked for its repositories, the dialog says so and the name
+    // is typed; the same for the projects of Cloud ALM.
+    const repositories = git.repositories;
+    git.repositories = async () => {
+      throw new Error('rate limit reached');
+    };
+    await row.getByRole('button').click();
+    await page.locator('.sapMMenu, .sapUiMnu').getByText('Repository', { exact: true }).click();
+    await dialog
+      .getByText(
+        /The repositories could not be listed: Git for tests did not give its repositories: rate limit reached/,
+      )
+      .waitFor();
+    expect(await dialog.locator('input').first().inputValue()).toBe(REPOSITORY);
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await dialog.waitFor({ state: 'detached' });
+    git.repositories = repositories;
+    port.failure = new Error('Cloud ALM answered 503');
+    await page.getByRole('button', { name: 'Connect project' }).click();
+    await dialog
+      .getByText(/The projects of Cloud ALM could not be listed: Cloud ALM did/)
+      .waitFor();
+    await dialog.getByText('Id of the Cloud ALM project').waitFor();
+    port.failure = undefined;
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await dialog.waitFor({ state: 'detached' });
 
     // Who sees the project: its team of Cloud ALM, read when it was connected, and whom the
     // system admin decides about.
@@ -825,6 +878,24 @@ describe('the UI of ECF in a browser', () => {
     await people.getByRole('button', { name: 'Grant' }).click();
     await page.locator('.sapMMessageBoxError').waitFor();
     await page.locator('.sapMMessageBoxError').getByRole('button').first().click();
+    // A team larger than a list of UI5 shows unless told otherwise is listed whole.
+    port.teams.set(
+      projectId,
+      Array.from({ length: 120 }, (_, n) => `member${n}@example.com`),
+    );
+    await people.getByRole('button', { name: 'Read team now' }).click();
+    await person('member119@example.com').waitFor();
+    expect(
+      await people
+        .locator('tr')
+        .filter({ hasText: /member\d+@example\.com/ })
+        .count(),
+    ).toBe(120);
+    // An empty field asks the backend nothing, and the enter key does what the button does.
+    await people.locator('input').fill('');
+    await people.locator('input').press('Enter');
+    await people.getByText('Enter a value.').first().waitFor({ state: 'attached' });
+    expect(await page.locator('.sapMMessageBoxError').count()).toBe(0);
     // The team is read again when asked.
     port.teams.set(projectId, ['lead@example.com']);
     await people.getByRole('button', { name: 'Read team now' }).click();
@@ -846,6 +917,22 @@ describe('the UI of ECF in a browser', () => {
     await page.locator('.sapMMessageBox').getByRole('button', { name: 'Remove' }).click();
     await account.waitFor({ state: 'detached' });
 
+    // A read that stored what it could and left work items out is a warning, not a failure.
+    await sql(
+      `UPDATE ecf_ReadCursors SET lastAttemptAt = now(), consecutiveFailures = 1,
+              lastError = '1 work item(s) of Cloud ALM could not be read and were left out; the others were stored. 4711: no title'
+        WHERE project_ID = '${projectId}' AND kind = 'task'`,
+    );
+    await sql(
+      `UPDATE ecf_ReadCursors SET lastSuccessAt = lastAttemptAt WHERE project_ID = '${projectId}' AND kind = 'task'`,
+    );
+    await page.getByRole('button', { name: 'Read again' }).click();
+    await row.getByText(/^Read .*, not everything: 1 work item\(s\) of Cloud ALM/).waitFor();
+    expect(await row.getByText(/^Failed:/).count()).toBe(0);
+    await sql(
+      `UPDATE ecf_ReadCursors SET consecutiveFailures = 0, lastError = NULL WHERE project_ID = '${projectId}'`,
+    );
+
     // What the backend still has to do: a task that failed ten times is parked, with its reason.
     await page.getByText('Work of the backend').waitFor();
     await sql(
@@ -862,6 +949,15 @@ describe('the UI of ECF in a browser', () => {
     await page.getByRole('button', { name: 'Stop all agents' }).click();
     await page.locator('.sapMMessageBox').getByRole('button', { name: 'Stop all agents' }).click();
     await page.getByText('All agents are stopped').waitFor();
+    // The tile of the administration says so on the home page of who can allow them again.
+    const home = await context.newPage();
+    await home.goto(`${base}/ui/`);
+    await home
+      .locator('.ecfTile')
+      .filter({ hasText: 'Administration' })
+      .getByText('Agents are stopped')
+      .waitFor();
+    await home.close();
     expect(
       (await sql("SELECT value FROM ecf_Settings WHERE name = 'agents.stopped'")).rows,
     ).toEqual([{ value: 'true' }]);
@@ -963,6 +1059,126 @@ describe('the UI of ECF in a browser', () => {
       '"agents.stopped"',
       '"agents.allowed"',
     ]);
+    await context.close();
+  });
+
+  it('says so in the frame when a person has no role, or the backend does not answer', async () => {
+    // Signed in without a role of ECF: the backend refuses, and no empty frame is shown.
+    const none = await signedIn('viewer');
+    await none.page.route('**/odata/v4/run/me()', (route) =>
+      route.fulfill({
+        status: 403,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: { code: '403', message: 'Forbidden' } }),
+      }),
+    );
+    await none.page.goto(`${base}/ui/`);
+    await none.page.getByText('You have no access to Enterprise Cloud Factory').waitFor();
+    await none.page.getByText(/your user has no role of Enterprise Cloud Factory/).waitFor();
+    expect(await none.page.locator('.ecfTile').count()).toBe(0);
+    expect(await none.page.locator('.ecfEntries').count()).toBe(0);
+    await none.context.close();
+
+    // The backend fails: said, with a way to try again, which then works.
+    const down = await signedIn('viewer');
+    let failing = true;
+    await down.page.route('**/odata/v4/run/me()', (route) =>
+      failing ? route.fulfill({ status: 503, body: 'Service Unavailable' }) : route.continue(),
+    );
+    await down.page.goto(`${base}/ui/`);
+    await down.page.getByText('Enterprise Cloud Factory does not answer').waitFor();
+    failing = false;
+    await down.page.getByRole('button', { name: 'Try again' }).click();
+    await down.page.locator('.ecfTile').filter({ hasText: 'My work' }).waitFor();
+    await down.context.close();
+
+    // A page of ECF's own tells a failure of the backend from something that is not there.
+    const item = (await GET(`${RUNS}/Runs(${approval.ID})?$select=workItem`, as('viewer'))).data
+      .workItem as string;
+    const viewer = await signedIn('viewer');
+    let broken = true;
+    await viewer.page.route('**/Requirements(*)/page()', (route) =>
+      broken ? route.fulfill({ status: 500, body: 'Internal Server Error' }) : route.continue(),
+    );
+    await viewer.page.goto(`${base}/ui/#/Requirements('${item}')`);
+    await viewer.page.getByText('ECF did not answer. Try again in a moment.').waitFor();
+    broken = false;
+    await viewer.page.getByRole('button', { name: 'Try again' }).click();
+    await viewer.page.getByText('Net amount of an invoice').first().waitFor();
+    await viewer.page.goto(`${base}/ui/#/Requirements('00000000-0000-0000-0000-00000000dead')`);
+    await viewer.page
+      .getByText('ECF has not read such a requirement, or you do not reach its project.')
+      .waitFor();
+    await viewer.context.close();
+  });
+
+  it('speaks English with the formats of the person, and follows a run that moves', async () => {
+    // A browser set to German: the texts of UI5 are English as those of ECF, dates are German.
+    const context = await browser.newContext({
+      httpCredentials: { username: 'viewer', password: '' },
+      viewport: { width: 1500, height: 900 },
+      locale: 'de-DE',
+    });
+    const page = await context.newPage();
+    await page.goto(`${base}/ui/#/Runs`);
+    await page.getByText('Net amount of an invoice').first().waitFor();
+    await page.getByRole('button', { name: 'Go', exact: true }).waitFor();
+    await page
+      .getByText(/^\d{1,2}\.\d{1,2}\.\d{4}, \d{2}:\d{2}/)
+      .first()
+      .waitFor();
+    // The states of a run in the words of every list, and its kind in words.
+    await page.getByText('Waits for approval').first().waitFor();
+    expect(await page.getByText('awaiting-decision').count()).toBe(0);
+
+    // The page of a run asks whether the run moved, and reads again when it did.
+    await page.goto(`${base}/ui/#/Runs(${approval.ID})`);
+    await page.getByText('Waits for approval').filter({ visible: true }).first().waitFor();
+    // Its parts name their codes in words.
+    await page.getByText('Awaiting decision').first().waitFor({ state: 'attached' });
+    await page.waitForTimeout(1500);
+    await POST(`${RUNS}/Runs(${approval.ID})/pause`, {}, as('developer'));
+    try {
+      await page.getByText('Paused').filter({ visible: true }).first().waitFor({ timeout: 45_000 });
+    } finally {
+      await POST(`${RUNS}/Runs(${approval.ID})/resume`, {}, as('developer'));
+    }
+    await context.close();
+  });
+
+  it('offers to start a run only to who may, and lists the run that was started', async () => {
+    // A viewer may not start a run, and is not offered it.
+    const viewer = await signedIn('viewer');
+    await viewer.page.goto(`${base}/ui/#/Runs`);
+    await viewer.page.getByText('Tax of an order').first().waitFor();
+    expect(await viewer.page.getByRole('button', { name: 'Start a run' }).count()).toBe(0);
+    // Nor the pages of the administration and the audit record among the entries.
+    expect(await viewer.page.locator('.ecfEntries').getByText('Administration').count()).toBe(0);
+    await viewer.context.close();
+
+    // The run of the second requirement ends, so that another one can be started for it.
+    const item = (await GET(`${RUNS}/Runs(${repair.ID})?$select=workItem`, as('viewer'))).data
+      .workItem as string;
+    await POST(`${RUNS}/Runs(${repair.ID})/cancel`, {}, as('developer'));
+    const { context, page } = await signedIn('developer');
+    await page.goto(`${base}/ui/#/Runs`);
+    await page.getByText('Tax of an order').first().waitFor();
+    const rows = () => page.locator('tr').filter({ hasText: 'Tax of an order' }).count();
+    expect(await rows()).toBe(1);
+    await page.getByRole('button', { name: 'Start a run' }).click();
+    const dialog = page.getByRole('dialog');
+    // The kind is chosen from a list of words, not typed as a code.
+    const kind = dialog.getByRole('combobox').first();
+    await kind.click();
+    await kind.fill('Requirement');
+    await kind.press('Tab');
+    const workItem = dialog.locator('input').nth(1);
+    await workItem.fill(item);
+    await workItem.press('Tab');
+    await dialog.getByRole('button', { name: 'Start a run' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    // The list is read again: the new run is there without a press on "Go".
+    await until(async () => (await rows()) === 2, 'the started run in the list');
     await context.close();
   });
 

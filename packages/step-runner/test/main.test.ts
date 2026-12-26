@@ -187,6 +187,53 @@ describe('the step program around the agent', () => {
     expect(existsSync(join(root, 'started'))).toBe(false);
   });
 
+  it('does not start the agent when the working copy is not at the commit of the task', () => {
+    keyFile();
+    agent(CHANGE);
+    const result = run({ ECF_HEAD: '0'.repeat(40) });
+    expect(result).toMatchObject({
+      state: 'failed',
+      reason: 'The working copy is not at the commit 0000000000.',
+      changes: [],
+    });
+    expect(existsSync(join(root, 'started'))).toBe(false);
+  });
+
+  it('ends an agent that does not finish within its time limit, and uses nothing of its change', () => {
+    keyFile();
+    // Changes a file, and then never ends by itself.
+    agent(`${CHANGE}\nsetInterval(() => {}, 1000);\nreturn;`);
+    const started = Date.now();
+    const result = run({
+      ECF_TASK: encodeTask({ ...task, limits: { ...task.limits, seconds: 1 } }),
+    });
+    expect(result).toMatchObject({
+      state: 'time-limit',
+      reason: 'The agent did not finish within its time limit of 1 seconds.',
+      form: null,
+      changes: [],
+    });
+    // Ended at the limit, not after the ten seconds the step program gives a product to end.
+    expect(Date.now() - started).toBeLessThan(8000);
+    expect(existsSync(join(root, 'started'))).toBe(true);
+    // The key is gone also after such an end.
+    expect(existsSync(join(job, 'secret'))).toBe(false);
+  });
+
+  it('fails a run that completed with a change larger than a change may be', () => {
+    keyFile();
+    agent(
+      "for (let n = 0; n <= 300; n += 1) fs.writeFileSync('src/zcl_new_' + n + '.clas.abap', 'CLASS zcl_new DEFINITION.\\nENDCLASS.\\n');",
+    );
+    const result = run();
+    expect(result).toMatchObject({
+      state: 'failed',
+      reason: 'The agent changed 301 files; a change may hold 300.',
+      form: null,
+      changes: [],
+    });
+  });
+
   it('runs no command an agent named as a filter of git, and uses nothing of that run', () => {
     keyFile();
     // What an agent that was talked into it would try, if a tool let it write there: a command

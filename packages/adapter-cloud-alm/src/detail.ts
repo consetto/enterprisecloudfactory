@@ -47,6 +47,19 @@ const listOf = (rows: unknown, what: string): CloudAlmRecord[] => {
 
 const text = (value: unknown) => (typeof value === 'string' ? value : '');
 
+/** Whether a text is an address of the web: `http` or `https`, and nothing else. */
+function isWebAddress(value: string): boolean {
+  try {
+    return ['http:', 'https:'].includes(new URL(value).protocol);
+  } catch {
+    return false;
+  }
+}
+
+/** What to say of HTML that was longer than ECF reads. */
+const tooLong = (unread: number, where: string) =>
+  `the end of ${where}: its HTML is longer than ECF reads, by ${unread} characters`;
+
 const images = (count: number, where: string) =>
   `${count} ${count === 1 ? 'image' : 'images'} in ${where}: the interface of Cloud ALM does not return images`;
 
@@ -67,6 +80,7 @@ async function readDocument(
   const plain = textOfHtml(text(record.content));
   const { text: content, cut } = cutText(plain.text, MAX_DOCUMENT_CHARACTERS);
   if (cut > 0) notRead.push(`the last ${cut} characters of document ${displayId}`);
+  if (plain.unread) notRead.push(tooLong(plain.unread, `document ${displayId}`));
   if (plain.images > 0) notRead.push(images(plain.images, `document ${displayId}`));
   return {
     id,
@@ -105,7 +119,8 @@ export async function readKnowledgeDocument(
     text: content,
     images: plain.images,
     changedAt: text(record.modifiedAt) || text(record.lastChangedAt) || null,
-    cut,
+    // What was not read of the text, and what of the HTML behind it: both are missing.
+    cut: cut + (plain.unread ?? 0),
   };
 }
 
@@ -133,6 +148,7 @@ export async function readTaskDetail(
   const plain = textOfHtml(text(record.description));
   const { text: description, cut } = cutText(plain.text, MAX_DESCRIPTION_CHARACTERS);
   if (cut > 0) notRead.push(`the last ${cut} characters of the description`);
+  if (plain.unread) notRead.push(tooLong(plain.unread, 'the description'));
   if (plain.images > 0) notRead.push(images(plain.images, 'the description'));
 
   // What hangs on the task is asked for at the same time, not one after the other: the
@@ -167,9 +183,11 @@ export async function readTaskDetail(
     if (relation && isGuid(id)) related.push({ relation, ref: { kind: 'task', id } });
   }
 
+  // A reference is written by whoever may write the task, and ECF shows it as a link and
+  // hands it to agents: only an address of the web is one, never `javascript:` or `file:`.
   const links: WebLink[] = listOf(references, 'the references of a task')
-    .map((row) => ({ name: text(row.name), url: text(row.url) }))
-    .filter((link) => link.url !== '');
+    .map((row) => ({ name: text(row.name), url: text(row.url).trim() }))
+    .filter((link) => isWebAddress(link.url));
 
   return {
     item,
@@ -201,6 +219,7 @@ export async function readFeatureDetail(
   const { text: description, cut } = cutText(plain.text, MAX_DESCRIPTION_CHARACTERS);
   const notRead = ['what is linked to the feature'];
   if (cut > 0) notRead.push(`the last ${cut} characters of the description`);
+  if (plain.unread) notRead.push(tooLong(plain.unread, 'the description'));
   if (plain.images > 0) notRead.push(images(plain.images, 'the description'));
   return {
     item: convert(record),

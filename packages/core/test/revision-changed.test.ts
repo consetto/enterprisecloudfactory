@@ -213,4 +213,116 @@ describe('a rejected stage that returns after a commit', () => {
       end: { reason: 'cancelled' },
     });
   });
+
+  it('keeps its rules whatever happens in whatever order, with commits in between', () => {
+    // A small generator of pseudo-random numbers, so that a failure can be repeated.
+    let seed = 20261226;
+    const random = (below: number) => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return seed % below;
+    };
+    const pick = <T>(values: readonly T[]): T => values[random(values.length)] as T;
+    const seen = { waited: 0, returned: 0, superseded: 0 };
+
+    for (let n = 0; n < 400; n += 1) {
+      const run = new Run();
+      run.send({ type: 'start' });
+      for (let turn = 0; turn < 60; turn += 1) {
+        const before = run.state;
+        const open = run.effects.filter((effect) => effect.type === 'dispatch-step').at(-1);
+        if (!open) throw new Error('nothing was dispatched');
+        const at = { stage: open.stage, round: open.round, step: open.step, attempt: open.attempt };
+        const round = before.rounds[before.stage] ?? 0;
+        const event: RunEvent = pick<() => RunEvent>([
+          () => ({
+            type: 'step-finished',
+            ...at,
+            result: pick<StepResult>([
+              reviewed('passed'),
+              reviewed('passed'),
+              reviewed('blocked'),
+              reviewed('incomplete'),
+              { outcome: 'succeeded', checks: pick(['passed', 'blocked']) },
+              { outcome: 'failed', reason: 'x' },
+            ]),
+          }),
+          () => ({ type: 'step-lost', ...at }),
+          () => ({ type: 'step-overdue', ...at }),
+          () => ({
+            type: 'decision',
+            stage: before.stage,
+            round,
+            outcome: pick(['approved', 'rejected']),
+            by: 'someone',
+            channel: 'test',
+          }),
+          () => ({ type: 'gate-overdue', stage: before.stage, round }),
+          () => ({
+            type: 'revision-changed',
+            stage: pick(['review', 'review', 'review', 'system-check', 'nowhere']),
+            commit: `c${turn}`,
+          }),
+          () => ({ type: 'revision-changed', stage: 'review', commit: `c${turn}` }),
+          () => ({ type: 'pause' }),
+          () => ({ type: 'resume' }),
+          () => ({ type: pick(['retry', 'retry', 'retry', 'cancel']) }),
+        ])();
+        const decided = run.send(event);
+        const { state } = run;
+
+        // An event that is ignored changes nothing and does nothing.
+        if (decided.ignored !== undefined) {
+          expect(decided.state).toBe(before);
+          expect(decided.effects).toEqual([]);
+          expect(decided.history).toEqual([]);
+        }
+        // A run that has ended stays as it is.
+        if (before.end) expect(decided.state).toBe(before);
+        // A run waits for one thing at most, and never while it has ended or failed.
+        if (state.end || state.failure) expect(state.waiting).toBeNull();
+        // It waits for a commit exactly while it knows where to go on after it.
+        expect(state.waiting === 'revision').toBe((state.returning ?? null) !== null);
+        if (state.waiting === 'revision') {
+          seen.waited += 1;
+          expect(statusOf(state)).toBe(state.paused ? 'paused' : 'awaiting-change');
+          expect(template.stages.map((stage) => stage.id)).toContain(state.returning);
+        }
+        // The commit it waited for takes it to that stage, and to nothing else.
+        if (
+          event.type === 'revision-changed' &&
+          before.waiting === 'revision' &&
+          decided.ignored === undefined
+        ) {
+          seen.returned += 1;
+          expect(state.stage).toBe(before.returning);
+        }
+        // At most one step is started by an event, and then the run waits for it.
+        const dispatched = decided.effects.filter((effect) => effect.type === 'dispatch-step');
+        expect(dispatched.length).toBeLessThanOrEqual(1);
+        if (dispatched.length === 1) expect(state.waiting).toBe('step');
+        // A paused run starts nothing.
+        if (before.paused && event.type !== 'resume') expect(dispatched).toEqual([]);
+        // A step that is withdrawn is the one that was started last and still ran.
+        for (const effect of decided.effects) {
+          if (effect.type !== 'withdraw-step') continue;
+          if (effect.why === 'superseded') seen.superseded += 1;
+          expect(before.waiting).toBe('step');
+          expect({
+            stage: effect.stage,
+            round: effect.round,
+            step: effect.step,
+            attempt: effect.attempt,
+          }).toEqual(at);
+        }
+        // No stage is entered more often than it may be.
+        expect(state.rounds.review ?? 0).toBeLessThanOrEqual(3);
+        // The status says what the state says.
+        expect(statusOf(state)).not.toBe(state.end ? 'running' : 'completed');
+      }
+    }
+    // The walk came to what it is there for.
+    expect(seen.waited).toBeGreaterThan(100);
+    expect(seen.returned).toBeGreaterThan(50);
+    expect(seen.superseded).toBeGreaterThan(10);
+  });
 });

@@ -38,3 +38,4 @@ export type {
   ValueDefinition,
   WriteOptions,
 } from './port.ts';
+export { containsChangesOf } from './taken-over.ts';

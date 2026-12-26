@@ -64,7 +64,8 @@ export interface ChangeToJudge {
   readonly binary: readonly string[];
   /**
    * The folders the change may touch, each written like `src/`: what the manifest of the
-   * repository maps to the system.
+   * repository maps to the system. None when the whole repository holds development objects,
+   * as with a starting folder `/`: then every file may be touched that governs nothing.
    */
   readonly folders: readonly string[];
   /**
@@ -143,16 +144,19 @@ export function judgeChange(input: ChangeToJudge): string[] {
   }
   const folders = input.folders.map((folder) => (folder.endsWith('/') ? folder : `${folder}/`));
   const only = input.only;
+  const everywhere = folders.length === 0;
   const outside = plain.filter(
     (path) =>
       !isGoverningPath(path) &&
-      (only ? !only.includes(path) : !folders.some((folder) => path.startsWith(folder))),
+      (only
+        ? !only.includes(path)
+        : !everywhere && !folders.some((folder) => path.startsWith(folder))),
   );
   if (outside.length > 0) {
     problems.push(
       only
         ? `The change touches other files than the step writes (${only.join(', ')}): ${some(outside)}.`
-        : `The change touches files outside the folders of the repository that hold development objects (${folders.join(', ') || 'none'}): ${some(outside)}.`,
+        : `The change touches files outside the folders of the repository that hold development objects (${folders.join(', ')}): ${some(outside)}.`,
     );
   }
   if (input.changes.length > limits.files) {

@@ -25,6 +25,7 @@ import {
 import cds from '@sap/cds';
 import { recordAuditEvent } from '../audit/audit-store.ts';
 import { workItemPort } from '../ports.ts';
+import { expectAppearance, expectWrite, withdrawExpectation } from '../reading/expected-writes.ts';
 
 const FEATURES = 'ecf.RunFeatures';
 const ARTIFACTS = 'ecf.Artifacts';
@@ -189,6 +190,8 @@ export class FeatureExecutor implements StepExecutor {
     const marker = featureMarker(ref.id);
     const own = await port.featureMarked(marker);
     if (own) {
+      // Created by ECF, by a delivery of this step that did not get to note it.
+      await cds.tx(() => expectAppearance({ kind: 'feature', id: own.id }));
       await writer.assignFeature(ref, own.id);
       await keep(request.run.id, own, 'created', by, request.stage);
       return done({ ...own, origin: 'created' });
@@ -217,6 +220,8 @@ export class FeatureExecutor implements StepExecutor {
       marker,
       links,
     });
+    // The reader will see a new feature. It is ECF's own, and starts nothing (CALM-08).
+    await cds.tx(() => expectAppearance({ kind: 'feature', id: created.id }));
     await writer.assignFeature(ref, created.id);
     await keep(request.run.id, created, 'created', by, request.stage);
     return done({ ...created, origin: 'created' });
@@ -280,11 +285,26 @@ export async function startImplementationOfRun(
   const feature = await featureOfRun(runId);
   const writer = workItemPort()?.writer;
   if (!feature || !writer) return undefined;
+  // The reader will see the status as a change. It is ECF's own, and starts nothing (CALM-08).
+  const status = writer.implementationStatus;
+  const expected =
+    status === undefined
+      ? undefined
+      : await cds.tx(() => expectWrite({ kind: 'feature', id: feature.feature }, 'status', status));
   let outcome: Awaited<ReturnType<typeof writer.startImplementation>>;
+  let answered = true;
   try {
     outcome = await writer.startImplementation(feature.feature);
   } catch (error) {
+    // Without an answer the status may be set all the same: the note of it stays.
+    answered = false;
     outcome = { refused: (error as Error).message };
+  }
+  if (expected !== undefined && answered && outcome !== 'set') {
+    // Not written: a person who sets this status next did it themselves.
+    await cds
+      .tx(() => withdrawExpectation(expected))
+      .catch((error) => LOG.warn('an expected write could not be taken back', error));
   }
   if (outcome === 'already') return undefined;
   if (outcome === 'set') {

@@ -14,7 +14,8 @@ export const editorTheme = (): string => (/dark|hcb/.test(Theming.getTheme()) ? 
  * the language of CDS, and the theme following the theme of the page.
  */
 export function editorOf(): Promise<typeof Monaco> {
-  loaded ??= (async () => {
+  if (loaded) return loaded;
+  const loading = (async () => {
     const folder = new URL(sap.ui.require.toUrl('ecf/ui/editor'), document.baseURI).href;
     const { monaco, useWorkerAt } = await loadEditor(`${folder}/editor.js`);
     if (!document.querySelector('link[data-ecf-editor]')) {
@@ -29,5 +30,10 @@ export function editorOf(): Promise<typeof Monaco> {
     Theming.attachApplied(() => monaco.editor.setTheme(editorTheme()));
     return monaco;
   })();
-  return loaded;
+  loaded = loading;
+  // A load that failed is not kept: the next page that shows code tries again.
+  loading.catch(() => {
+    if (loaded === loading) loaded = undefined;
+  });
+  return loading;
 }

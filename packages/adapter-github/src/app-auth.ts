@@ -52,6 +52,8 @@ export class AppAuth {
   private own: Held | undefined;
   private readonly installations = new Map<string, Promise<number>>();
   private readonly tokens = new Map<string, Promise<Held>>();
+  /** Tokens of a whole installation that only read what it holds, by its id. */
+  private readonly listing = new Map<number, Promise<Held>>();
 
   /**
    * @param appId The client id or the App id of the App.
@@ -140,7 +142,62 @@ export class AppAuth {
     }
   }
 
-  private async ask(repository: string, scope: Scope): Promise<Held> {
+  /**
+   * Another token for the same work, after GitHub did not take one: the App was installed anew
+   * or lost a permission, and the token ECF kept died with that. The installation is looked up
+   * again as well, because a new one has a new id.
+   *
+   * @param refused The token GitHub did not take. One that was replaced meanwhile is left.
+   */
+  async renewed(repository: string, scope: Scope, refused: string): Promise<string> {
+    const key = `${repository} ${scope}`;
+    const held = await this.tokens.get(key)?.catch(() => undefined);
+    if (held === undefined || held.token === refused) {
+      this.tokens.delete(key);
+      this.installations.delete(repository);
+    }
+    return this.token(repository, scope);
+  }
+
+  /** The installations of the App, by their ids: one per organisation or account it is installed in. */
+  async installationIds(): Promise<number[]> {
+    const { entries } = await this.api.list<{ id?: unknown }>(path('app', 'installations'), {
+      token: this.appToken(),
+    });
+    return entries.map((entry) => entry?.id).filter((id): id is number => typeof id === 'number');
+  }
+
+  /**
+   * A token of a whole installation that reads nothing but what the installation holds: its
+   * repositories by name, and what GitHub tells everyone. For a list a person chooses from.
+   */
+  async listingToken(installation: number): Promise<string> {
+    const held = this.listing.get(installation);
+    if (held) {
+      const current = await held.catch(() => undefined);
+      if (current && current.until - RENEW_BEFORE_MS > this.now()) return current.token;
+    }
+    const asked = this.api
+      .json<{ token: string; expires_at: string }>(
+        path('app', 'installations', installation, 'access_tokens'),
+        {
+          method: 'POST',
+          token: this.appToken(),
+          body: { permissions: { metadata: 'read' } },
+          unpaced: true,
+        },
+      )
+      .then(({ body }) => ({ token: body.token, until: Date.parse(body.expires_at) }));
+    this.listing.set(installation, asked);
+    try {
+      return (await asked).token;
+    } catch (error) {
+      if (this.listing.get(installation) === asked) this.listing.delete(installation);
+      throw error;
+    }
+  }
+
+  private async ask(repository: string, scope: Scope, again = true): Promise<Held> {
     const installation = await this.installation(repository);
     const name = repository.split('/')[1] ?? '';
     try {
@@ -156,6 +213,12 @@ export class AppAuth {
       );
       return { token: body.token, until: Date.parse(body.expires_at) };
     } catch (error) {
+      // The installation ECF remembers is gone: the App was removed and installed anew, which
+      // gives it another id. Looked up again, once.
+      if (error instanceof GitHubError && error.status === 404 && again) {
+        this.installations.delete(repository);
+        return this.ask(repository, scope, false);
+      }
       if (error instanceof GitHubError && error.status === 422) {
         throw new Error(
           `The GitHub App of ECF lacks a permission on ${repository}: ${Object.entries(

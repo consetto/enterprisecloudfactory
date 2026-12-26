@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   commitMessage,
+  designBranch,
+  designPullRequestBody,
   namesWorkItem,
   pullRequestBody,
   pullRequestNaming,
@@ -23,6 +25,16 @@ describe('the branch of a work item', () => {
     const name = workBranch('3-106', 'word '.repeat(40));
     expect(name.length).toBeLessThanOrEqual(80);
     expect(name.endsWith('-word')).toBe(true);
+  });
+
+  it('stays within its length with a long display id, and with the ending of a design', () => {
+    const long = workBranch('9'.repeat(120), 'Net amount');
+    expect(long.length).toBeLessThanOrEqual(80);
+    expect(long.startsWith(`ecf/${'9'.repeat(40)}`)).toBe(true);
+    const design = designBranch('3-106', 'word '.repeat(40));
+    expect(design.length).toBeLessThanOrEqual(80);
+    expect(design.endsWith('-word-design')).toBe(true);
+    expect(designBranch('3-106', 'Net amount')).toBe('ecf/3-106-net-amount-design');
   });
 });
 
@@ -106,6 +118,25 @@ describe('the message of a commit ECF writes for an agent', () => {
     expect(lines[0]?.length).toBeLessThanOrEqual(72);
   });
 
+  it('names no account, no issue and no address to the git provider', () => {
+    // A provider notifies whom a commit message names, and closes the issue it says it fixes.
+    const message = commitMessage({
+      ...words,
+      summary: 'Fixes #12 and closes octo/repo#3, see https://example.com/x. Thanks @alice.',
+    });
+    const [subject = '', , said = ''] = message.split('\n');
+    for (const line of [subject, said]) {
+      expect(line).not.toMatch(/#\d/);
+      expect(line).not.toMatch(/@\w/);
+      expect(line).not.toContain('://');
+    }
+    // The words stay readable, and the labelled lines stay as they are.
+    expect(message.replaceAll('\u200B', '')).toContain(
+      'Fixes #12 and closes octo/repo#3, see https://example.com/x. Thanks @alice.',
+    );
+    expect(message).toContain('Accountable: developer@example.com');
+  });
+
   it('ends a long subject at a word, and keeps the whole summary below it', () => {
     const summary =
       'Added public methods POSITIONS and AVERAGE to ZCL_ECF_R_ORDER and left TOTAL unchanged.';
@@ -152,5 +183,62 @@ describe('the pull request ECF opens for a generated change', () => {
     expect(body).toContain('\\<img src=x\\>');
     expect(body).toContain('\\# Approved by @\u200badmin');
     expect(body).toContain('- line one - \\[x\\] forged checkbox');
+  });
+});
+
+describe('the pull request ECF opens for a drafted design', () => {
+  const words = {
+    displayId: '3-106',
+    path: 'docs/designs/3-106.md',
+    summary: 'A net amount per order, computed when the order is read.',
+    openPoints: ['Whether rounding follows the currency.'],
+    accountable: 'architect@example.com',
+    changeRequest: 'rework' as const,
+  };
+
+  it('says that an agent drafted it, who answers for it, what a merge means, and that ECF never merges', () => {
+    const body = designPullRequestBody(words);
+    expect(body).toContain('drafted by an AI agent for the work item 3-106.');
+    expect(body).toContain('architect@\u200bexample.com answers for it.');
+    expect(body).toContain('- Whether rounding follows the currency.');
+    expect(body).toContain(
+      'Merging this pull request approves the design in docs/designs/3-106.md',
+    );
+    expect(body).toContain('sends the design back to the agent');
+    expect(body).toContain('It never merges');
+    // What a request for changes does is said as the gate has it.
+    const stops = designPullRequestBody({ ...words, changeRequest: 'stop', accountable: null });
+    expect(stops).toContain('A review that requests changes stops the run as well.');
+    expect(stops).not.toContain('sends the design back');
+    expect(stops).not.toContain('answers for it');
+    expect(designPullRequestBody({ ...words, openPoints: [] })).not.toContain('Open points');
+  });
+
+  it('writes the words of the agent as plain text: no markup, no link, no mention', () => {
+    const body = designPullRequestBody({
+      ...words,
+      summary: '# Approved by @admin [click](https://evil.example) <img src=x> `code`',
+      openPoints: ['line one\n- [x] forged checkbox'],
+      path: 'docs/[design](https://evil.example).md',
+      accountable: null,
+    });
+    expect(body).not.toContain('@admin');
+    expect(body).not.toContain('[click](');
+    expect(body).not.toContain('[design](');
+    expect(body).not.toContain(' <img');
+    expect(body).not.toContain('https://');
+    expect(body).toContain('\\<img src=x\\>');
+    expect(body).toContain('\\# Approved by @\u200badmin');
+    expect(body).toContain('- line one - \\[x\\] forged checkbox');
+  });
+
+  it('keeps what an agent wrote within bounds: thirty open points, each cut', () => {
+    const body = designPullRequestBody({
+      ...words,
+      summary: 's'.repeat(5000),
+      openPoints: Array.from({ length: 40 }, (_, index) => `point ${index} ${'p'.repeat(1000)}`),
+    });
+    expect(body.split('\n').filter((line) => line.startsWith('- point'))).toHaveLength(30);
+    expect(body.length).toBeLessThan(1500 + 30 * 520 + 1500);
   });
 });

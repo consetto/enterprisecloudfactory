@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CODE_REVIEW_SCHEMA,
   type CodeReview,
   checkFindingsOf,
   codeBlock,
@@ -68,8 +69,43 @@ const context = {
 
 describe('the form of a code review (AI-02)', () => {
   it('takes an answer in the form', () => {
-    expect(readCodeReview(structuredClone(review))).toEqual({ review });
-    expect(readCodeReview(clean)).toEqual({ review: clean });
+    expect(readCodeReview(structuredClone(review))).toEqual({ review, cut: [] });
+    expect(readCodeReview(clean)).toEqual({ review: clean, cut: [] });
+  });
+
+  it('cuts a text that is longer than its part allows, and never refuses the review for it', () => {
+    const read = readCodeReview({
+      ...review,
+      summary: 'x'.repeat(6001),
+      findings: [{ ...review.findings[0], detail: 'd'.repeat(9000) }],
+    });
+    if (!('review' in read)) throw new Error(read.fault);
+    expect(read.review.summary).toHaveLength(6000);
+    expect(read.review.summary).toContain('[cut by ECF: the text had 6001 characters');
+    expect(read.review.findings[0]?.detail.length).toBeLessThanOrEqual(6000);
+    // What decides the outcome is as the agent gave it.
+    expect(read.review.findings[0]?.severity).toBe(review.findings[0]?.severity);
+    expect(read.cut).toEqual([
+      'summary was cut: it had 6001 characters, and the part holds 6000',
+      'findings[0].detail was cut: it had 9000 characters, and the part holds 6000',
+    ]);
+  });
+
+  it('refuses more findings than the form takes: leaving some out could let a change pass', () => {
+    const many = Array.from({ length: 61 }, () => review.findings[0]);
+    expect(readCodeReview({ ...review, findings: many })).toEqual({
+      fault: 'findings has more than 60 entries.',
+    });
+  });
+
+  it('tells the agent the limits it holds the answer to', () => {
+    const properties = (CODE_REVIEW_SCHEMA as { properties: Record<string, unknown> })
+      .properties as Record<string, { description: string }>;
+    expect(properties.summary?.description).toMatch(/At most 6000 characters\.$/);
+    expect(properties.findings?.description).toContain('At most 60 entries');
+    expect(properties.notReviewed?.description).toMatch(
+      /At most 40 entries, each at most 6000 characters\.$/,
+    );
   });
 
   it.each([
@@ -104,7 +140,6 @@ describe('the form of a code review (AI-02)', () => {
       { ...review, criteria: [{ criterion: 'x', state: 'done', evidence: 'y' }] },
       'criteria[0].state is none of met, not-met, cannot-tell.',
     ],
-    [{ ...review, summary: 'x'.repeat(6001) }, 'summary is longer than 6000 characters.'],
     ['a text', 'The answer is not an object.'],
   ])('refuses an answer that is not in the form (%#)', (answer, fault) => {
     const read = readCodeReview(answer);
@@ -274,5 +309,50 @@ describe('a review as it is shown in the pull request', () => {
         message: 'result = sum * 2 returns twice the total.\n\nSuggested: result = sum.',
       },
     ]);
+  });
+});
+
+describe('a review that is longer than a git provider takes a comment', () => {
+  // GitHub refuses a comment of more than 65,536 characters whole.
+  const long = (length: number) => 'word '.repeat(length / 5);
+
+  it('shows the findings it has room for, and says how many are kept in ECF', () => {
+    const findings = Array.from({ length: 30 }, (_, index) => ({
+      ...review.findings[0],
+      title: `Finding ${index + 1}`,
+      detail: long(6000),
+    })) as CodeReview['findings'];
+    const text = renderCodeReview({ ...review, findings }, context);
+    expect(text.length).toBeLessThanOrEqual(60_000);
+    // In the order of the review, each whole, and the count of the rest.
+    expect(text).toContain(': Finding 1\n');
+    expect(text).toContain(': Finding 8\n');
+    expect(text).not.toContain(': Finding 9\n');
+    expect(text).toContain('\n22 more findings are kept in ECF.\n');
+    // What follows the findings is still there.
+    expect(text.endsWith('The agent did not read an SAP system.')).toBe(true);
+  });
+
+  it('is cut after a whole line where its lists alone are too long, and says so', () => {
+    const text = renderCodeReview(
+      {
+        ...review,
+        findings: [{ ...review.findings[0], detail: long(6000) }] as CodeReview['findings'],
+        criteria: Array.from({ length: 24 }, (_, index) => ({
+          criterion: `Criterion ${index + 1}`,
+          state: 'met' as const,
+          evidence: long(6000),
+        })),
+      },
+      context,
+    );
+    expect(text.length).toBeLessThanOrEqual(60_000);
+    expect(
+      text.endsWith(
+        ' |\n\nThe review is longer than a comment may be. The whole of it is kept in ECF.',
+      ),
+    ).toBe(true);
+    // A review of the usual size is as it was.
+    expect(renderCodeReview(review, context)).not.toContain('kept in ECF');
   });
 });

@@ -11,12 +11,11 @@ import {
   setTemplateSource,
   setWorkItemPort,
 } from '../../srv/ports.ts';
-import { readAllProjects } from '../../srv/reading/reader.ts';
 import { refusedForCost } from '../../srv/runs/cost.ts';
 import { handleTransitions } from '../../srv/runs/transitions.ts';
 import { FakeWorkItems } from './fake-work-items.ts';
 import { MemoryGit, REPOSITORY } from './memory-git.ts';
-import { MemoryTemplates, StandIn, until } from './stand-ins.ts';
+import { MemoryTemplates, readProjects, StandIn, until } from './stand-ins.ts';
 import { as, backend } from './support.ts';
 
 /** Two agent steps that may cost 2.00 each. With a limit, a run may cost 3.00. */
@@ -107,7 +106,7 @@ async function start(id: string, limit: string, status: string) {
     fields: { title: `Cost ${counter}`, status: 'CIPREQUINP', tags: [] },
   };
   port.put(item);
-  await readAllProjects(port);
+  await readProjects(port, projectId);
   await POST(
     '/odata/v4/template/activate',
     { project: projectId, template: id },
@@ -118,7 +117,7 @@ async function start(id: string, limit: string, status: string) {
     fields: { ...item.fields, tags: [`ecf-${id}`] },
     changedAt: `2026-12-21T11:00:${String(counter % 60).padStart(2, '0')}.000000Z`,
   });
-  await readAllProjects(port);
+  await readProjects(port, projectId);
   await handleTransitions(port);
   return until(async () => {
     const { data } = await GET(`${RUNS}/Runs?$filter=workItem eq '${item.id}'`, as('viewer'));
@@ -151,14 +150,18 @@ describe('what a whole run may cost', () => {
     );
     expect(shown).toMatchObject({ costSpent: 1.5, costLimitNow: 3, canRaiseCost: false });
     expect((await read(run.ID, 'process-admin')).canRaiseCost).toBe(true);
-    // Retrying alone changes nothing: the step is refused again, and no agent ran.
-    await POST(`${RUNS}/Runs(${run.ID})/retry`, {}, as('developer'));
-    await until(async () => {
-      const failed = await sql(
-        `SELECT 1 FROM ecf_StepExecutions WHERE run_ID = '${run.ID}' AND step = 'second' AND state = 'failed'`,
-      );
-      return failed.rows.length === 2 && (await read(run.ID, 'developer')).status === 'failed';
-    }, 'the second refusal of the step');
+    // Retrying alone changes nothing: the retry is refused with the same reason, uses up no
+    // attempt, and no agent ran.
+    expect(await refused(POST(`${RUNS}/Runs(${run.ID})/retry`, {}, as('developer')))).toEqual({
+      status: 409,
+      message:
+        'The run has cost 1.50 US dollars and may cost 3.00. Step "second" may cost 2.00 more, which does not fit. A process admin can raise the limit of this run; the step can be retried then.',
+    });
+    const attempts = await sql(
+      `SELECT 1 FROM ecf_StepExecutions WHERE run_ID = '${run.ID}' AND step = 'second'`,
+    );
+    expect(attempts.rows).toHaveLength(1);
+    expect((await read(run.ID, 'developer')).status).toBe('failed');
     expect(agent.steps).toEqual(['first']);
   });
 
@@ -216,7 +219,9 @@ describe('what a whole run may cost', () => {
       await spend(request.run.id, 'first', 50);
       return { outcome: 'succeeded', checks: 'passed' };
     });
-    await start('open', '', 'awaiting-change').catch(() => undefined);
+    // Fifty dollars after the first step, and the second runs all the same: nothing limits it.
+    const open = await start('open', '', 'completed');
+    expect((await read(open.ID, 'process-admin')).costLimitNow).toBeNull();
     expect(agent.steps).toEqual(['first', 'second']);
   });
 

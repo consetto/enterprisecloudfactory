@@ -4,6 +4,7 @@ import {
   type KnowledgeDocument,
   type LinkedFeature,
   type NewFeature,
+  type PortFailure,
   type WebLink,
   type WorkItem,
   type WorkItemDetail,
@@ -122,6 +123,7 @@ export class FakeWorkItems implements WorkItemPort {
       feature.tasks.push(task.id);
       this.written.push({ what: 'feature assigned', workItem: task.id, value: featureId });
     },
+    implementationStatus: 'IN_REALIZATION',
     startImplementation: async (featureId) => {
       const feature = this.features.get(featureId);
       if (!feature) throw new Error(`There is no feature ${featureId}.`);
@@ -188,6 +190,11 @@ export class FakeWorkItems implements WorkItemPort {
     return this.projects.get(projectId);
   }
 
+  async listProjects() {
+    if (this.failure) throw this.failure;
+    return [...this.projects.values()].sort((a, b) => a.name.localeCompare(b.name, 'en'));
+  }
+
   /** The team of each project, as the system would give it. */
   teams = new Map<string, string[]>();
   /** Makes the reading of teams fail. */
@@ -210,6 +217,19 @@ export class FakeWorkItems implements WorkItemPort {
     const meanwhile = this.meanwhile;
     this.meanwhile = undefined;
     await meanwhile?.();
-    return { items, complete: this.complete };
+    return {
+      items,
+      complete: this.complete,
+      ...(this.unreadable.length > 0 ? { unreadable: this.unreadable } : {}),
+    };
+  }
+
+  /** Work items the system returns and the adapter cannot read: what a read says of them. */
+  unreadable: string[] = [];
+  /** What the adapter knows of an error, where a test plays one that it knows. */
+  explain: ((error: unknown) => PortFailure | undefined) | undefined;
+
+  failureOf(error: unknown): PortFailure | undefined {
+    return this.explain?.(error);
   }
 }

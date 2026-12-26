@@ -1,20 +1,37 @@
 /**
  * What the views of the UI need of a run beyond what the database holds (requirements UI-05,
- * UI-07, UI-08; architecture, section 7.16): the title of its work item, the address of the work
- * item in Cloud ALM, what exactly it waits for, what the person who asks may do with it, and
- * whether it waits for that person.
+ * UI-07, UI-08; architecture, section 7.16): the address of the work item in Cloud ALM, what
+ * exactly it waits for, what the person who asks may do with it, and whether it waits for that
+ * person. The title of the work item is a column of the view: lists search and sort by it.
  */
 import { ROLE_NAMES } from '@ecf/core';
 import cds from '@sap/cds';
 import { costLimitOf, costOfRuns } from '../runs/cost.ts';
 import { templateOfRevision } from '../templates/templates.ts';
-import { inProject, inProjects, projectScope, type Token } from './settings.ts';
+import { inProject, inProjects, projectScope, refuseFiltersBy, type Token } from './settings.ts';
 
-const STATES = 'ecf.WorkItemStates';
 const STEPS = 'ecf.StepExecutions';
 const STAGES = 'ecf.StageInstances';
 const LINKS = 'ecf.RunPullRequests';
 const PAST = 'ecf.RunPullRequestsPast';
+
+/** What is filled for each read and is in no table: no list is filtered by it. */
+const FILLED = [
+  'detail',
+  'dueAt',
+  'workItemUrl',
+  'canPause',
+  'canResume',
+  'canCancel',
+  'canRetry',
+  'canStartStage',
+  'canAttach',
+  'canName',
+  'hasChange',
+  'costSpent',
+  'costLimitNow',
+  'canRaiseCost',
+];
 
 /** What a read must return so that the rest can be filled, whatever the caller selected. */
 const NEEDED = [
@@ -135,21 +152,141 @@ export async function overviewFor(
   const count = async (where: Token[]): Promise<number> => {
     const query = cds.ql.SELECT.one.from('RunService.Runs').columns('count(*) as n');
     (query as unknown as { SELECT: { where: Token[] } }).SELECT.where = inProjects(where, projects);
-    const row = (await cds.tx(() => query)) as { n?: number | string } | undefined;
+    // In the transaction of the request, as all numbers of the home page are: one connection
+    // of the database serves them, one after the other, not one each.
+    const row = (await query) as { n?: number | string } | undefined;
     return Number(row?.n ?? 0);
   };
   const waiting: Token[] = [{ ref: ['waiting'] }, '=', { val: true }];
-  const [forMe, all, active, failed] = await Promise.all([
-    count([...waiting, 'and', forPerson(user)]),
-    count(waiting),
-    count([{ ref: ['status'] }, 'not', 'in', { list: ENDED.map((val) => ({ val })) }]),
-    count([{ ref: ['status'] }, '=', { val: 'failed' }]),
+  const forMe = await count([...waiting, 'and', forPerson(user)]);
+  const all = await count(waiting);
+  const active = await count([
+    { ref: ['status'] },
+    'not',
+    'in',
+    { list: ENDED.map((val) => ({ val })) },
   ]);
+  const failed = await count([{ ref: ['status'] }, '=', { val: 'failed' }]);
   return { forMe, waiting: all, active, failed };
+}
+
+/**
+ * The fixed lists the dialogs and filters of the UI offer in place of a code to type. They are
+ * in no table. The states of a run are the words of the views `Runs`, `Requirements` and
+ * `Features` (`statusText`, `ecfState`): a filter compares with exactly these.
+ */
+const FIXED: Record<string, Record<string, string>[]> = {
+  WorkItemKinds: [
+    { code: 'task', name: 'Requirement' },
+    { code: 'feature', name: 'Feature' },
+  ],
+  SystemRoles: [
+    { code: 'development', name: 'Development system' },
+    { code: 'sandbox', name: 'Sandbox' },
+  ],
+  RunStates: [
+    'Waits to be started',
+    'In work',
+    'Waits for approval',
+    'Waits for a change',
+    'Needs attention',
+    'Paused',
+    'Done',
+    'Stopped',
+  ].map((name) => ({ name })),
+};
+
+/** A part of a condition that is not a word like `and`: a column, a value, a function. */
+type Part = { ref?: string[]; val?: unknown; xpr?: Token[]; func?: string; args?: Token[] };
+
+/** What one side of a comparison stands for in a row of a fixed list. */
+function valueIn(row: Record<string, string>, side: Token | undefined): unknown {
+  if (side === undefined || typeof side === 'string') return undefined;
+  const token = side as Part;
+  if (token.ref) return row[String(token.ref.at(-1))];
+  if (token.func === 'tolower' || token.func === 'toupper') {
+    const inner = valueIn(row, token.args?.[0]);
+    if (typeof inner !== 'string') return inner;
+    return token.func === 'tolower' ? inner.toLowerCase() : inner.toUpperCase();
+  }
+  return token.val;
+}
+
+/**
+ * Whether a row of a fixed list matches a condition, as far as the value helps of the UI ask:
+ * comparisons and `contains`, `startswith`, `endswith`, joined by `and` and `or`. A condition
+ * of another kind counts as met, so that a list rather shows too much than nothing.
+ */
+function matches(row: Record<string, string>, where: readonly Token[]): boolean {
+  const alternatives: boolean[] = [];
+  let all = true;
+  for (let index = 0; index < where.length; index += 1) {
+    const word = where[index] as Token;
+    if (word === 'or') {
+      alternatives.push(all);
+      all = true;
+      continue;
+    }
+    if (typeof word === 'string') continue;
+    const token = word as Part;
+    let met = true;
+    if (token.xpr) met = matches(row, token.xpr);
+    else if (token.func && token.args) {
+      const [text, part] = token.args.map((argument) => valueIn(row, argument));
+      if (typeof text === 'string' && typeof part === 'string') {
+        if (token.func === 'contains') met = text.includes(part);
+        else if (token.func === 'startswith') met = text.startsWith(part);
+        else if (token.func === 'endswith') met = text.endsWith(part);
+      }
+    } else if (where[index + 1] === '=' || where[index + 1] === '!=') {
+      const equal = valueIn(row, word) === valueIn(row, where[index + 2] as Token);
+      met = (where[index + 1] === '=') === equal;
+      index += 2;
+    }
+    all = all && met;
+  }
+  return [...alternatives, all].some((alternative) => alternative);
 }
 
 /** Registers the reading of runs for the views on the run service. */
 export function registerRunViews(service: cds.ApplicationService): void {
+  for (const [entity, list] of Object.entries(FIXED)) {
+    service.on('READ', entity, (req) => {
+      type Select = {
+        SELECT?: {
+          from?: { ref?: (string | { where?: Token[] })[] };
+          where?: Token[];
+          search?: { val?: string }[];
+          one?: boolean;
+          count?: boolean;
+          limit?: { rows?: { val?: number }; offset?: { val?: number } };
+        };
+      };
+      const asked = (req.query as Select).SELECT ?? {};
+      const word = (asked.search ?? [])
+        .map((part) => part.val ?? '')
+        .join(' ')
+        .trim()
+        .toLowerCase();
+      // A row asked for by its key is named in the address, not in the condition.
+      const [named] = asked.from?.ref ?? [];
+      const key = typeof named === 'object' ? (named.where ?? []) : [];
+      const found = list.filter(
+        (row) =>
+          matches(row, key) &&
+          matches(row, asked.where ?? []) &&
+          (word === '' || Object.values(row).some((value) => value.toLowerCase().includes(word))),
+      );
+      if (asked.one) return found[0] ?? null;
+      const from = asked.limit?.offset?.val ?? 0;
+      const rows = found.slice(from, from + (asked.limit?.rows?.val ?? found.length));
+      // What a list counts is all that matches, not the part that is returned.
+      if (asked.count) Object.assign(rows, { $count: found.length });
+      return rows;
+    });
+  }
+
+  refuseFiltersBy(service, 'Runs', FILLED);
   service.before('READ', 'Runs', (req) => {
     type Select = { SELECT?: { where?: Token[]; columns?: Token[] } };
     const asked = (req.query as Select).SELECT;
@@ -190,10 +327,7 @@ export function registerRunViews(service: cds.ApplicationService): void {
     if (rows.length === 0) return;
     const { SELECT } = cds.ql;
     const ids = rows.map((row) => row.ID as string);
-    const [states, failed, stages, links, past] = (await Promise.all([
-      SELECT.from(STATES)
-        .columns('kind', 'ID', 'fields')
-        .where({ ID: { in: rows.map((row) => row.workItem ?? '') } }),
+    const [failed, stages, links, past] = (await Promise.all([
       SELECT.from(STEPS)
         .columns('run_ID', 'step', 'reason')
         .where({ run_ID: { in: ids }, state: 'failed' })
@@ -208,13 +342,11 @@ export function registerRunViews(service: cds.ApplicationService): void {
         .columns('run_ID')
         .where({ run_ID: { in: ids } }),
     ])) as [
-      { kind: string; ID: string; fields: string }[],
       { run_ID: string; step: string; reason: string | null }[],
       { run_ID: string; stage: string; round: number; gateDueAt: string | null }[],
       { run_ID: string; number: number; note: string | null }[],
       { run_ID: string }[],
     ];
-    const titles = first(states, (state) => `${state.kind}:${state.ID}`);
     const reasons = first(failed, (step) => step.run_ID);
     const linked = first(links, (link) => link.run_ID);
     const earlier = new Set(past.map((link) => link.run_ID));
@@ -224,17 +356,8 @@ export function registerRunViews(service: cds.ApplicationService): void {
     for (const row of rows) {
       const status = row.status ?? '';
       const ended = ENDED.includes(status);
-      const state = titles.get(`${row.kind}:${row.workItem}`);
-      let title: string | null = null;
-      try {
-        const fields = state ? (JSON.parse(state.fields) as { title?: unknown }) : {};
-        title = typeof fields.title === 'string' ? fields.title : null;
-      } catch {
-        title = null;
-      }
       const link = linked.get(row.ID as string);
       const reason = reasons.get(row.ID as string);
-      row.title = title;
       row.workItemUrl = row.workItem ? workItemUrl(row.kind ?? 'task', row.workItem) : null;
       row.detail =
         status === 'failed'

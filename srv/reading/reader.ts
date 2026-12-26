@@ -20,6 +20,7 @@ import {
   type FieldValue,
   laterTimestamp,
   normaliseFields,
+  type PortFailure,
   stateHash,
   timestampBefore,
   WORK_ITEM_KINDS,
@@ -85,6 +86,12 @@ const EXPECTED = 'ecf.ExpectedWrites';
 /** How far a read reaches back behind the newest change seen, in milliseconds. */
 export const DEFAULT_OVERLAP_MS = 120_000;
 
+/**
+ * How many projects are read at the same time. The request budget of the connection paces
+ * the requests whoever makes them; this bounds how long one slow project holds the others up.
+ */
+const PROJECTS_AT_ONCE = 3;
+
 const LOG = cds.log('reading');
 
 interface CursorRow {
@@ -135,6 +142,16 @@ export interface ReadResult {
   /** Whether the system's answer was everything that matched at one moment. */
   complete: boolean;
   error?: string;
+  /**
+   * Whether the failure is about the connection as a whole and not about this project: the
+   * other projects would meet it as well.
+   */
+  general?: boolean;
+  /**
+   * Work items the system returned and ECF could not read, each with its key and the reason.
+   * The others were stored; the position stays, so that these are asked for again.
+   */
+  unreadable?: readonly string[];
 }
 
 const chunks = <T>(list: readonly T[], size: number): T[][] =>
@@ -142,10 +159,17 @@ const chunks = <T>(list: readonly T[], size: number): T[][] =>
     list.slice(n * size, (n + 1) * size),
   );
 
+/** What the cursor says of work items that could not be read. No work item text. */
+const leftOut = (unreadable: readonly string[]) =>
+  `${unreadable.length} work item(s) of Cloud ALM could not be read and were left out; the others were stored. ${unreadable.join('; ')}`
+    .replace(/\s+/g, ' ')
+    .slice(0, 500);
+
 async function storeRead(
   cursor: CursorRow,
   items: readonly WorkItem[],
   complete: boolean,
+  unreadable: readonly string[] = [],
 ): Promise<Omit<ReadResult, 'projectId' | 'kind' | 'read' | 'complete'>> {
   const { SELECT, INSERT, UPDATE } = cds.ql;
   const { project_ID: projectId, kind } = cursor;
@@ -242,10 +266,12 @@ async function storeRead(
   }
 
   // An answer that was not everything at one moment may lack a work item that changed before the
-  // newest one in it. The position then stays where it was, and the next read asks again.
-  const changedUpTo = complete
-    ? (laterTimestamp(locked.changedUpTo ?? undefined, newest) ?? null)
-    : locked.changedUpTo;
+  // newest one in it. The position then stays where it was, and the next read asks again. So
+  // it does while a work item could not be read: it is asked for until it can be.
+  const changedUpTo =
+    complete && unreadable.length === 0
+      ? (laterTimestamp(locked.changedUpTo ?? undefined, newest) ?? null)
+      : locked.changedUpTo;
   await UPDATE.entity(CURSORS)
     .set({
       changedUpTo,
@@ -253,17 +279,24 @@ async function storeRead(
       revision: locked.revision + 1,
       lastAttemptAt: now,
       lastSuccessAt: now,
-      consecutiveFailures: 0,
-      lastError: null,
+      // A work item that is left out is shown where a failed read is shown, with its key:
+      // the read stored the others, and somebody has to look at this one.
+      consecutiveFailures: unreadable.length === 0 ? 0 : locked.consecutiveFailures + 1,
+      lastError: unreadable.length === 0 ? null : leftOut(unreadable),
     })
     .where(key);
   return { outcome: 'stored', changed, transitions, baseline };
 }
 
-/** A reason for the cursor row: short, and without anything a work item says. */
-function reason(error: unknown): string {
+/**
+ * A reason for the cursor row: short, without anything a work item says, and with what to do
+ * where the adapter of the work item system knows it.
+ */
+function failureOf(port: WorkItemPort | undefined, error: unknown): PortFailure {
+  const known = port?.failureOf?.(error);
+  if (known) return { text: known.text.replace(/\s+/g, ' ').slice(0, 500), general: known.general };
   const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-  return message.replace(/\s+/g, ' ').slice(0, 500);
+  return { text: message.replace(/\s+/g, ' ').slice(0, 500), general: false };
 }
 
 /**
@@ -292,11 +325,20 @@ export async function readWorkItems(
         ? undefined
         : timestampBefore(cursor.changedUpTo, options.overlapMs ?? DEFAULT_OVERLAP_MS);
 
-    const { items, complete } = await port.readChanged(kind, projectId, since);
-    const stored = await cds.tx(() => storeRead(cursor, items, complete));
-    return { ...result, ...stored, read: items.length, complete };
+    const { items, complete, unreadable = [] } = await port.readChanged(kind, projectId, since);
+    const stored = await cds.tx(() => storeRead(cursor, items, complete, unreadable));
+    if (unreadable.length > 0 && stored.outcome === 'stored') {
+      LOG.warn('work items could not be read and were left out', { projectId, kind, unreadable });
+    }
+    return {
+      ...result,
+      ...stored,
+      read: items.length,
+      complete,
+      ...(unreadable.length > 0 ? { unreadable } : {}),
+    };
   } catch (error) {
-    const text = reason(error);
+    const { text, general } = failureOf(port, error);
     LOG.error('reading work items failed', { projectId, kind, reason: text });
     try {
       await cds.tx(async () => {
@@ -313,13 +355,34 @@ export async function readWorkItems(
           .where(key);
       });
     } catch (second) {
-      LOG.error('the failed read could not be noted', { projectId, kind, reason: reason(second) });
+      LOG.error('the failed read could not be noted', {
+        projectId,
+        kind,
+        reason: failureOf(undefined, second).text,
+      });
     }
-    return { ...result, outcome: 'failed', complete: false, error: text };
+    return {
+      ...result,
+      outcome: 'failed',
+      complete: false,
+      error: text,
+      ...(general ? { general } : {}),
+    };
   }
 }
 
-/** Reads all kinds of work items of every active project, one after the other. */
+/**
+ * Reads all kinds of work items of every active project: a few projects at the same time,
+ * the kinds of one project one after the other.
+ *
+ * A failure that is not about one project ends the cycle: with no connection, or a sign-in
+ * that is refused, every further read would wait for the same failure, each for its whole
+ * time limit, and the next cycle would start before this one ended. The projects that were
+ * not read are read by the next cycle; their positions did not move.
+ *
+ * @returns What each read did, in the order of the projects. Reads that were left out are
+ *   not among them.
+ */
 export async function readAllProjects(
   port: WorkItemPort,
   options: ReadOptions = {},
@@ -327,11 +390,35 @@ export async function readAllProjects(
   const projects = (await cds.tx(() =>
     cds.ql.SELECT.from(PROJECTS).columns('ID').where({ active: true }).orderBy('ID'),
   )) as { ID: string }[];
-  const results: ReadResult[] = [];
-  for (const project of projects) {
-    for (const kind of WORK_ITEM_KINDS) {
-      results.push(await readWorkItems(port, project.ID, kind, options));
+  const results: ReadResult[][] = projects.map(() => []);
+  let next = 0;
+  let ended: string | undefined;
+  const readNext = async () => {
+    while (ended === undefined && next < projects.length) {
+      const index = next;
+      next += 1;
+      for (const kind of WORK_ITEM_KINDS) {
+        if (ended !== undefined) break;
+        const result = await readWorkItems(
+          port,
+          (projects[index] as { ID: string }).ID,
+          kind,
+          options,
+        );
+        results[index]?.push(result);
+        if (result.general) ended = result.error ?? '';
+      }
     }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(PROJECTS_AT_ONCE, projects.length) }, () => readNext()),
+  );
+  const read = results.flat();
+  if (ended !== undefined) {
+    LOG.warn('the reading of the projects ended early: the failure is not about one project', {
+      reason: ended,
+      notRead: projects.length * WORK_ITEM_KINDS.length - read.length,
+    });
   }
-  return results;
+  return read;
 }

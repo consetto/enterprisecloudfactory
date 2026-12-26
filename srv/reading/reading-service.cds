@@ -86,6 +86,51 @@ service AdminService {
 
   /** Connects a Cloud ALM project by its id. Its work items are read from then on. */
   action connectProject(projectId : String(36) not null) returns Projects;
+
+  /**
+   * The projects Cloud ALM shows to ECF, by name, for the person who chooses one to connect,
+   * each with whether it is connected already. Fails with a sentence when Cloud ALM cannot
+   * be asked: the id of a project can still be typed then.
+   */
+  function cloudAlmProjects() returns many CloudAlmProject;
+
+  /**
+   * The repositories ECF can work with at the git provider, by name, for the person who
+   * chooses the one of a project. `complete` says whether these are all.
+   */
+  function repositories() returns RepositoryChoice;
+
+  /** The branches of a repository, by name, for the person who chooses where pull requests go. */
+  function branches(repository : String(200) not null) returns BranchChoice;
+}
+
+/** A project of Cloud ALM that can be connected. */
+type CloudAlmProject {
+  id        : String(36);
+  name      : String(255);
+  /** Whether ECF reads its work items already. */
+  connected : Boolean;
+}
+
+/** The repositories a person chooses from. */
+type RepositoryChoice {
+  repositories : many {
+    name          : String(200);
+    defaultBranch : String(200);
+    private       : Boolean;
+  };
+  /** Whether these are all: a provider is not asked for more than some hundreds. */
+  complete     : Boolean;
+}
+
+/** The branches a person chooses from. */
+type BranchChoice {
+  branches : many {
+    name      : String(200);
+    /** Whether the provider protects it in some way. */
+    protected : Boolean;
+  };
+  complete : Boolean;
 }
 
 /** One person and one project: where the reach comes from, and whether it holds. */

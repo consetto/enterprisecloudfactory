@@ -14,6 +14,7 @@ import type {
   PipelineRun,
   PullRequest,
   Review,
+  ReviewRemark,
 } from '@ecf/core';
 
 export const REPOSITORY = 'example/orders';
@@ -33,6 +34,13 @@ export class MemoryGit implements GitProviderPort {
   }
 
   skipped = new Map<string, { path: string; reason: string }[]>();
+  /** The commits whose comparison the provider does not list whole. */
+  partial = new Set<string>();
+  /**
+   * Where the branch of a commit left its target, where a test says so: for a branch that took
+   * in its target since it started. Every other commit left it at `BASE`.
+   */
+  mergeBases = new Map<string, string>();
   pulls = new Map<number, PullRequest>();
   /** The runs of pipelines ECF asked to end, in order. */
   cancelled: string[] = [];
@@ -43,7 +51,23 @@ export class MemoryGit implements GitProviderPort {
   private atOnce = 0;
   /** Who wrote the commits of a pull request, where a test says so; its author otherwise. */
   writersOf = new Map<number, GitAccount[]>();
+  /** How many commits of a pull request name no account, where a test says so. */
+  unattributed = new Map<number, number>();
   reviews = new Map<number, Review[]>();
+  /** The pull requests that have more reviews than the provider lists. */
+  reviewsCut = new Set<number>();
+  /**
+   * What the provider says about an account, by its id, where a test says so: `null` for an id
+   * it does not have. Any other id is a person whose name the provider does not tell, so that
+   * the name a test typed stays.
+   */
+  accounts = new Map<string, GitAccount | null>();
+  /** Makes asking about an account fail, as when the provider cannot be reached. */
+  accountFailure: Error | undefined;
+  /** The description of a pull request, where it was changed after it was opened. */
+  bodies = new Map<number, string>();
+  /** What reviewers wrote, by pull request. */
+  remarks = new Map<number, ReviewRemark[]>();
   checks: CheckReport[] = [];
   comments = new Map<string, { number: number; body: string }>();
   /** The pull requests ECF opened, with what it wrote into them. */
@@ -273,15 +297,47 @@ export class MemoryGit implements GitProviderPort {
         for (const file of this.skipped.get(head) ?? []) {
           files.push({ path: file.path, change: 'added' });
         }
-        return { mergeBase: BASE, ahead: 1, behind: 0, files, complete: true };
+        return {
+          mergeBase: this.mergeBases.get(head) ?? BASE,
+          ahead: 1,
+          behind: 0,
+          files,
+          complete: !this.partial.has(head),
+        };
       },
       pullRequest: async (number) => this.pulls.get(number) ?? null,
+      updatePullRequest: async (number, change) => {
+        const pull = this.pulls.get(number);
+        if (!pull) throw new Error(`There is no pull request ${number}.`);
+        if (change.body !== undefined) this.bodies.set(number, change.body);
+        return pull;
+      },
       reviews: async (number) => this.reviews.get(number) ?? [],
+      reviewsOf: async (number) => ({
+        reviews: this.reviews.get(number) ?? [],
+        complete: !this.reviewsCut.has(number),
+      }),
+      branches: async (options) => {
+        const all = [
+          { name: 'main', commit: BASE, protected: true },
+          ...[...this.branches].map(([branch, commit]) => ({
+            name: branch,
+            commit,
+            protected: false,
+          })),
+        ];
+        return {
+          branches: all.filter((branch) => branch.name.startsWith(options?.prefix ?? '')),
+          complete: true,
+        };
+      },
+      remarks: async (number) => ({ remarks: this.remarks.get(number) ?? [], complete: true }),
       writers: async (number) => {
         const pull = this.pulls.get(number);
         return {
           accounts: this.writersOf.get(number) ?? (pull ? [pull.author] : []),
           complete: true,
+          unattributed: this.unattributed.get(number) ?? 0,
         };
       },
       reportCheck: async (report) => {
@@ -321,6 +377,16 @@ export class MemoryGit implements GitProviderPort {
         };
       },
     });
+  }
+
+  async repositories() {
+    return { repositories: [await this.repository(REPOSITORY).info()], complete: true };
+  }
+
+  async account(id: string): Promise<GitAccount | null> {
+    if (this.accountFailure) throw this.accountFailure;
+    const said = this.accounts.get(id);
+    return said === undefined ? { id, login: '', kind: 'person' } : said;
   }
 
   delivery(): { accepted: false; reason: string } {

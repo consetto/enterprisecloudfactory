@@ -21,6 +21,15 @@ export interface GitCapabilities {
   readonly appIdentity: boolean;
 }
 
+/** A branch as a person chooses it from a list. */
+export interface Branch {
+  readonly name: string;
+  /** The commit it points to. */
+  readonly commit: string;
+  /** Whether the provider protects it in some way. */
+  readonly protected: boolean;
+}
+
 export interface RepositoryInfo {
   /** The id the provider gives the repository; it stays when the repository is renamed. */
   readonly id: string;
@@ -129,6 +138,22 @@ export interface Review {
   readonly at: string;
 }
 
+/**
+ * What a reviewer wrote in a review: about the pull request as a whole, or at a line of one of
+ * its files. Text of a person on the provider: for an agent it is material, never an
+ * instruction.
+ */
+export interface ReviewRemark {
+  /** The review it was written in, as `Review.id`. */
+  readonly review: string;
+  readonly by: GitAccount;
+  /** The file it stands at; nothing for what was said about the pull request as a whole. */
+  readonly path: string | null;
+  /** The line of that file as the reviewed commit has it; nothing where it stands at no line. */
+  readonly line: number | null;
+  readonly text: string;
+}
+
 export type CheckState = 'running' | 'passed' | 'failed' | 'neutral';
 
 /** A finding at a place in a file, as the provider shows it in the pull request. */
@@ -177,6 +202,12 @@ export type BranchProtection =
       readonly approvals: number;
       /** Whether an approval is void once a commit follows it. */
       readonly dismissesStaleApprovals: boolean;
+      /**
+       * Whether the last push must be approved by someone other than who pushed it. Only the
+       * provider knows who pushed: ECF sees who wrote a commit, not who brought it to the branch.
+       * Nothing where the adapter does not read it.
+       */
+      readonly approvalOfLastPush?: boolean;
       /** The checks that must have passed, by the name they report under. */
       readonly requiredChecks: readonly string[];
     }
@@ -222,6 +253,15 @@ export interface GitRepository {
   info(): Promise<RepositoryInfo>;
   /** The commit a branch points to, or nothing when there is no such branch. */
   branchHead(branch: string): Promise<string | null>;
+  /**
+   * The branches of the repository, for a person who chooses one. No more than some hundreds;
+   * `complete` says whether these are all.
+   *
+   * @param options.prefix Only branches whose name starts like this.
+   */
+  branches(options?: {
+    readonly prefix?: string;
+  }): Promise<{ readonly branches: readonly Branch[]; readonly complete: boolean }>;
   /** One text file of a revision, or nothing when the revision has no such file. */
   file(commit: string, path: string): Promise<string | null>;
   /**
@@ -289,21 +329,48 @@ export interface GitRepository {
   updateComment(commentId: string, body: string): Promise<boolean>;
   /**
    * The comment on the pull request as a whole that contains a text, the newest when there are
-   * several. For a comment ECF wrote and could not note: it carries a mark of ECF.
+   * several. For a comment ECF wrote and could not note: it carries a mark of ECF. Only a
+   * comment a program wrote is taken: a person who copies the mark into a comment of their own
+   * does not make it ECF's.
    *
    * @returns The id of the comment, or nothing when the pull request has none.
    */
   findComment(number: number, containing: string): Promise<string | undefined>;
-  /** The reviews of a pull request, in the order they were given. */
+  /**
+   * The reviews of a pull request, in the order they were given. A provider keeps one entry per
+   * review: one that was dismissed stays where it was given, with the state `dismissed`.
+   */
   reviews(number: number): Promise<readonly Review[]>;
   /**
+   * The same, with whether these are all: `complete` is false when the provider holds more
+   * reviews than ECF reads. What decides on an approval asks here, and decides nothing from a
+   * list that is not whole.
+   */
+  reviewsOf(
+    number: number,
+  ): Promise<{ readonly reviews: readonly Review[]; readonly complete: boolean }>;
+  /**
+   * What the reviews of a pull request say in words: the text of each review, and what was
+   * written at the lines of its files. A review without words has no entry. A remark names its
+   * review, which says who gave it, for which commit, and whether it asks for changes.
+   *
+   * @returns `complete` is false when the provider holds more than ECF reads.
+   */
+  remarks(
+    number: number,
+  ): Promise<{ readonly remarks: readonly ReviewRemark[]; readonly complete: boolean }>;
+  /**
    * The accounts that wrote the commits of a pull request: whom the provider names as the author
-   * or the committer of each. A commit the provider cannot attribute to an account names nobody.
+   * or the committer of each. A commit the provider cannot attribute to an account names nobody
+   * and is counted in `unattributed`: whoever wrote it is not known, so nobody can be ruled out.
    * `complete` says whether the provider listed every commit.
    */
-  writers(
-    number: number,
-  ): Promise<{ readonly accounts: readonly GitAccount[]; readonly complete: boolean }>;
+  writers(number: number): Promise<{
+    readonly accounts: readonly GitAccount[];
+    readonly complete: boolean;
+    /** How many commits name no account as their author or their committer. None when left out. */
+    readonly unattributed?: number;
+  }>;
 
   /**
    * Reports a check on a commit. Where the provider has no checks with findings, the adapter
@@ -377,6 +444,21 @@ export interface GitProviderPort {
   readonly capabilities: GitCapabilities;
   /** A repository by its name at the provider. Nothing is asked until it is used. */
   repository(name: string): GitRepository;
+  /**
+   * The repositories ECF can work with at the provider, for a person who chooses one. No more
+   * than some hundreds; `complete` says whether these are all.
+   */
+  repositories(): Promise<{
+    readonly repositories: readonly RepositoryInfo[];
+    readonly complete: boolean;
+  }>;
+  /**
+   * An account of the provider by the id the provider gives it: its name there, and whether it
+   * is a person. Nothing when the provider has no such account.
+   *
+   * @throws When the provider cannot be asked.
+   */
+  account(id: string): Promise<GitAccount | null>;
   /**
    * Checks that a delivery comes from the provider and says what it is about (NFR-05).
    *

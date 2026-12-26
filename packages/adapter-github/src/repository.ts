@@ -7,6 +7,7 @@
 
 import { createHash } from 'node:crypto';
 import type {
+  Branch,
   BranchProtection,
   ChangedFile,
   CheckFinding,
@@ -24,6 +25,7 @@ import type {
   PullRequest,
   RepositoryInfo,
   Review,
+  ReviewRemark,
   RevisionFiles,
 } from '@ecf/core';
 import { type Api, GitHubError, path, slashed } from './api.ts';
@@ -41,6 +43,13 @@ const COMPARED_FILES = 300;
 /** The longest summary and the longest description GitHub takes. */
 const SUMMARY_LENGTH = 65_000;
 const DESCRIPTION_LENGTH = 140;
+/** GitHub takes a comment of 65,536 characters at most. */
+const COMMENT_LENGTH = 65_000;
+const COMMENT_CUT = '\n\n…\n\nThe rest is left out here: GitHub takes no longer comment.';
+/** How many branches a list for a person holds at most. */
+const BRANCHES_LISTED = 300;
+/** How many pages of comments are read from the newest back, a hundred comments each. */
+const COMMENT_PAGES = 10;
 
 /** What a workflow run stored is fetched packed; more than this is refused before unpacking. */
 const MAX_PACKED_BYTES = 50 * 1024 * 1024;
@@ -67,12 +76,27 @@ const object = (row: Json | undefined | null, name: string): Json | null =>
   typeof row?.[name] === 'object' && row[name] !== null ? (row[name] as Json) : null;
 const list = (value: unknown): Json[] => (Array.isArray(value) ? (value as Json[]) : []);
 
-const accountOf = (user: Json | null): GitAccount => ({
+export const accountOf = (user: Json | null): GitAccount => ({
   id: String(user?.id ?? ''),
   login: text(user, 'login'),
   // Apps and bots have the type `Bot`. Only a `User` is a person.
   kind: text(user, 'type') === 'User' ? 'person' : 'program',
 });
+
+/** A repository as GitHub describes it, alone or in a list. */
+export const repositoryInfoOf = (row: Json, name = ''): RepositoryInfo => ({
+  id: String(row.id ?? ''),
+  name: text(row, 'full_name') || name,
+  defaultBranch: text(row, 'default_branch'),
+  private: row.private === true,
+  url: text(row, 'html_url'),
+});
+
+/** A comment within the length GitHub takes: one that is longer ends with a line that says so. */
+const fitting = (body: string): string =>
+  body.length <= COMMENT_LENGTH
+    ? body
+    : `${body.slice(0, COMMENT_LENGTH - COMMENT_CUT.length)}${COMMENT_CUT}`;
 
 function pullRequestOf(row: Json): PullRequest {
   const merged = text(row, 'merged_at');
@@ -130,7 +154,8 @@ export class GitHubRepository implements GitRepository {
 
   /** @throws When the name is not of the form `owner/name`. */
   constructor(api: Api, auth: AppAuth, name: string) {
-    if (!/^[\w.-]+\/[\w.-]+$/.test(name)) {
+    // A part of dots only would lead the address elsewhere than to a repository.
+    if (!/^[\w.-]+\/[\w.-]+$/.test(name) || name.split('/').some((part) => /^\.+$/.test(part))) {
       throw new Error(`"${name}" is no name of a repository at GitHub: owner/name is expected.`);
     }
     const [owner = '', repository = ''] = name.split('/');
@@ -141,17 +166,70 @@ export class GitHubRepository implements GitRepository {
   }
 
   private async call(scope: Scope) {
-    return { token: await this.auth.token(this.name, scope) };
+    return {
+      token: await this.auth.token(this.name, scope),
+      // A token GitHub no longer takes, as after the App was installed anew, is replaced once.
+      renew: (refused: string) => this.auth.renewed(this.name, scope, refused),
+    };
   }
 
   async info(): Promise<RepositoryInfo> {
     const { body } = await this.api.json<Json>(this.root, await this.call('read'));
+    return repositoryInfoOf(body, this.name);
+  }
+
+  async branches(
+    options: { readonly prefix?: string } = {},
+  ): Promise<{ readonly branches: readonly Branch[]; readonly complete: boolean }> {
+    const call = await this.call('read');
+    const prefix = options.prefix?.trim() ?? '';
+    if (prefix === '') {
+      const { entries, complete } = await this.api.list<Json>(
+        `${this.root}/branches`,
+        call,
+        BRANCHES_LISTED,
+      );
+      return {
+        branches: entries.slice(0, BRANCHES_LISTED).map((row) => ({
+          name: text(row, 'name'),
+          commit: text(object(row, 'commit'), 'sha'),
+          protected: row.protected === true,
+        })),
+        complete,
+      };
+    }
+    // No name of a branch has such a part, and in an address it would lead elsewhere.
+    if (prefix.split('/').some((part) => part === '.' || part === '..')) {
+      return { branches: [], complete: true };
+    }
+    // By the start of the name, so that a repository with very many branches is searched at
+    // GitHub. That list does not say which are protected; the protected ones are few.
+    const [refs, guarded] = await Promise.all([
+      this.api.list<Json>(
+        `${this.root}/git/matching-refs/heads/${slashed(prefix)}`,
+        call,
+        BRANCHES_LISTED,
+      ),
+      this.api.list<Json>(
+        `${this.root}/branches`,
+        { ...call, query: { protected: 'true' } },
+        BRANCHES_LISTED,
+      ),
+    ]);
+    const protectedNames = new Set(guarded.entries.map((row) => text(row, 'name')));
     return {
-      id: String(body.id ?? ''),
-      name: text(body, 'full_name') || this.name,
-      defaultBranch: text(body, 'default_branch'),
-      private: body.private === true,
-      url: text(body, 'html_url'),
+      branches: refs.entries
+        .slice(0, BRANCHES_LISTED)
+        .filter((row) => text(row, 'ref').startsWith('refs/heads/'))
+        .map((row) => {
+          const name = text(row, 'ref').slice('refs/heads/'.length);
+          return {
+            name,
+            commit: text(object(row, 'object'), 'sha'),
+            protected: protectedNames.has(name),
+          };
+        }),
+      complete: refs.complete,
     };
   }
 
@@ -220,12 +298,16 @@ export class GitHubRepository implements GitRepository {
     return { commit, files, skipped };
   }
 
-  private async download(commit: string): Promise<ArchiveFiles> {
-    const archive = await this.api.bytes(
-      `${this.root}/tarball/${encodeURIComponent(commit)}`,
-      await this.call('read'),
-    );
-    return readArchive(archive);
+  private download(commit: string): Promise<ArchiveFiles> {
+    // One revision at a time: an archive is held packed, unpacked and as text while it is
+    // read, and two large ones at once are more than an instance has.
+    return this.api.oneAtATime(async () => {
+      const archive = await this.api.bytes(
+        `${this.root}/tarball/${encodeURIComponent(commit)}`,
+        await this.call('read'),
+      );
+      return readArchive(archive);
+    });
   }
 
   async compare(base: string, head: string): Promise<Comparison> {
@@ -467,7 +549,7 @@ export class GitHubRepository implements GitRepository {
     const created = await this.api.json<Json>(`${this.root}/issues/${pullNumber}/comments`, {
       ...(await this.call('pullRequests')),
       method: 'POST',
-      body: { body },
+      body: { body: fitting(body) },
     });
     return String(created.body.id);
   }
@@ -476,26 +558,45 @@ export class GitHubRepository implements GitRepository {
     if (!/^\d+$/.test(commentId)) return false;
     const answer = await this.api.json(
       `${this.root}/issues/comments/${commentId}`,
-      { ...(await this.call('pullRequests')), method: 'PATCH', body: { body } },
+      { ...(await this.call('pullRequests')), method: 'PATCH', body: { body: fitting(body) } },
       [404],
     );
     return answer.status !== 404;
   }
 
   async findComment(pullNumber: number, containing: string): Promise<string | undefined> {
-    const { entries } = await this.api.list<Json>(
+    // GitHub lists the comments of a pull request oldest first only. Read from the end, so
+    // that the newest are found however many there are.
+    const pages = this.api.pagesFromEnd<Json>(
       `${this.root}/issues/${pullNumber}/comments`,
       await this.call('read'),
+      COMMENT_PAGES,
     );
-    const found = entries.filter(
-      (entry) => typeof entry.body === 'string' && entry.body.includes(containing),
-    );
-    const newest = found.at(-1);
-    return newest === undefined ? undefined : String(newest.id);
+    for await (const page of pages) {
+      for (let at = page.length - 1; at >= 0; at -= 1) {
+        const entry = page[at];
+        // Only what a program wrote: a person who copies the mark into a comment of their own
+        // would otherwise have ECF write its review there, and leave its own comment as it was.
+        if (
+          typeof entry?.body === 'string' &&
+          entry.body.includes(containing) &&
+          text(object(entry, 'user'), 'type') === 'Bot'
+        ) {
+          return String(entry.id);
+        }
+      }
+    }
+    return undefined;
   }
 
   async reviews(pullNumber: number): Promise<readonly Review[]> {
-    const { entries } = await this.api.list<Json>(
+    return (await this.reviewsOf(pullNumber)).reviews;
+  }
+
+  async reviewsOf(
+    pullNumber: number,
+  ): Promise<{ readonly reviews: readonly Review[]; readonly complete: boolean }> {
+    const { entries, complete } = await this.api.list<Json>(
       `${this.root}/pulls/${pullNumber}/reviews`,
       await this.call('read'),
     );
@@ -513,36 +614,103 @@ export class GitHubRepository implements GitRepository {
         at: text(entry, 'submitted_at'),
       });
     }
-    return reviews;
+    return { reviews, complete };
   }
 
-  async writers(
+  async remarks(
     pullNumber: number,
-  ): Promise<{ readonly accounts: readonly GitAccount[]; readonly complete: boolean }> {
+  ): Promise<{ readonly remarks: readonly ReviewRemark[]; readonly complete: boolean }> {
+    const call = await this.call('read');
+    const [reviews, atLines] = await Promise.all([
+      this.api.list<Json>(`${this.root}/pulls/${pullNumber}/reviews`, call),
+      this.api.list<Json>(`${this.root}/pulls/${pullNumber}/comments`, call),
+    ]);
+    const remarks: ReviewRemark[] = [];
+    for (const entry of reviews.entries) {
+      const user = object(entry, 'user');
+      const said = text(entry, 'body').trim();
+      // A review that is not submitted yet is not said; one without words says nothing here.
+      if (REVIEW_STATES[text(entry, 'state')] === undefined || user === null || said === '') {
+        continue;
+      }
+      remarks.push({
+        review: String(entry.id ?? ''),
+        by: accountOf(user),
+        path: null,
+        line: null,
+        text: said,
+      });
+    }
+    for (const entry of atLines.entries) {
+      const user = object(entry, 'user');
+      const said = text(entry, 'body').trim();
+      // What is written at a line belongs to a review, also where GitHub made one for it alone.
+      const review = entry.pull_request_review_id;
+      if (
+        user === null ||
+        said === '' ||
+        (typeof review !== 'number' && typeof review !== 'string')
+      ) {
+        continue;
+      }
+      // A line that a later commit moved or removed is named as the reviewed commit had it.
+      const line = typeof entry.line === 'number' ? entry.line : entry.original_line;
+      remarks.push({
+        review: String(review),
+        by: accountOf(user),
+        path: text(entry, 'path') || null,
+        line: typeof line === 'number' ? line : null,
+        text: said,
+      });
+    }
+    return { remarks, complete: reviews.complete && atLines.complete };
+  }
+
+  async writers(pullNumber: number): Promise<{
+    readonly accounts: readonly GitAccount[];
+    readonly complete: boolean;
+    readonly unattributed: number;
+  }> {
     const { entries, complete } = await this.api.list<Json>(
       `${this.root}/pulls/${pullNumber}/commits`,
       await this.call('read'),
       COMMITS_OF_PULL,
     );
     const accounts = new Map<string, GitAccount>();
+    let unattributed = 0;
     for (const entry of entries) {
+      let named = true;
       for (const user of [object(entry, 'author'), object(entry, 'committer')]) {
-        // A commit whose e-mail address belongs to no account names nobody here.
-        if (user === null) continue;
-        const account = accountOf(user);
-        if (account.id !== '') accounts.set(account.id, account);
+        // A commit whose e-mail address belongs to no account names nobody here: who wrote
+        // it, or brought it to the branch, is then not known.
+        const account = user === null ? undefined : accountOf(user);
+        if (account === undefined || account.id === '') named = false;
+        else accounts.set(account.id, account);
       }
+      if (!named) unattributed += 1;
     }
     // GitHub lists no more commits of a pull request than this, however many it has.
     return {
       accounts: [...accounts.values()],
       complete: complete && entries.length < COMMITS_OF_PULL,
+      unattributed,
     };
   }
 
   async reportCheck(report: CheckReport): Promise<void> {
     const call = await this.call('checks');
-    const findings = (report.findings ?? []).map((finding) => ({
+    // GitHub refuses the whole report for one finding at a line that is none. Such a finding
+    // is left out at its line; the summary holds what the check found.
+    const placed = (report.findings ?? []).filter((finding) => {
+      const end = finding.endLine ?? finding.line;
+      return (
+        Number.isInteger(finding.line) &&
+        finding.line >= 1 &&
+        Number.isInteger(end) &&
+        end >= finding.line
+      );
+    });
+    const findings = placed.map((finding) => ({
       path: finding.path,
       start_line: finding.line,
       end_line: finding.endLine ?? finding.line,
@@ -550,7 +718,21 @@ export class GitHubRepository implements GitRepository {
       message: finding.message,
       ...(finding.title === undefined ? {} : { title: finding.title }),
     }));
-    const output = { title: report.title, summary: report.summary.slice(0, SUMMARY_LENGTH) };
+    const notShown = (report.findings ?? []).length - placed.length;
+    const output = (missing: number) => {
+      const note =
+        missing === 0
+          ? ''
+          : `\n\n${missing} ${missing === 1 ? 'finding is' : 'findings are'} not shown at the lines of the files: ${
+              missing === notShown
+                ? 'they name no line of a file'
+                : 'GitHub did not take them, or they name no line of a file'
+            }.`;
+      return {
+        title: report.title,
+        summary: `${report.summary.slice(0, SUMMARY_LENGTH - note.length)}${note}`,
+      };
+    };
     const created = await this.api.json<Json>(`${this.root}/check-runs`, {
       ...call,
       method: 'POST',
@@ -569,18 +751,37 @@ export class GitHubRepository implements GitRepository {
                     : 'neutral',
             }),
         ...(report.url === undefined ? {} : { details_url: report.url }),
-        output: { ...output, annotations: findings.slice(0, FINDINGS_PER_CALL) },
+        output: { ...output(notShown), annotations: findings.slice(0, FINDINGS_PER_CALL) },
       },
     });
-    // GitHub takes the findings in portions and adds each to those it has.
+    // GitHub takes the findings in portions and adds each to those it has. The check stands
+    // from here on: a portion GitHub does not take costs its findings at their lines, and
+    // not the check.
+    const check = `${this.root}/check-runs/${String(created.body.id)}`;
+    let lost = 0;
     for (let from = FINDINGS_PER_CALL; from < findings.length; from += FINDINGS_PER_CALL) {
-      await this.api.json(`${this.root}/check-runs/${String(created.body.id)}`, {
-        ...call,
-        method: 'PATCH',
-        body: {
-          output: { ...output, annotations: findings.slice(from, from + FINDINGS_PER_CALL) },
-        },
-      });
+      const portion = findings.slice(from, from + FINDINGS_PER_CALL);
+      try {
+        await this.api.json(check, {
+          ...call,
+          method: 'PATCH',
+          body: { output: { ...output(notShown), annotations: portion } },
+        });
+      } catch (error) {
+        if (!(error instanceof GitHubError)) throw error;
+        lost += portion.length;
+        // Asked to wait, or unwell: the portions after this one would fare the same.
+        if (error.status === 429 || error.status >= 500) {
+          lost += Math.max(0, findings.length - from - FINDINGS_PER_CALL);
+          break;
+        }
+      }
+    }
+    if (lost > 0) {
+      // Said in the check, where the findings are missed. When that fails too, it stays unsaid.
+      await this.api
+        .json(check, { ...call, method: 'PATCH', body: { output: output(notShown + lost) } })
+        .catch(() => undefined);
     }
   }
 
@@ -625,6 +826,7 @@ export class GitHubRepository implements GitRepository {
     let pullRequestRequired = false;
     let approvals = 0;
     let dismisses = false;
+    let lastPush = false;
     const checks = new Set<string>();
 
     try {
@@ -638,6 +840,7 @@ export class GitHubRepository implements GitRepository {
           pullRequestRequired = true;
           approvals = Math.max(approvals, number(parameters, 'required_approving_review_count'));
           dismisses ||= parameters?.dismiss_stale_reviews_on_push === true;
+          lastPush ||= parameters?.require_last_push_approval === true;
         } else if (text(rule, 'type') === 'required_status_checks') {
           for (const check of list(parameters?.required_status_checks)) {
             if (text(check, 'context') !== '') checks.add(text(check, 'context'));
@@ -661,6 +864,7 @@ export class GitHubRepository implements GitRepository {
           pullRequestRequired = true;
           approvals = Math.max(approvals, number(reviews, 'required_approving_review_count'));
           dismisses ||= reviews.dismiss_stale_reviews === true;
+          lastPush ||= reviews.require_last_push_approval === true;
         }
         const required = object(answer.body, 'required_status_checks');
         for (const context of Array.isArray(required?.contexts) ? required.contexts : []) {
@@ -684,6 +888,7 @@ export class GitHubRepository implements GitRepository {
       pullRequestRequired,
       approvals,
       dismissesStaleApprovals: dismisses,
+      approvalOfLastPush: lastPush,
       requiredChecks: [...checks].sort(),
     };
   }

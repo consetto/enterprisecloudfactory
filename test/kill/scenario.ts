@@ -9,12 +9,13 @@
  * can be compared by.
  */
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import pg from 'pg';
+import { dropLeftOverSchemas, schemaName } from '../schemas.ts';
 import {
   type Instance,
   ITEM,
   type Kill,
+  MARK_HEADER,
   type Point,
   PROJECT,
   REPOSITORY,
@@ -61,6 +62,12 @@ async function call(
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const text = await response.text();
+  if (response.headers.get(MARK_HEADER) !== instance.mark) {
+    // Not the backend: another program of this machine answers at its port.
+    throw new Error(
+      `The backend ${instance.id} at ${instance.url} did not answer ${method} ${path}: status ${response.status}, server "${response.headers.get('server') ?? ''}", ${response.headers.get('content-type') ?? 'no content type'}: ${text.slice(0, 300).replace(/\s+/g, ' ')}`,
+    );
+  }
   let data: unknown = text;
   try {
     data = JSON.parse(text);
@@ -116,8 +123,27 @@ export interface ScenarioOptions {
   timeoutMs?: number;
 }
 
+/** The schemas of the kill test: one for every run of the scenario. */
+const SCHEMA = 'ecf_kill_';
+
+/**
+ * Drops the schemas that earlier kill tests left behind: a test process that is ended from
+ * outside does not come to drop its own.
+ *
+ * @returns How many schemas were dropped.
+ */
+export async function dropLeftOver(): Promise<number> {
+  const admin = new pg.Client(DATABASE);
+  await admin.connect();
+  try {
+    return (await dropLeftOverSchemas(admin, SCHEMA)).length;
+  } finally {
+    await admin.end();
+  }
+}
+
 export async function scenario(options: ScenarioOptions = {}): Promise<Told> {
-  const schema = `ecf_kill_${randomUUID().replaceAll('-', '')}`;
+  const schema = schemaName(SCHEMA);
   const admin = new pg.Client(DATABASE);
   await admin.connect();
   await admin.query(`CREATE SCHEMA "${schema}"`);

@@ -3,12 +3,14 @@
  *
  * The process is the real backend with its real executors of steps. Only what lies outside ECF
  * is replaced: Cloud ALM, the git provider, the SAP system and the model are in the test process
- * (`world.ts`), and every call to them goes there over HTTP. So the outside survives when this
- * process is killed, and the test process decides at which call that happens.
+ * (`world.ts`), and every call to them goes there over HTTP, through a socket in a folder of the
+ * test process. So the outside survives when this process is killed, and the test process decides
+ * at which call that happens.
  *
  * The process also tells the test process before and after every database transaction that wrote
  * something: those are the other moments at which a kill leaves a different state behind.
  */
+import { type IncomingHttpHeaders, request } from 'node:http';
 import { deserialize, serialize } from 'node:v8';
 import type { AbapSession, AbapSystemPort } from '@ecf/abap-deploy';
 import type {
@@ -35,7 +37,26 @@ import {
 
 const WORLD = process.env.ECF_KILL_WORLD;
 const INSTANCE = process.env.ECF_KILL_INSTANCE ?? '';
+const TOKEN = process.env.ECF_KILL_TOKEN ?? '';
 if (!WORLD) throw new Error('ECF_KILL_WORLD is not set: this file is for the kill test only.');
+
+// A backend of the kill test lives for its test process only. When that one is gone, by a time
+// limit or by a person, nobody kills this process: it ends by itself, and does not go on working
+// on a schema nobody drops.
+const PARENT = process.ppid;
+setInterval(() => {
+  if (process.ppid !== PARENT) process.exit(1);
+}, 1000).unref();
+
+// Every answer of this process says which process it is from, in the header that `world.ts`
+// names `MARK_HEADER`. The test reaches it at a port, and at a port another program of the
+// machine can answer (`world.ts`, `launch`).
+cds.on('bootstrap', (app) => {
+  app.use((_request, response, next) => {
+    response.setHeader('x-ecf-kill', `${TOKEN}:${INSTANCE}`);
+    next();
+  });
+});
 
 /** What cannot travel: a function, or the signal of a time limit. */
 const plain = (value: unknown): unknown => {
@@ -51,16 +72,55 @@ const plain = (value: unknown): unknown => {
   return value;
 };
 
+/** Posts to the socket of the test process, and waits for the answer as long as it takes. */
+function post(
+  body: Uint8Array,
+): Promise<{ status: number; headers: IncomingHttpHeaders; bytes: Buffer }> {
+  return new Promise((resolve, reject) => {
+    const call = request(
+      {
+        socketPath: WORLD,
+        path: '/call',
+        method: 'POST',
+        headers: {
+          'content-type': 'application/octet-stream',
+          'content-length': body.length,
+          'x-instance': INSTANCE,
+        },
+      },
+      (response) => {
+        const chunks: Buffer[] = [];
+        response.on('data', (chunk: Buffer) => chunks.push(chunk));
+        response.on('error', reject);
+        response.on('end', () =>
+          resolve({
+            status: response.statusCode ?? 0,
+            headers: response.headers,
+            bytes: Buffer.concat(chunks),
+          }),
+        );
+      },
+    );
+    call.on('error', reject);
+    call.end(body);
+  });
+}
+
 /** Asks the test process, and waits for its answer. A killed process never gets one. */
 async function ask(target: string, method: string, args: unknown[]): Promise<unknown> {
-  const response = await fetch(`${WORLD}/call`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/octet-stream', 'x-instance': INSTANCE },
-    body: new Uint8Array(serialize({ target, method, args: args.map(plain) })),
-  });
-  const answer = deserialize(new Uint8Array(await response.arrayBuffer())) as
-    | { ok: true; value: unknown }
-    | { ok: false; message: string };
+  const response = await post(serialize({ target, method, args: args.map(plain) }));
+  const { bytes } = response;
+  let answer: { ok: true; value: unknown } | { ok: false; message: string };
+  try {
+    answer = deserialize(bytes) as typeof answer;
+  } catch {
+    // Not what the test process answers: something else answered at its socket. Said with what
+    // came, so that a failure names who that was.
+    const came = bytes.subarray(0, 300).toString('utf8').replace(/\s+/g, ' ');
+    throw new Error(
+      `The test process at ${WORLD} did not answer the call ${target}.${method}: status ${response.status}, server "${String(response.headers.server ?? '')}", ${response.headers['content-type'] ?? 'no content type'}, ${bytes.length} bytes: ${came}`,
+    );
+  }
   if (!answer.ok) throw new Error(answer.message);
   return answer.value;
 }
@@ -80,13 +140,18 @@ const workItems = remote<WorkItemPort>('workItems', {
   // As Cloud ALM: every task ECF reads is a requirement.
   objectOf: (kind, type) =>
     kind === 'feature' ? 'feature' : type === 'CALMREQU' ? 'requirement' : undefined,
-  writer: remote<WorkItemWriter>('workItems.writer'),
+  // What is no method is said here: the stand-in in the test process answers calls only, and a
+  // property it does not know would be taken for a method.
+  writer: remote<WorkItemWriter>('workItems.writer', { implementationStatus: 'IN_REALIZATION' }),
 });
 
 const git: GitProviderPort = {
   label: 'Git for tests',
   capabilities: { checkRuns: true, protection: true, appIdentity: true },
   repository: (name) => remote<GitRepository>(`repository:${name}`, { name }),
+  repositories: async () => ({ repositories: [], complete: true }),
+  // The one account the test maps to a person: the reviewer of the world.
+  account: async (id) => (id === '101' ? { id, login: 'architect', kind: 'person' } : null),
   delivery: () => ({ accepted: false, reason: 'The git stand-in takes no deliveries.' }),
 };
 

@@ -1,16 +1,22 @@
 import type ResourceBundle from 'sap/base/i18n/ResourceBundle';
 import PageController from 'sap/fe/core/PageController';
+import type Button from 'sap/m/Button';
 import type Link from 'sap/m/Link';
 import MessageBox from 'sap/m/MessageBox';
+import MessageToast from 'sap/m/MessageToast';
 import type Event from 'sap/ui/base/Event';
 import DateFormat from 'sap/ui/core/format/DateFormat';
 import JSONModel from 'sap/ui/model/json/JSONModel';
 import type ResourceModel from 'sap/ui/model/resource/ResourceModel';
 import call from '../call';
+import idle from '../idle';
 import nav from '../nav';
-import session from '../session';
 
 const SERVICE = '/odata/v4/run/';
+/** More entries than a list of a model shows unless told otherwise. */
+const MOST_ENTRIES = 5000;
+/** How often the page asks where the requirement stands, while a run for it is not ended. */
+const EVERY_MS = 30_000;
 
 /** The page of a requirement, as the backend returns it (`Requirements(<id>)/page()`). */
 type StepState = 'done' | 'current' | 'waiting' | 'failed' | 'todo' | 'skipped' | 'stopped';
@@ -99,20 +105,40 @@ export default class RequirementController extends PageController {
     let model = view?.getModel('page') as JSONModel | undefined;
     if (!model) {
       model = new JSONModel({ loading: true, state: '', heading: '' });
+      model.setSizeLimit(MOST_ENTRIES);
       view?.setModel(model, 'page');
     }
     return model;
   }
 
+  private timer: number | undefined;
+
+  /**
+   * The page stays alive when the person leaves it: each visit shows the requirement of its
+   * address.
+   */
+  private readonly onAddress = (): void => {
+    if (idOfAddress()) void this.show();
+  };
+
   onInit(): void {
     super.onInit();
     this.model().setProperty('/state', this.text('reqLoading'));
     void this.show();
-    // The page stays alive when the person leaves it: each visit shows the requirement of its
-    // address.
-    window.addEventListener('hashchange', () => {
-      if (idOfAddress()) void this.show();
-    });
+    window.addEventListener('hashchange', this.onAddress);
+    // While a run for the requirement is not ended, the page follows it.
+    this.timer = window.setInterval(() => {
+      const progress = this.model().getProperty('/progress') as RequirementPage['progress'];
+      const following = progress !== null && progress !== undefined && !progress.ended;
+      if (following && idOfAddress() === this.shown && idle.attended()) {
+        void this.show(true, true);
+      }
+    }, EVERY_MS);
+  }
+
+  onExit(): void {
+    window.removeEventListener('hashchange', this.onAddress);
+    window.clearInterval(this.timer);
   }
 
   onBack(): void {
@@ -139,15 +165,21 @@ export default class RequirementController extends PageController {
   async onStart(): Promise<void> {
     const id = idOfAddress();
     if (!id) return;
+    // Busy until the answer is there: a second press would ask for a second run.
+    const button = this.byId('start') as Button | undefined;
+    if (button?.getBusy()) return;
+    button?.setBusy(true);
     try {
-      const answer = await call.post(SERVICE, 'start', { kind: 'task', workItem: id });
-      if (!answer.ok) {
-        MessageBox.error((await call.problemOf(answer)) ?? this.text('reqNotStarted'));
-        return;
-      }
+      await call.act(SERVICE, 'start', { kind: 'task', workItem: id });
       await this.show(true);
-    } catch {
-      MessageBox.error(this.text('reqNotStarted'));
+    } catch (error) {
+      MessageBox.error(
+        call.noAnswer(error)
+          ? this.text('reqNotStarted')
+          : call.problemText(error, (key) => this.text(key)),
+      );
+    } finally {
+      button?.setBusy(false);
     }
   }
 
@@ -156,7 +188,13 @@ export default class RequirementController extends PageController {
     return DateFormat.getDateTimeInstance({ style: 'medium' }).format(new Date(time));
   }
 
-  private async show(again = false): Promise<void> {
+  /**
+   * Reads the requirement of the address and shows it.
+   *
+   * @param again What is shown stays until the answer is there.
+   * @param quiet Nobody asked for this read: one that fails says nothing.
+   */
+  private async show(again = false, quiet = false): Promise<void> {
     const id = idOfAddress();
     if (!id) return;
     const model = this.model();
@@ -166,16 +204,24 @@ export default class RequirementController extends PageController {
     this.shown = id;
     let page: RequirementPage;
     try {
-      const answer = await session.request(
+      const answer = await call.read<{ value: string }>(
         `${SERVICE}Requirements('${encodeURIComponent(id)}')/page()`,
-        {
-          headers: { accept: 'application/json' },
-        },
       );
-      if (!answer.ok) throw new Error(String(answer.status));
-      page = JSON.parse(((await answer.json()) as { value: string }).value) as RequirementPage;
-    } catch {
-      model.setData({ loading: true, state: this.text('reqNotFound'), heading: '' });
+      page = JSON.parse(answer.value) as RequirementPage;
+    } catch (error) {
+      if (idOfAddress() !== id) return;
+      // A read again that fails leaves what is shown: the next one may work.
+      if (again && model.getProperty('/loading') === false) {
+        if (!quiet) MessageToast.show(call.problemText(error, (key) => this.text(key)));
+        return;
+      }
+      model.setData({
+        loading: true,
+        state: call.problemText(error, (key) => this.text(key), 'reqNotFound'),
+        heading: '',
+        // A failure of the backend may pass: the page offers to read again.
+        again: call.noAnswer(error),
+      });
       return;
     }
     // The person went on to another requirement while this one was read.

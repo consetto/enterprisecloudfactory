@@ -175,6 +175,25 @@ describe('a domain', () => {
     });
   });
 
+  it('is refused when a length is no number', () => {
+    expect(
+      domain(
+        object(
+          'zodd.doma.xml',
+          `   <DD01V>\n${tags({ DOMNAME: 'ZODD', DATATYPE: 'CHAR', LENG: 'ten', OUTPUTLEN: '10' })}\n   </DD01V>`,
+        ),
+      ),
+    ).toEqual({ problems: ['ZODD: LENG is "ten", which is no number.'] });
+    expect(
+      dataElement(
+        object(
+          'zodd.dtel.xml',
+          `   <DD04V>\n${tags({ ROLLNAME: 'ZODD', DATATYPE: 'CHAR', LENG: '000010', SCRLEN1: '1x' })}\n   </DD04V>`,
+        ),
+      ),
+    ).toEqual({ problems: ['ZODD: SCRLEN1 is "1x", which is no number.'] });
+  });
+
   it('is refused for fixed values the system cannot hold', () => {
     const translated = domain(
       object(

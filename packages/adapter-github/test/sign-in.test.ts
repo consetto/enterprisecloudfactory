@@ -87,6 +87,50 @@ describe('the sign-in of ECF at GitHub as an App', () => {
     expect(calls.filter((call) => call.path.endsWith('/installation'))).toHaveLength(2);
   });
 
+  it('looks the installation up again when GitHub no longer has the one it remembers', async () => {
+    // Removed and installed anew, the App has another installation: the old id answers 404.
+    let installation = 77;
+    const now = Date.parse('2026-12-04T10:00:00Z');
+    const until = (ms: number) => new Date(now + ms).toISOString();
+    const { repository, calls } = fakeGitHub(
+      {
+        ...info,
+        [`GET ${ROOT}/installation`]: () => ({ json: { id: installation } }),
+        'POST /app/installations/77/access_tokens': () =>
+          installation === 77
+            ? { status: 201, json: { token: 'ghs_first', expires_at: until(60_000) } }
+            : { status: 404, json: { message: 'Not Found' } },
+        'POST /app/installations/78/access_tokens': () => ({
+          status: 201,
+          json: { token: 'ghs_second', expires_at: until(3_600_000) },
+        }),
+      },
+      { now: () => now },
+    );
+    await repository.info();
+    installation = 78;
+    // The first token is about to end: a new one is asked for.
+    await repository.info();
+    expect(calls.at(-1)?.token).toBe('ghs_second');
+    expect(
+      calls.filter((call) => call.path.endsWith('/access_tokens')).map((call) => call.path),
+    ).toEqual([
+      '/app/installations/77/access_tokens',
+      '/app/installations/77/access_tokens',
+      '/app/installations/78/access_tokens',
+    ]);
+    // An installation that is gone for good is said once, not asked for without end.
+    const gone = fakeGitHub({
+      ...info,
+      'POST /app/installations/77/access_tokens': () => ({
+        status: 404,
+        json: { message: 'Not Found' },
+      }),
+    });
+    await expect(gone.repository.info()).rejects.toMatchObject({ status: 404 });
+    expect(gone.calls.filter((call) => call.path.endsWith('/access_tokens'))).toHaveLength(2);
+  });
+
   it('names the permissions when the App was not granted what the work needs', async () => {
     const { repository } = fakeGitHub({
       'POST /app/installations/77/access_tokens': () => ({
@@ -117,5 +161,9 @@ describe('the sign-in of ECF at GitHub as an App', () => {
       apiUrl: 'http://127.0.0.1:9',
     });
     expect(() => local.repository('no-owner')).toThrow('owner/name is expected');
+    // A part of dots would lead the address away from the repository.
+    expect(() => local.repository('../..')).toThrow('owner/name is expected');
+    expect(() => local.repository('consetto/..')).toThrow('owner/name is expected');
+    expect(() => local.repository('consetto/.github')).not.toThrow();
   });
 });

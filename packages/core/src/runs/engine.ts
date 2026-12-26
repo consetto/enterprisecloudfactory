@@ -23,8 +23,42 @@ import {
 } from '../templates/model.ts';
 import { maxRoundsOf } from '../templates/validate.ts';
 
-/** How often a step whose execution was lost is started again before a person has to look. */
+/**
+ * How often in a row the execution of a step may be lost before a person has to look: the step
+ * is started again by itself after every loss but the last of these.
+ */
 export const MAX_AUTOMATIC_ATTEMPTS = 3;
+
+/** Why a paused run takes no start of a stage and no retry from a person. */
+const PAUSED = 'The run is paused. Resume it first.';
+
+/** Why a step failed whose execution was lost as often as it may be. */
+function lostReason(times: number): string {
+  return `The execution was lost ${times} times: each time the instance that ran the step gave no sign of life. Retry the step. If it is lost again, a system admin looks at the log of the backend.`;
+}
+
+/** A time limit for people: `90 seconds`, `30 minutes`, `4 hours`, `2 days`. */
+function spelled(milliseconds: number): string {
+  const units: [number, string][] = [
+    [86_400_000, 'day'],
+    [3_600_000, 'hour'],
+    [60_000, 'minute'],
+    [1000, 'second'],
+  ];
+  for (const [size, name] of units) {
+    if (milliseconds >= size && milliseconds % size === 0) {
+      const count = milliseconds / size;
+      return `${count} ${name}${count === 1 ? '' : 's'}`;
+    }
+  }
+  return `${milliseconds} ms`;
+}
+
+/** Why a step failed that ran past its time limit, and what a person can do about it. */
+function overdueReason(limitMs: number | undefined): string {
+  const limit = limitMs === undefined ? '' : ` of ${spelled(limitMs)}`;
+  return `The step ran past its time limit${limit}. Retry the step. If it needs longer, raise limits.time of the step in the template.`;
+}
 
 export type Phase = 'enter' | 'steps' | 'route' | 'gate' | 'leave';
 
@@ -53,6 +87,12 @@ export interface RunState {
   readonly stepIndex: number;
   /** The attempt of the current step, from 1. */
   readonly attempt: number;
+  /**
+   * How often in a row the execution of the current step was lost, since the step was last
+   * started by something else than a loss. Attempts count retries by a person as well; this
+   * does not. Missing in the stored state of runs from before this existed.
+   */
+  readonly lost?: number;
   /** How often each stage was entered. */
   readonly rounds: Readonly<Record<string, number>>;
   readonly waiting: Waiting | null;
@@ -115,6 +155,11 @@ export type RunEvent =
   | ({
       readonly type: 'decision';
       readonly outcome: 'approved' | 'rejected';
+      /**
+       * For a rejection: the reviewer asks for changes to what was reviewed. The gate may send
+       * such a one elsewhere than a rejection that ends the matter (`onChangeRequest`).
+       */
+      readonly asks?: 'changes';
       readonly by: string;
       readonly channel: string;
     } & AtStage)
@@ -244,6 +289,7 @@ class Move {
       phase: 'enter',
       stepIndex: 0,
       attempt: 1,
+      lost: 0,
       rounds: { ...this.state.rounds, [stageId]: round },
       waiting: null,
       returning: null,
@@ -264,16 +310,23 @@ class Move {
     this.note('run.ended', { details: { reason, detail: detail ?? null } });
   }
 
-  /** The stage did not pass: its gate says where the run goes. */
-  reject(why: string): void {
-    const onReject = this.stage.gate?.onReject ?? 'stop';
+  /**
+   * The stage did not pass: its gate says where the run goes.
+   *
+   * @param asks `changes` when a reviewer asked for changes: the gate may name a way of its own
+   *   for that.
+   */
+  reject(why: string, asks?: 'changes'): void {
+    const gate = this.stage.gate;
+    const onReject =
+      (asks === 'changes' ? gate?.onChangeRequest : undefined) ?? gate?.onReject ?? 'stop';
     if (onReject === 'stop') {
       this.note('stage.rejected', { details: { why, next: 'stop' } });
       this.end('rejected', why);
       return;
     }
     const target = stageOf(this.template, onReject.returnTo);
-    const afterCommit = onReject.after === 'commit';
+    const afterCommit = 'after' in onReject && onReject.after === 'commit';
     this.note('stage.rejected', {
       details: { why, next: target.id, ...(afterCommit ? { after: 'commit' } : {}) },
     });
@@ -416,6 +469,7 @@ export function initialState(template: Template): RunState {
     phase: 'enter',
     stepIndex: 0,
     attempt: 1,
+    lost: 0,
     rounds: {},
     waiting: null,
     returning: null,
@@ -462,6 +516,8 @@ export function decide(template: Template, state: RunState, event: RunEvent): De
       if (state.waiting !== 'starter' || !here(event)) {
         return ignored('The run does not wait for someone to start this stage.');
       }
+      // A person who starts a stage expects it to start. A paused run starts nothing.
+      if (event.type === 'stage-started' && state.paused) return ignored(PAUSED);
       if (event.person === null) {
         move.note('stage.awaiting-start', {
           details: { role: move.stage.accountable?.role ?? null },
@@ -512,7 +568,7 @@ export function decide(template: Template, state: RunState, event: RunEvent): De
             : `Step "${event.step}" could not run all of its checks.`,
         );
       } else {
-        move.state = { ...move.state, stepIndex: state.stepIndex + 1, attempt: 1 };
+        move.state = { ...move.state, stepIndex: state.stepIndex + 1, attempt: 1, lost: 0 };
       }
       move.advance();
       return done();
@@ -523,20 +579,23 @@ export function decide(template: Template, state: RunState, event: RunEvent): De
       const at = { step: event.step, attempt: event.attempt };
       move.effects.push({ type: 'withdraw-step', why: 'lost', ...placeOf(event) });
       move.note('step.lost', at);
-      if (state.attempt >= MAX_AUTOMATIC_ATTEMPTS) {
-        const reason = `The execution was lost ${state.attempt} times.`;
-        move.state = { ...move.state, waiting: null, failure: { step: event.step, reason } };
+      // Losses are counted by themselves: an attempt can also be a retry by a person.
+      const lost = (state.lost ?? 0) + 1;
+      if (lost >= MAX_AUTOMATIC_ATTEMPTS) {
+        const reason = lostReason(lost);
+        move.state = { ...move.state, waiting: null, lost, failure: { step: event.step, reason } };
         move.note('step.failed', { ...at, details: { reason } });
         return done();
       }
-      move.state = { ...move.state, waiting: null, attempt: state.attempt + 1 };
+      move.state = { ...move.state, waiting: null, attempt: state.attempt + 1, lost };
       move.advance();
       return done();
     }
 
     case 'step-overdue': {
       if (!atStep(event)) return ignored('The run does not wait for this execution of this step.');
-      const reason = 'The step ran past its time limit.';
+      const step = currentStep(template, state);
+      const reason = overdueReason(step ? stepTimeLimitMs(step) : undefined);
       move.effects.push({ type: 'withdraw-step', why: 'overdue', ...placeOf(event) });
       move.state = { ...move.state, waiting: null, failure: { step: event.step, reason } };
       move.note('step.failed', { step: event.step, attempt: event.attempt, details: { reason } });
@@ -547,11 +606,18 @@ export function decide(template: Template, state: RunState, event: RunEvent): De
       if (state.waiting !== 'decision' || !here(event)) {
         return ignored('The run does not wait for a decision at this gate.');
       }
+      const asked = event.outcome === 'rejected' && event.asks === 'changes';
       move.note('gate.decided', {
-        details: { outcome: event.outcome, by: event.by, channel: event.channel },
+        details: {
+          outcome: event.outcome,
+          by: event.by,
+          channel: event.channel,
+          ...(asked ? { asks: 'changes' } : {}),
+        },
       });
       move.state = { ...move.state, waiting: null, overdue: false };
       if (event.outcome === 'approved') move.state = { ...move.state, phase: 'leave' };
+      else if (asked) move.reject(`${event.by} asked for changes.`, 'changes');
       else move.reject(`Rejected by ${event.by}.`);
       move.advance();
       return done();
@@ -630,7 +696,9 @@ export function decide(template: Template, state: RunState, event: RunEvent): De
 
     case 'retry': {
       if (!state.failure) return ignored('No step of the run has failed.');
-      move.state = { ...move.state, failure: null, attempt: state.attempt + 1 };
+      // A person who retries a step expects it to run. A paused run starts nothing.
+      if (state.paused) return ignored(PAUSED);
+      move.state = { ...move.state, failure: null, attempt: state.attempt + 1, lost: 0 };
       move.note('run.retried', { step: state.failure.step, attempt: state.attempt + 1 });
       move.advance();
       return done();

@@ -24,6 +24,13 @@ export const DEFAULT_LOOKUP_TURNS = 10;
 /** The time a step may take when the template sets no limit, in milliseconds. */
 export const DEFAULT_STEP_TIME_MS = 30 * 60_000;
 
+/**
+ * The longest time limit a template may give a step, in milliseconds: 14 days. A limit is kept
+ * as a whole number of milliseconds and becomes a timer, and neither holds more than about 24
+ * days. A wait for people is a gate, whose time limit has no such bound.
+ */
+export const MAX_STEP_TIME_MS = 14 * 86_400_000;
+
 /** The kinds of work item that can drive a run, in ECF's names (requirement CALM-05). */
 export const WORK_ITEM_OBJECTS = ['requirement', 'feature'] as const;
 export type WorkItemObject = (typeof WORK_ITEM_OBJECTS)[number];
@@ -297,6 +304,13 @@ export type OnReject = 'stop' | { readonly returnTo: string; readonly after?: 'c
 export interface Gate {
   readonly approval?: Approval;
   readonly onReject?: OnReject;
+  /**
+   * Where the stage goes when a reviewer asks for changes in the pull request, in place of where
+   * a rejection goes: back to this or an earlier stage, whose agent reworks what was reviewed
+   * with what the reviewers wrote. Only at a gate that a pull request decides. Without it,
+   * asking for changes rejects the stage like closing the pull request does.
+   */
+  readonly onChangeRequest?: { readonly returnTo: string };
   /** After this time the run is marked as overdue. A duration such as `14d`. */
   readonly timeLimit?: string;
 }

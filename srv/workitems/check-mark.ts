@@ -8,9 +8,10 @@
  * named after the result and the time, leading to the run in ECF. The links of a feature are
  * then the history of its checks, and the newest date tells which result holds.
  *
- * A run ends where a step blocks, so no step can write the mark: the sweep of runs does, for
- * every run that has ended and has none yet. What Cloud ALM refuses now is tried again at the
- * next sweep, for some days.
+ * A run ends where a step blocks, so no step can write the mark: a scheduled task of its own
+ * does, for every run that has ended and has none yet. It is not part of the sweep of runs: the
+ * sweep is what restarts steps and must not wait for Cloud ALM. What Cloud ALM refuses now is
+ * tried again later, for some days, with a pause that grows.
  */
 import { createHash } from 'node:crypto';
 import {
@@ -39,8 +40,16 @@ export const TRANSPORT_MARK = 'transport-mark';
 
 /** A run that ended longer ago than this gets no mark any more. */
 const MARK_WITHIN_MS = 7 * 24 * 3_600_000;
-/** How many runs one sweep marks at most. */
+/** For how many runs one pass asks Cloud ALM at most, whatever comes of it. */
 const MAX_MARKS = 20;
+/** One pass works this long at most; the next one goes on where it stopped. */
+const MARK_FOR_MS = 60_000;
+/**
+ * How long a run waits after Cloud ALM refused its mark twice in a row, and at most. After each
+ * further refusal it waits twice as long. The first refusal is tried again at the next pass.
+ */
+const FIRST_PAUSE_MS = 60_000;
+const LONGEST_PAUSE_MS = 6 * 3_600_000;
 /** A name of a link in Cloud ALM is this long at most. */
 const MAX_NAME = 255;
 
@@ -117,6 +126,18 @@ export function markName(
 /** Runs of which this process knows that their template asks for no mark. */
 const unmarked = new Set<string>();
 
+/**
+ * Runs whose mark could not be written: how often in a row, and from when it is tried again. In
+ * the memory of this process: after a start, every run is tried at once.
+ */
+const refused = new Map<string, { times: number; notBefore: number }>();
+
+/** How long a run waits after its mark was refused so many times in a row. */
+export function pauseAfterRefusals(times: number): number {
+  if (times < 2) return 0;
+  return Math.min(FIRST_PAUSE_MS * 2 ** Math.min(times - 2, 30), LONGEST_PAUSE_MS);
+}
+
 interface Ended {
   ID: string;
   workItem: string;
@@ -126,8 +147,70 @@ interface Ended {
   endReason: string;
 }
 
+/** What the run ended with, as the link says it, and where the record of the mark belongs. */
+async function markOf(
+  run: Ended,
+  publicUrl: string,
+): Promise<{ mark: TransportMarkRecord; place?: { stage: string; round: number } } | undefined> {
+  const { SELECT } = cds.ql;
+  const already = await SELECT.one
+    .from(ARTIFACTS)
+    .columns('ID')
+    .where({ kind: TRANSPORT_MARK, run_ID: run.ID });
+  if (already) return undefined;
+  const kept = (await SELECT.from(ARTIFACTS)
+    .columns('kind', 'content', 'stage', 'round')
+    .where({
+      run_ID: run.ID,
+      kind: { in: [TRANSPORT_CHECK, TRANSPORT_REVIEW, TRANSPORT_GIT] },
+    })
+    .orderBy('createdAt')) as {
+    kind: string;
+    content: string;
+    stage: string;
+    round: number;
+  }[];
+  // The last record of each kind is what the run ended with.
+  const last = new Map<string, { outcome: ReviewOutcome; errors: number }>();
+  for (const row of kept) {
+    const record = JSON.parse(row.content) as {
+      outcome: ReviewOutcome;
+      findings?: { severity: string }[];
+      review?: { findings?: { severity: string }[] } | null;
+    };
+    const findings = [...(record.findings ?? []), ...(record.review?.findings ?? [])];
+    last.set(row.kind, {
+      outcome: record.outcome,
+      errors: findings.filter((finding) => finding.severity === 'error').length,
+    });
+  }
+  const records = [...last.values()];
+  const { result } = resultOfCheck(
+    run.endReason === 'completed',
+    [TRANSPORT_CHECK, TRANSPORT_REVIEW, TRANSPORT_GIT].map((kind) => last.get(kind)?.outcome),
+  );
+  const errors = records.reduce((sum, record) => sum + record.errors, 0);
+  const place = kept.at(-1);
+  return {
+    mark: {
+      feature: run.workItem,
+      result,
+      name: markName(run.endedAt, result, errors),
+      url: runUrl(publicUrl, run.ID),
+    },
+    ...(place ? { place: { stage: place.stage, round: place.round } } : {}),
+  };
+}
+
 /**
  * Marks the features whose check has ended and has no mark yet.
+ *
+ * Cloud ALM is asked outside any transaction: no connection to the database and no lock on a
+ * run is held while it answers, or does not. The link is written first and the record of it
+ * second. Writing the link again changes nothing, so a pass that ended between the two is made
+ * up for by the next. Two passes at the same moment for the same run could both add the link;
+ * the task runs one at a time in a process, and a pass is short enough not to be taken for dead
+ * by another instance.
  *
  * @param publicUrl The address of ECF for people. Without it there is nothing to link to.
  * @returns How many features were marked.
@@ -139,6 +222,7 @@ export async function markCheckedFeatures(
   const writer = workItemPort()?.writer;
   if (!writer || publicUrl === undefined) return 0;
   const { SELECT, INSERT } = cds.ql;
+  const began = Date.now();
 
   const ended = (await cds.tx(async () => {
     const runs = (await SELECT.from(RUNS)
@@ -157,12 +241,18 @@ export async function markCheckedFeatures(
       run_ID: string;
     }[];
     const done = new Set(marked.map((row) => row.run_ID));
-    return runs.filter((run) => !done.has(run.ID) && !unmarked.has(run.ID));
+    // A run that is marked, or too old for a mark, waits for nothing any more.
+    const open = new Set(runs.filter((run) => !done.has(run.ID)).map((run) => run.ID));
+    for (const id of refused.keys()) if (!open.has(id)) refused.delete(id);
+    return runs.filter((run) => open.has(run.ID) && !unmarked.has(run.ID));
   })) as Ended[];
 
   let count = 0;
+  let asked = 0;
   for (const run of ended) {
-    if (count >= MAX_MARKS) break;
+    // What counts is how often Cloud ALM is asked: runs it refuses do not keep the others out.
+    if (asked >= MAX_MARKS || Date.now() - began >= MARK_FOR_MS) break;
+    if ((refused.get(run.ID)?.notBefore ?? 0) > now) continue;
     try {
       const template = await cds.tx(() => templateOfRevision(run.revision_ID));
       const step = markingStep(template);
@@ -170,58 +260,23 @@ export async function markCheckedFeatures(
         unmarked.add(run.ID);
         continue;
       }
+      const found = await cds.tx(() => markOf(run, publicUrl));
+      if (!found) continue;
+      const { mark, place } = found;
+      asked += 1;
+      await writer.ensureLink(
+        { kind: 'feature', id: run.workItem },
+        { name: mark.name, url: mark.url },
+      );
       const written = await inTransaction(async () => {
-        // The lock keeps two instances from marking the same run at the same time.
+        // The lock keeps two instances from recording the mark of the same run twice.
         if (!(await lockRun(run.ID))) return false;
         const already = await SELECT.one
           .from(ARTIFACTS)
           .columns('ID')
           .where({ kind: TRANSPORT_MARK, run_ID: run.ID });
         if (already) return false;
-        const kept = (await SELECT.from(ARTIFACTS)
-          .columns('kind', 'content', 'stage', 'round')
-          .where({
-            run_ID: run.ID,
-            kind: { in: [TRANSPORT_CHECK, TRANSPORT_REVIEW, TRANSPORT_GIT] },
-          })
-          .orderBy('createdAt')) as {
-          kind: string;
-          content: string;
-          stage: string;
-          round: number;
-        }[];
-        // The last record of each kind is what the run ended with.
-        const last = new Map<string, { outcome: ReviewOutcome; errors: number }>();
-        for (const row of kept) {
-          const record = JSON.parse(row.content) as {
-            outcome: ReviewOutcome;
-            findings?: { severity: string }[];
-            review?: { findings?: { severity: string }[] } | null;
-          };
-          const findings = [...(record.findings ?? []), ...(record.review?.findings ?? [])];
-          last.set(row.kind, {
-            outcome: record.outcome,
-            errors: findings.filter((finding) => finding.severity === 'error').length,
-          });
-        }
-        const records = [...last.values()];
-        const { result } = resultOfCheck(
-          run.endReason === 'completed',
-          [TRANSPORT_CHECK, TRANSPORT_REVIEW, TRANSPORT_GIT].map((kind) => last.get(kind)?.outcome),
-        );
-        const errors = records.reduce((sum, record) => sum + record.errors, 0);
-        const mark: TransportMarkRecord = {
-          feature: run.workItem,
-          result,
-          name: markName(run.endedAt, result, errors),
-          url: runUrl(publicUrl, run.ID),
-        };
-        await writer.ensureLink(
-          { kind: 'feature', id: run.workItem },
-          { name: mark.name, url: mark.url },
-        );
         const content = canonicalJson(mark as unknown as JsonValue);
-        const place = kept.at(-1);
         await INSERT.into(ARTIFACTS).entries({
           ID: cds.utils.uuid(),
           run_ID: run.ID,
@@ -238,16 +293,22 @@ export async function markCheckedFeatures(
           actor: { kind: 'system', id: 'run-engine' },
           action: 'run.feature-marked',
           subject: { type: 'run', id: run.ID },
-          details: { feature: run.displayId, result, name: mark.name },
+          details: { feature: run.displayId, result: mark.result, name: mark.name },
         });
         return true;
       });
+      refused.delete(run.ID);
       if (written) count += 1;
     } catch (error) {
-      // Cloud ALM did not take it now: the next sweep tries again.
+      // Cloud ALM did not take it now: it is tried again, after a pause when it happens again.
+      const times = (refused.get(run.ID)?.times ?? 0) + 1;
+      const pause = pauseAfterRefusals(times);
+      refused.set(run.ID, { times, notBefore: now + pause });
       LOG.warn('the check of a feature could not be marked in Cloud ALM', {
         run: run.ID,
         feature: run.displayId,
+        times,
+        againInMinutes: Math.round(pause / 60_000),
         reason: (error as Error).message.replace(/\s+/g, ' ').slice(0, 300),
       });
     }

@@ -1,4 +1,4 @@
-import type { WorkItem } from '@ecf/core';
+import { judgePullRequest, type WorkItem } from '@ecf/core';
 import cds from '@sap/cds';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { readSettledPullRequests } from '../../srv/git/pull-requests.ts';
@@ -15,7 +15,7 @@ import { forgetFeatureFiles } from '../../srv/ui/features.ts';
 import { forgetRequirementDetails } from '../../srv/ui/requirements.ts';
 import { FakeWorkItems } from './fake-work-items.ts';
 import { commitOf, MemoryGit, REPOSITORY } from './memory-git.ts';
-import { MemoryTemplates, StandIn, until } from './stand-ins.ts';
+import { MemoryTemplates, readProjects, StandIn, until } from './stand-ins.ts';
 import { as, backend } from './support.ts';
 
 const CLASS = 'src/zcl_tax.clas.abap';
@@ -93,7 +93,7 @@ async function run(checks: 'passed' | 'blocked' | 'fail') {
     fields: { title: `Net amount ${counter}`, status: 'CIPREQUINP', tags: [] },
   };
   port.put(item);
-  await readAllProjects(port);
+  await readProjects(port, projectId);
   await POST(
     '/odata/v4/template/activate',
     { project: projectId, template: 'views' },
@@ -132,7 +132,7 @@ async function run(checks: 'passed' | 'blocked' | 'fail') {
     );
     return { outcome: 'succeeded', checks };
   });
-  await readAllProjects(port);
+  await readProjects(port, projectId);
   await handleTransitions(port);
   const found = (status: string) =>
     until(async () => {
@@ -178,7 +178,10 @@ describe('a run as the views read it', () => {
     expect(row).toMatchObject({
       title: `Net amount ${counter}`,
       status: 'awaiting-decision',
-      asked: 'Approve',
+      statusText: 'Waits for approval',
+      kindText: 'Requirement',
+      // The approval is given in the pull request, and the gate passes with its merge.
+      asked: 'Approve and merge',
       askedOf: 'Reviewer',
       waiting: true,
       statusColour: 2,
@@ -187,6 +190,133 @@ describe('a run as the views read it', () => {
     expect(row.since).toEqual(row.changedAt);
     // Until ECF has read the pull request, the number is all it knows of it.
     expect(row.detail).toBe(`Pull request ${at.number}`);
+  });
+
+  it('asks for the merge alone once the pull request is approved, in the words of every list', async () => {
+    const at = await run('passed');
+    const asked = async () => ({
+      run: (await read(at.run.ID, 'viewer', 'asked')).asked,
+      list: (
+        (
+          await GET(`${RUNS}/PullRequestList?$select=asked`, {
+            ...as('viewer'),
+            headers: { 'ECF-Project': at.item.projectId },
+          })
+        ).data.value as Run[]
+      )[0]?.asked,
+    });
+    expect(await asked()).toEqual({ run: 'Approve and merge', list: 'Approve and merge' });
+    // The reading of the pull request notes why the gate still waits: in the words of the
+    // judgement itself, which the views recognise.
+    const verdict = judgePullRequest({
+      pull: {
+        number: at.number,
+        state: 'open',
+        author: { id: 'author', kind: 'person' },
+        head: { branch: 'feature', commit: commitOf(1) },
+        base: { branch: 'main' },
+      } as unknown as Parameters<typeof judgePullRequest>[0]['pull'],
+      reviews: [
+        {
+          by: { id: 'rev', kind: 'person' },
+          state: 'approved',
+          commit: commitOf(1),
+        } as unknown as Parameters<typeof judgePullRequest>[0]['reviews'][number],
+      ],
+      accounts: new Map([['rev', { person: 'reviewer', roles: ['Reviewer'] }]]) as never,
+      role: 'Reviewer',
+      count: 1,
+      target: 'main',
+    });
+    expect(verdict).toMatchObject({ outcome: 'waiting' });
+    const note = (verdict as { reason: string }).reason.replaceAll("'", "''");
+    await sql(`UPDATE ecf_RunPullRequests SET note = '${note}' WHERE run_ID = '${at.run.ID}'`);
+    expect(await asked()).toEqual({
+      run: 'Merge the pull request',
+      list: 'Merge the pull request',
+    });
+    // The same from the reason kept beside the note, whatever the note says.
+    await sql(
+      `UPDATE ecf_RunPullRequests SET note = 'Waits.', waitsFor = 'merge' WHERE run_ID = '${at.run.ID}'`,
+    );
+    expect((await asked()).run).toBe('Merge the pull request');
+    await sql(`UPDATE ecf_RunPullRequests SET waitsFor = 'approval' WHERE run_ID = '${at.run.ID}'`);
+    expect(await asked()).toEqual({ run: 'Approve and merge', list: 'Approve and merge' });
+  });
+
+  it('is found, filtered and sorted by the title of its work item, and not by what is filled for a read', async () => {
+    const first = await run('passed');
+    const firstTitle = `Net amount ${counter}`;
+    const second = await run('passed');
+    const rows = async (query: string) =>
+      (
+        (await GET(`${RUNS}/Runs?$select=ID,displayId,title&${query}`, as('viewer'))).data
+          .value as Run[]
+      ).map((row) => row.displayId);
+    expect(await rows(`$filter=title eq '${firstTitle}'`)).toEqual([first.item.displayId]);
+    expect(await rows(`$filter=contains(title,'amount ${counter}')`)).toEqual([
+      second.item.displayId,
+    ]);
+    expect(await rows(`$search="${firstTitle}"`)).toContain(first.item.displayId);
+    const mine = `ID eq ${first.run.ID} or ID eq ${second.run.ID}`;
+    const sorted = async (direction: string) => rows(`$filter=${mine}&$orderby=title ${direction}`);
+    expect(await sorted('asc')).toEqual(
+      [first, second]
+        .map((at, index) => ({ id: at.item.displayId, title: `Net amount ${counter - 1 + index}` }))
+        .sort((a, b) => a.title.localeCompare(b.title, 'en'))
+        .map((entry) => entry.id),
+    );
+    expect(await sorted('desc')).toEqual([...(await sorted('asc'))].reverse());
+    // What ECF fills for each read is in no table: a filter by it is refused with a sentence.
+    for (const filled of ["detail eq 'x'", 'canPause eq true', "contains(workItemUrl,'x')"]) {
+      await expect(rows(`$filter=${filled}`), filled).rejects.toMatchObject({
+        response: { status: 400 },
+      });
+    }
+    await expect(
+      GET(`${RUNS}/Requirements?$filter=url eq 'x'`, as('viewer')),
+    ).rejects.toMatchObject({ response: { status: 400 } });
+    await expect(
+      GET(`${RUNS}/PullRequestList?$filter=runUrl eq 'x'`, as('viewer')),
+    ).rejects.toMatchObject({ response: { status: 400 } });
+  });
+
+  it('names the codes of its parts in words, and does not show what an agent was given', async () => {
+    const at = await run('passed');
+    const part = async (path: string) =>
+      (await GET(`${RUNS}/Runs(${at.run.ID})/${path}`, as('viewer'))).data.value as Record<
+        string,
+        unknown
+      >[];
+    expect((await part('steps')).map((step) => [step.state, step.stateText])).toContainEqual([
+      'failed',
+      'Failed',
+    ]);
+    expect((await part('stages')).map((stage) => stage.stateText)).toContain('Awaiting decision');
+    expect((await part('artifacts')).map((artifact) => [artifact.kind, artifact.kindText])).toEqual(
+      [['code-review', 'Code review']],
+    );
+    const history = await part('history');
+    expect(history.length).toBeGreaterThan(0);
+    for (const event of history) {
+      const what = String(event.what);
+      expect(event.whatText).toBe(`${what[0]?.toUpperCase()}${what.slice(1).replaceAll('-', ' ')}`);
+    }
+    expect((await GET(`${RUNS}/Runs(${at.run.ID})/pullRequest`, as('viewer'))).data).toMatchObject({
+      state: 'open',
+      stateText: 'Open',
+    });
+    // The call of an agent is listed without its inputs, also when they are asked for.
+    await sql(
+      `INSERT INTO ecf_AgentInvocations (ID, run_ID, stage, round, step, attempt, product, model, endpoint, instructionsHash, inputsHash, outcome, inputs, costLimit, startedAt, endedAt)
+       VALUES (gen_random_uuid(), '${at.run.ID}', 'review', 1, 'look', 1, 'test', 'model', 'https://example.com', 'x', 'x', 'succeeded', '{"task":"secret text of the requirement"}', 1, now(), now())`,
+    );
+    const calls = await part('agentCalls');
+    expect(calls).toMatchObject([{ outcome: 'succeeded', outcomeText: 'Succeeded' }]);
+    expect(JSON.stringify(calls)).not.toContain('secret text');
+    await expect(
+      GET(`${RUNS}/Runs(${at.run.ID})/agentCalls?$select=inputs`, as('viewer')),
+    ).rejects.toMatchObject({ response: { status: 400 } });
   });
 
   it('is filled the same when the caller selects only some fields', async () => {
@@ -407,7 +537,7 @@ describe('requirements as the UI shows them', () => {
     });
     await readAllProjects(port);
     expect(await requirement(idle)).toMatchObject({
-      statusText: 'Created',
+      statusText: 'In Refinement',
       approvalText: 'Ready for Approval',
       priorityText: 'High',
       ecfActivity: false,
@@ -436,7 +566,12 @@ describe('requirements as the UI shows them', () => {
     const at = await run('passed');
     port.details.set(at.item.id, {
       description: 'As a clerk I want the net amount.',
-      links: [{ name: 'Process', url: 'https://example.com/process' }],
+      // Cloud ALM keeps what a person typed as an address: only addresses of the web are shown.
+      links: [
+        { name: 'Process', url: 'https://example.com/process' },
+        { name: 'Acts in the page', url: 'javascript:alert(1)' },
+        { name: 'A file', url: 'file:///etc/passwd' },
+      ],
     });
     const shown = await page(at.item.id, 'reviewer');
     expect(shown.requirement).toMatchObject({
@@ -454,7 +589,7 @@ describe('requirements as the UI shows them', () => {
         { id: 'approval', state: 'waiting' },
       ],
       statusText: 'Waits for approval',
-      asked: 'Approve',
+      asked: 'Approve and merge',
       askedOf: 'Reviewer',
       forMe: true,
       ended: false,
@@ -581,7 +716,16 @@ describe('features and pull requests as the UI shows them', () => {
     });
     await readAllProjects(port);
     const listed = async () => (await GET(`${RUNS}/Features('${id}')`, as('viewer'))).data;
-    expect(await listed()).toMatchObject({ ecfActivity: false, run: null, ecfState: null });
+    expect(await listed()).toMatchObject({
+      ecfActivity: false,
+      run: null,
+      ecfState: null,
+      statusText: 'Successfully Tested',
+    });
+    // A status ECF has no name for is shown in a readable form, not as the code.
+    await sql(`UPDATE ecf_WorkItemStates SET status = 'SOME_NEW_STATUS' WHERE ID = '${id}'`);
+    expect((await listed()).statusText).toBe('Some new status');
+    await sql(`UPDATE ecf_WorkItemStates SET status = 'SUCCESSFULLY_TESTED' WHERE ID = '${id}'`);
 
     // Its check: a run for the feature, of a template without a step that notes the feature.
     const check = `${at.run.ID.slice(0, 20)}cccc${at.run.ID.slice(24)}`;
@@ -643,7 +787,11 @@ describe('features and pull requests as the UI shows them', () => {
         statusText: 'In Progress',
       },
     ]);
-    expect(shown.standing).toMatchObject({ run: at.run.ID, asked: 'Approve', forMe: true });
+    expect(shown.standing).toMatchObject({
+      run: at.run.ID,
+      asked: 'Approve and merge',
+      forMe: true,
+    });
     expect(shown.code).toMatchObject({
       repository: REPOSITORY,
       branch: 'main',
@@ -762,7 +910,7 @@ describe('notifications', () => {
         kind: 'waiting',
         displayId: approval.item.displayId,
         title: `Net amount ${counter - 1}`,
-        text: 'Approve',
+        text: 'Approve and merge',
         seen: false,
         overdue: false,
       },
@@ -923,5 +1071,41 @@ describe('the change of a run for the diff view', () => {
     await sql(`DELETE FROM ecf_RunPullRequests WHERE run_ID = '${at.run.ID}'`);
     expect(await changeOf(at.run.ID)).toEqual({ none: 'The run has no pull request.' });
     expect(await read(at.run.ID, 'viewer')).toMatchObject({ hasChange: false });
+  });
+
+  it('says so when the git provider cannot be asked, and shows nothing of its answer', async () => {
+    const at = await run('passed');
+    // A provider that fails at every question, as when it cannot be reached.
+    setGitProvider({
+      label: git.label,
+      capabilities: git.capabilities,
+      repository() {
+        return new Proxy(
+          {},
+          {
+            get: () => async () => {
+              throw new Error('The provider answered 502: upstream of the test.');
+            },
+          },
+        );
+      },
+    } as unknown as Parameters<typeof setGitProvider>[0]);
+    const warned = vi.spyOn(cds.log('ecf'), 'warn');
+    try {
+      expect(await changeOf(at.run.ID)).toEqual({
+        none: 'The git provider could not be asked for the change now. Try again in a moment.',
+      });
+      // What the provider said is in the log of the installation, for who operates it.
+      expect(
+        warned.mock.calls.some(
+          ([text, detail]) =>
+            text === 'the change of a run could not be read from the git provider' &&
+            (detail as { run?: string }).run === at.run.ID,
+        ),
+      ).toBe(true);
+    } finally {
+      warned.mockRestore();
+      setGitProvider(git);
+    }
   });
 });
