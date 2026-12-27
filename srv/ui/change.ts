@@ -5,8 +5,15 @@
  *
  * The content comes from the git provider at the moment of asking; ECF keeps no copy of code.
  */
-import type { CodeFinding, Finding, GitProviderPort, Severity } from '@ecf/core';
+import {
+  type CodeFinding,
+  type Finding,
+  type GitProviderPort,
+  NOT_REVIEWED_BY_AI,
+  type Severity,
+} from '@ecf/core';
 import cds from '@sap/cds';
+import { reviewByPersonOf } from '../agents/review-by-person.ts';
 
 const LINKS = 'ecf.RunPullRequests';
 const PAST = 'ecf.RunPullRequestsPast';
@@ -158,6 +165,13 @@ async function findingsOf(
     .orderBy('createdAt desc')) as { kind: ChangeFinding['source']; content: string }[];
   const findings: ChangeFinding[] = [];
   const notes: string[] = [];
+  // A person in place of the AI review of the commit shown: said before what else was found.
+  const byPerson = await reviewByPersonOf(run, ['code-review']);
+  if (byPerson?.commit === commit) {
+    notes.push(
+      `The commit shown was ${NOT_REVIEWED_BY_AI}: the AI model declined the review, and ${byPerson.by} reviewed in its place.`,
+    );
+  }
   const seen = new Set<string>();
   for (const row of rows) {
     // Per kind, the record about the commit shown; without one, the latest.

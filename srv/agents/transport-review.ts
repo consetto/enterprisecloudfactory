@@ -43,6 +43,7 @@ import {
 import cds from '@sap/cds';
 import { deploymentTarget, gitProvider, workItemPort } from '../ports.ts';
 import { TRANSPORT_CHECK, type TransportCheckRecord } from '../systems/transport-check.ts';
+import { declinedAdvice } from './declined.ts';
 import { type DocumentRead, knowledgeDocuments } from './knowledge.ts';
 import { isPlainName, parseKept } from './material.ts';
 
@@ -63,13 +64,6 @@ export const MAX_SOURCE_CHARACTERS = 400_000;
 export const MAX_REQUIREMENTS = 10;
 /** How long the answer may get: findings with their places and reasons. */
 const REVIEW_ANSWER_TOKENS = 8000;
-
-/**
- * What a person can do when no model would review the code of a feature. The review is a step
- * of the check: nothing lets a feature pass it unreviewed.
- */
-const AFTER_DECLINED =
-  'Asking again may be answered, and costs again. No feature passes this check without its review: otherwise a developer cancels the run, and people review what the transport requests hold without ECF.';
 
 const LOG = cds.log('agents');
 const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -594,8 +588,11 @@ export class TransportReviewExecutor implements StepExecutor {
           }),
         ),
       );
+      // A model that declines is no fault a developer repairs: the reason says what can be done.
       return failed(
-        error.kind === 'declined' ? `${error.message} ${AFTER_DECLINED}` : error.message,
+        error.kind === 'declined'
+          ? `${error.message} ${await declinedAdvice(request, 'the code of the feature')}`
+          : error.message,
       );
     }
     const spent = {

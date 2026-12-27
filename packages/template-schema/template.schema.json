@@ -461,6 +461,10 @@
                   "enum": ["error", "warning", "info"]
                 }
               },
+              "declined": {
+                "description": "For a review: what can be done when every model declines to make it. person, when not set: a person with the role that approves next can continue the run without the AI review, with a note of what they reviewed. fail: the step stays failed, to be retried or the run cancelled.",
+                "enum": ["person", "fail"]
+              },
               "publish": {
                 "description": "Where the result is shown to people: as an activity entry on the work item, or in the pull request of the run.",
                 "oneOf": [
@@ -587,7 +591,7 @@
                 "enum": ["keep"]
               },
               "mark": {
-                "description": "For the check of what transport requests hold: link lets ECF add a link to the feature in Cloud ALM when the run has ended, named after the result and the time, leading to the run in ECF.",
+                "description": "For the check of what transport requests hold: link lets ECF add a link to the feature in Cloud ALM when the run has ended, named after the result and the time, leading to the run in ECF. A check that a later deployment of ECF made outdated gets a second link that says so.",
                 "enum": ["link"]
               },
               "notInGit": {

@@ -42,6 +42,11 @@ export function runAddress(id: string, path?: unknown, line?: unknown): string {
   return `${page}/change?${query.toString()}`;
 }
 
+/** The address of the page of a feature in the UI. */
+export function featureAddress(id: string): string {
+  return `${UI_PATH}/index.html#/Features('${encodeURIComponent(id)}')`;
+}
+
 /** Serves the built UI under `/ui`, when it is there. */
 export function serveUi(app: Application): void {
   const configured = (cds.env as { ecf?: { ui?: { folder?: string } } }).ecf?.ui?.folder;

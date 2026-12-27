@@ -16,7 +16,9 @@ import type {
   WorkItemPort,
 } from '@ecf/core';
 import cds from '@sap/cds';
+import { type ReviewByPersonRecord, reviewByPersonOf } from '../agents/review-by-person.ts';
 import { TRANSPORT_REVIEW, type TransportReviewRecord } from '../agents/transport-review.ts';
+import { type OutdatedCheck, outdatedOf } from '../systems/outdated-checks.ts';
 import {
   TRANSPORT_CHECK,
   type TransportCheckRecord,
@@ -164,6 +166,24 @@ export interface FeaturePage {
       /** What the reviewer says it could not review: a review with an entry here is incomplete. */
       notReviewed: string[];
     } | null;
+    /**
+     * Set when every model declined the AI review and a person continued the check without
+     * it: no AI reviewed the code, and `review` is nothing. Who, when, and what they wrote.
+     */
+    reviewedBy: { by: string; note: string; at: string } | null;
+    /**
+     * Set when a deployment of ECF wrote into a transport request of the check since it was
+     * made: the request carries code the check did not see, and the result no longer holds.
+     */
+    outdated: {
+      at: string;
+      /** The run whose deployment wrote, and the display id of its work item. */
+      run: string;
+      runDisplayId: string;
+      request: string;
+      /** How many objects it wrote. */
+      objects: number;
+    } | null;
     /** The comparison with git, when the run made one. */
     git: {
       outcome: 'passed' | 'blocked' | 'incomplete';
@@ -172,6 +192,13 @@ export interface FeaturePage {
       pullRequest: { number: number; url: string } | null;
     } | null;
   } | null;
+  /** Whether a run for the feature itself, as its check is, has not ended. */
+  checking: boolean;
+  /**
+   * Whether the person who asks may have the feature checked now: they hold a role that starts
+   * runs, and no check of it is under way.
+   */
+  canCheck: boolean;
 }
 
 /** The latest check of the transport requests of a feature, as its page shows it. */
@@ -184,17 +211,20 @@ async function checkOf(feature: string): Promise<FeaturePage['check']> {
     if (runs.length === 0) return undefined;
     return SELECT.one
       .from('ecf.Artifacts')
-      .columns('run_ID', 'content', 'createdAt')
+      .columns('ID', 'run_ID', 'content', 'createdAt')
       .where({ kind: TRANSPORT_CHECK, run_ID: { in: runs.map((run) => run.ID) } })
       .orderBy('createdAt desc');
-  })) as { run_ID: string; content: string; createdAt: string } | undefined;
+  })) as { ID: string; run_ID: string; content: string; createdAt: string } | undefined;
   if (!row) return null;
   let record: TransportCheckRecord;
   let reviewed: TransportReviewRecord | undefined;
+  let byPerson: ReviewByPersonRecord | undefined;
   let compared: TransportGitRecord | undefined;
   let marked: TransportMarkRecord | undefined;
   let run: { status: string; endReason: string | null } | undefined;
+  let outdated: OutdatedCheck | null;
   try {
+    outdated = await outdatedOf(row.ID);
     record = JSON.parse(row.content) as TransportCheckRecord;
     // The review of the same run, where the run got that far.
     const kept = (await cds.tx(() =>
@@ -205,6 +235,9 @@ async function checkOf(feature: string): Promise<FeaturePage['check']> {
         .orderBy('createdAt desc'),
     )) as { content: string } | undefined;
     reviewed = kept ? (JSON.parse(kept.content) as TransportReviewRecord) : undefined;
+    // A person in place of the AI review: then the run has no review of an agent to show.
+    byPerson = await cds.tx(() => reviewByPersonOf(row.run_ID, [TRANSPORT_REVIEW]));
+    if (byPerson) reviewed = undefined;
     const withGit = (await cds.tx(() =>
       SELECT.one
         .from('ecf.Artifacts')
@@ -245,6 +278,14 @@ async function checkOf(feature: string): Promise<FeaturePage['check']> {
     outcome: record.outcome,
     title: transportCheckTitle(record),
     system: record.system,
+    reviewedBy: byPerson ? { by: byPerson.by, note: byPerson.note, at: byPerson.at } : null,
+    outdated: outdated && {
+      at: outdated.at,
+      run: outdated.run,
+      runDisplayId: outdated.runDisplayId,
+      request: outdated.request,
+      objects: outdated.objects.length,
+    },
     transports: record.transports.map((transport) => ({
       id: transport.id,
       origin: transport.origin,
@@ -516,6 +557,7 @@ export async function featurePage(
   port: WorkItemPort | undefined,
   provider: GitProviderPort | undefined,
   id: string,
+  user?: Pick<cds.User, 'is'>,
 ): Promise<FeaturePage | undefined> {
   const { SELECT } = cds.ql;
   const state = await stateOf(id);
@@ -590,6 +632,15 @@ export async function featurePage(
         ended: ENDED.includes(latest.status),
       }
     : null;
+
+  // The runs for the feature itself are not among those that work for it: its check is one.
+  const checking =
+    (await cds.tx(() =>
+      SELECT.one
+        .from(RUNS)
+        .columns('ID')
+        .where({ kind: 'feature', workItem: id, status: { 'not in': ENDED } }),
+    )) !== undefined;
 
   const pulls = await pullsOf(runs.map((run) => run.ID));
   const code: FeaturePage['code'] = { repository: null, branch: null, files: [], notes: [] };
@@ -702,6 +753,9 @@ export async function featurePage(
       startedAt: run.startedAt,
     })),
     check: await checkOf(id),
+    checking,
+    canCheck:
+      user !== undefined && (user.is('RequirementEngineer') || user.is('Developer')) && !checking,
   };
 }
 

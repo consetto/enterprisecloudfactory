@@ -5,7 +5,7 @@
 | Status | Draft 0.2. The points of section 11 were confirmed by the product owner on 2026-11-28. |
 | Date | 2026-11-28 |
 | Scope | The architecture of the whole product, and the detailed design of the first milestone (M1) inside it, with what was built of it and what trials showed, each under its date. |
-| Basis | `requirements.md` draft 1.0 (38 decisions and 244 requirements on 2026-11-28, of which 117 belong to M1 in full and 24 in part; 74 decisions on 2026-12-26), the spike results in its section 11.1, and four fact-finding rounds of 2026-11-28 on CAP on BTP, GitHub, Claude Code in CI, and the projects calmcp and ARC-1 (sources in section 14). |
+| Basis | `requirements.md` draft 1.0 (38 decisions and 244 requirements on 2026-11-28, of which 117 belong to M1 in full and 24 in part; 77 decisions on 2026-12-26), the spike results in its section 11.1, and four fact-finding rounds of 2026-11-28 on CAP on BTP, GitHub, Claude Code in CI, and the projects calmcp and ARC-1 (sources in section 14). |
 | Reading guide | Sections 1 to 9 describe the architecture that holds for all releases. Section 10 is the design of M1. Section 11 lists what the product owner has to confirm. Statements marked *unverified* were not confirmed in a primary source and are covered by a spike in section 12. |
 
 ## 1. Goals and quality drivers
@@ -599,7 +599,9 @@ text and returns text, and has no tools.
    the step. So does a declined task, an answer cut off at its cap, and a passed time limit. For
    a requirement that every model declined, the reason says what a developer can do, ask again
    or cancel the run, and the requirement gets an entry that no review was made (section 7.8;
-   requirements D68).
+   requirements D68). Since 2026-12-26 the reason also names the role whose holders can review
+   in place of the agent and continue the run without the AI review (section 7.7; requirements
+   D75).
 7. **Record.** Every call is stored with product, model asked and model that answered, address,
    fingerprints of instructions and inputs, a list of what was given (titles and sizes, no
    content), tokens, ECF's estimate of the cost, and the outcome (AI-08). The review is stored as
@@ -921,6 +923,7 @@ result that arrives twice, late, or for an attempt that no longer counts stays w
 | Decision | A transition in Cloud ALM; the git provider adapter later (since built: a review, the merge or the closing of a pull request, section 7.9) | Leaves the stage, or rejects it. Recorded with person, channel, revision and evidence (GOV-01). |
 | Accountable person | The directory of persons, or a developer who starts the stage | Goes on with the steps. Until then the run waits (D40). |
 | Pause, resume, cancel, retry | A developer | While paused, results and decisions are taken and nothing new is started: a person who starts a stage or retries a step is told "The run is paused. Resume it first." (409). Cancel withdraws the running step. |
+| Step waived (`step-waived`) | A person with the role that approves next, through `continueWithoutReview` | For a review every model declined: the failure is cleared and the run goes on with the next step. The step returned nothing, no check is recorded as passed, and the history says `step.waived` with the person and their note, which also goes to the audit record. Ignored for a paused run, for a step that is no review, and where the template says `declined: fail` |
 
 A decision in Cloud ALM that is already there when the gate opens counts, because the person may
 approve while the run is still busy (CALM-13). A stage the run returned to needs a new decision: a
@@ -956,6 +959,24 @@ UI (section 7.17), the kill switch (section 7.3), and decisions read from pull r
 7.9). Still open: the directory of persons, so a generating stage still waits for a developer to
 start it; stage tags; layered configuration.
 
+**A person in place of an AI review** (requirements D75; decided and built on 2026-12-26;
+section 11, point 147). When every model declines a review, the run fails at that step, and
+until then it could only be retried or cancelled. Now a person can review in place of the agent
+and continue the run: the action `continueWithoutReview(note)` of a run, as a button on its
+page where `canContinueWithoutReview` says that it is possible for who asks.
+
+| Question | As built |
+| --- | --- |
+| For which steps? | An agent step that reviews: the review of a requirement, the code review, and the review of a tested feature (results `requirement-review`, `code-review`, `transport-review`). A template switches it off for a step with `declined: fail`; `declined: person` is the default. On any other step the setting is refused when the template is checked |
+| When? | The run has failed at that step and is not paused, and the last call of the agent for the step ended as declined, in the attempt that failed. A step that failed for another reason is retried: a fault of the installation is repaired, not worked around by the note of a person |
+| Who? | The role that approves at the next gate: the role of the next approval in a pull request, from the stage of the step on. Where the next approval is given in Cloud ALM, which names no role, or none follows, the role that steers the run in that stage. With the delivered templates: a requirement engineer for the review of a requirement, a reviewer for the code review, a developer for the review of a tested feature |
+| The note | What the person reviewed and found, 10 to 2,000 characters. It is text of a person wherever it is shown, escaped like every other, and it is never given to an agent |
+| What is written first | What people read outside ECF, before the run goes on: for a requirement the entry of the stage in Cloud ALM, in place of the one that said that no review was made (section 7.8); for a code review the check and the comment in the pull request (section 7.10). When that cannot be written the run is not continued and the action answers 502; writing it again changes nothing, so the action can be repeated. The review of a tested feature is shown in ECF and in the mark of the feature, which read the record |
+| What is kept | In one transaction under the lock of the run: the event `step-waived`, and a record of a kind of its own, `review-by-person`, with who, when, the note, and the call of the agent that was declined. It is never of the kind of a review of an agent, so nothing that reads the reviews of agents takes the note for one. The execution of the step stays failed, with the summary "No AI review: continued by <person>." |
+| What it never says | That an AI reviewed. Where the review would be shown stands "not reviewed by AI; reviewed by <person>", with the note |
+| Afterwards | A later commit sends the run back to the review, as after a review of an agent. The design, the generation and the code review no longer hand an agent the AI review of the requirement from an earlier round once a person reviewed after it: that review is of the requirement as it was before |
+| Refusals | 404 for no such run; 403 without the role; 409 where the run does not stand at a declined review, is paused or has ended, or the template forbids it; 400 for a note that is too short or too long; 502 where Cloud ALM or the git provider could not be written to |
+
 ### 7.8 What ECF writes to a work item
 
 Built in work package 5 for requirements (tasks). Writing is off unless the installation switches
@@ -973,6 +994,12 @@ category of the refusal. A later attempt changes it in place, and a review that 
 place (requirements D68). Where the entry replaces a review ECF made of the requirement as it
 was before, it says that an earlier review stood there, that it does not hold for the
 requirement as it is now, and that it is kept with the run.
+
+Since 2026-12-26 the entry also says, under "Next", who can continue the run without the AI
+review, where the template allows it (section 7.7; requirements D75). When a person does, the
+entry is replaced by one headed "Requirement review by ECF · not reviewed by AI; reviewed by
+<person>": that the model declined and gave no reason, that this is no judgement of the
+requirement, and what the person reviewed and found, in their words.
 
 The mark of an entry is the sentence "ECF run <id>, stage <stage>." with its full stop, so that
 the mark of one stage is not found in the mark of another whose name begins with it. An entry
@@ -1041,9 +1068,16 @@ started a stage of the run or answers for one, and who started the run. Such a p
 ask for changes. The pull request has to go into the branch of the project: one that goes
 elsewhere leaves the gate waiting, and one that was merged elsewhere rejects it, because the
 change will not reach the branch any more.
-The gate is passed when the pull request is merged with the approvals it asks for, also when the
-request for changes of another reviewer still stands for that commit: who merges decides at the
-provider, and ECF records who approved. While the pull request is open, the gate is rejected
+The gate is passed when the pull request is merged with the approvals it asks for. Merged over
+the request for changes of another reviewer with the role, which still stands for that commit,
+it waits (requirements D76, since 2026-12-26; until then it passed): for that reviewer to
+approve the merged commit, or for the request to be dismissed at the provider. The merge cannot
+be taken back and nothing can be reworked in the pull request, so the gate does not go back to
+an agent; the note of the pull request names the reviewer, and the lists ask to "Approve the
+merged pull request". Nothing is deployed while it waits, and a later change to the same
+objects is refused at its deployment until this one is deployed (D70). Where the provider's
+branch protection asks for approvals, the provider itself refuses such a merge. While the pull
+request is open, the gate is rejected
 when such a person asks for changes to that commit; it is rejected as well when the pull request
 is closed without a merge. What an account said last and has not taken back counts. A comment
 says nothing about approval. A review that was dismissed says nothing either: a request for
@@ -1189,9 +1223,16 @@ When the provider does not return the whole list of the changed files, the step 
 model is asked. A review this step made of the same commit in an earlier round, and passed
 under the same rules, is used again and not paid for twice: the run comes back with the same
 commit when an agent that was to rework it changed nothing. When every model declines the
-review, the reason says that asking again may be answered and costs again, and that no change
-passes the stage without its review: otherwise a developer cancels the run, and people review
-the pull request without ECF.
+review, the reason says that asking again may be answered and costs again, and what else can be
+done. Since 2026-12-26 that is: a person with the role that approves the pull request reviews
+the change and continues the run without the AI review (section 7.7; requirements D75), or the
+run is cancelled. With `declined: fail` on the step the reason says that the template lets no
+run go on without this review. A run that was continued shows it where the review would be: the
+check "ECF code review" on the commit is neutral, not passed, with the title "Not reviewed by
+AI: a person continued the run", and the one comment of the run in the pull request says who
+reviewed and what they wrote, in place of what a review of an earlier commit said there. The
+pull request of the run keeps `reviewOutcome` `by-person`, and the list of pull requests shows
+"No AI review".
 
 **Where people see it.** As the step's `publish` says: a check named "ECF code review" on the
 reviewed commit with the findings at their lines, one comment in the pull request that ECF changes
@@ -1397,7 +1438,9 @@ built (point 39).
 - *A named transport request is asked for at the system* before it is kept: the action
   `nameTransport` refuses a request the system does not have or that cannot be used (409), says
   so when the system could not be asked (502), needs the key for deployments to that system
-  (409 without it), and refuses a run that has ended (409).
+  (409 without it), and refuses a run that has ended (409). Since 2026-12-26 it answers with a
+  warning, and keeps the name, when the request belongs to a feature whose check has ended: a
+  deployment into it makes that check outdated (section 7.19).
 - *Where the objects of a change may go.* The file `.abapgit.xml` is read from the protected
   branch and not from the change, since it says in which folder the objects are and how a folder
   stands for a package: a change that could write it could send its objects anywhere. A
@@ -1751,7 +1794,7 @@ requirement of the tenant was in, the names of SAP's description of the Tasks AP
 | Part | How it is built |
 | --- | --- |
 | What a notification is | Nothing that is kept: it is read from the state of the runs when it is asked for (`notifications()`), and it is gone when its run has moved on. So there is nothing to clean up, and nothing can tell of a state that no longer holds. |
-| The kinds | `waiting`: something is asked of the person, an approval, a start, a change. `failed`: a run they answer for failed. `due`: the time limit of what waits for them ends within 48 hours, or has passed. "For the person" means what it means in the work list: they are accountable for the stage, or hold the role that can act. |
+| The kinds | `waiting`: something is asked of the person, an approval, a start, a change. `failed`: a run they answer for failed. `due`: the time limit of what waits for them ends within 48 hours, or has passed. "For the person" means what it means in the work list: they are accountable for the stage, or hold the role that can act. Since 2026-12-26 also `outdated`: the check of a tested feature went outdated (section 7.19), for who is accountable for the run that made the check or holds the role that steers it. It is read from the check, not from the state of a run, opens the page of the feature, goes by the switch of `waiting`, and is gone when the feature was checked again, or after 14 days. |
 | New or seen | ECF keeps per person which notification they have seen in which state (`NotificationsSeen`: run, kind, and since when). A run that comes back to a state is new again. Opening the bell notes everything shown as seen. |
 | The bell | In the header, with the number of new notifications; it asks again every minute. Its list shows the work item, what is asked or what happened, and since when; a press opens the run. |
 | The settings | A second area, "Notifications", with a switch per kind, kept per person (`UserSettings`). A kind that is switched off is not told and not counted. |
@@ -1831,11 +1874,11 @@ the framework asks the backend for a resource of that name.
 
 | Part | As built |
 | --- | --- |
-| The state of a run | One vocabulary in every list, tile and page: "Waits to be started", "In work", "Waits for approval", "Waits for a change", "Needs attention", "Paused", "Done", "Stopped". The lists of runs, requirements and features filter by these words (`RunStates` of the run service) |
+| The state of a run | One vocabulary in every list, tile and page: "Waits to be started", "In work", "Waits for approval", "Waits for a change", "Needs attention", "Paused", "Done", "Stopped". The lists of runs, requirements and features filter by these words (`RunStates` of the run service). Since 2026-12-26 the list of features has one more, "Check outdated", for a feature whose latest check a deployment made outdated while no run for it is under way (section 7.19) |
 | The title of a run | A column of the view of the runs, taken from the work item as ECF last read it, so that the lists search, filter and sort by it in the database. Before, the backend filled it in for each read |
 | Columns the backend fills in | What is in no table, such as the address in Cloud ALM or what the person may do, is annotated as not filterable. A caller who filters by such a column all the same is answered with 400 and a sentence, in place of an error of the database |
 | Fixed lists | `WorkItemKinds`, `SystemRoles` and `RunStates` are lists of codes and names, in no table and the same for everyone: whoever may call the run service reads them, whatever project they reach. They feed the dialogs of `start` and `nameTransport` and the filters |
-| What is asked at a pull request | `RunPullRequests.waitsFor` says what the pull request of a run still waits for, `approval` or `merge`, as the reading of the pull request noted it. The view makes "Merge the pull request" of an approval that only lacks the merge, and "Approve and merge" otherwise, in the same words in the list of runs and the list of pull requests |
+| What is asked at a pull request | `RunPullRequests.waitsFor` says what the pull request of a run still waits for, `approval` or `merge`, as the reading of the pull request noted it. The view makes "Merge the pull request" of an approval that only lacks the merge, "Approve the merged pull request" of a merged one that still waits, and "Approve and merge" otherwise, in the same words in the list of runs and the list of pull requests |
 | Starting a run | "Start a run" is offered only to requirement engineers and developers, who may use it; the service refuses everyone else as before |
 | Lists | Every list of ECF's own pages shows all its rows: projects, accounts, the people of a team, the files and findings of a change, the files of a feature. A list of a model stops at a hundred unless told otherwise, which it now is |
 | Language and formats | The texts of ECF are English only, so UI5 is told to speak English too; dates and numbers follow the format of the browser |
@@ -1928,7 +1971,8 @@ the result on the feature in Cloud ALM.
 | What ECF cannot bring to git | ECF writes the source files of an object git already has, and removes the files of an object the system no longer has. An object git does not have at all needs its metadata file, which ECF does not write: abapGit knows the original language and the attributes of the object, ECF would guess them. The same holds for an object written from values, such as a data element, that differs. Both block with what to do, and then no pull request is opened for the other objects either: half of a feature in git would look like all of it. A project without a repository blocks as well; its template leaves the step out. |
 | What people see | The page of the feature shows the latest check: how it went, the requests with their state and where ECF knows them from, the review with its summary and criteria, the comparison with git with the link to the pull request, the findings of the system, of the review and of the comparison, and what was not checked. |
 | Repetition | A review that was made for a round of its stage is not made, and not paid for, twice: a step that is carried out again, because its instance died before the result was taken, uses the record. |
-| What the run keeps | One record per check (kind `transport-check`), one per review (kind `transport-review`) and one per comparison (kind `transport-git`), with the findings in the common form; the call of the agent with what it was given, not its content; and an entry in the audit record for a pull request ECF opened or continued. |
+| A review every model declined | A developer can review in place of the agent and continue the run (section 7.7; requirements D75). The page of the feature then shows "Not reviewed by AI; reviewed by <person>" with the note and no review of an agent, and the link in Cloud ALM is named after the result with ", not reviewed by AI" at its end. |
+| What the run keeps | One record per check (kind `transport-check`), one per review (kind `transport-review`) and one per comparison (kind `transport-git`), with the findings in the common form; the call of the agent with what it was given, not its content; and an entry in the audit record for a pull request ECF opened or continued. Since 2026-12-26 the record of the check keeps for each object the hash of its active version, part by part, or of its values (`objects[].version`): what a later check can compare with (requirements D77). |
 
 **The mark on the feature.** People move a feature forward in Cloud ALM, so that is where they
 should see how its check went. Tried against the test tenant on 2026-12-22: the Features
@@ -1952,6 +1996,26 @@ as long after each further refusal, six hours at most. The run keeps what was
 written (kind `transport-mark`), the audit record has an entry, and the page of the feature
 says which link the feature has. A template with `mark` is refused when the installation does
 not write to Cloud ALM or does not know its own address.
+
+**A check that goes outdated** (requirements D77; decided and built on 2026-12-26; section 11,
+point 147). An SAP system keeps an object locked to the open request that holds it, so a later
+change to the same object goes into the same request: a developer names the request of the
+tested feature for the new run, and ECF deploys into it. The request then carries code that was
+never checked or tested for the feature. ECF does not refuse such a deployment. It marks the
+check as outdated and says so.
+
+| Question | As built |
+| --- | --- |
+| What does ECF know of a check? | Every check of a feature writes a row (`FeatureChecks`: run, feature, system, when it began) and the requests it covers (`FeatureCheckTransports`), before it reads the system, and notes on the row when it kept its record. Checks made before this was built are noted from their records when the backend starts (`noteEarlierChecks`) |
+| What makes a check outdated? | A deployment of ECF to a development system that wrote at least one object, created, changed, activated or deleted, on a request a check covers. Not a deployment to a sandbox, whose requests move nothing on, and not one that was refused or changed nothing. A deployment that failed and left objects behind counts |
+| Which checks? | For each feature the check that holds, which is its latest one with a record, and every check of it that began after that one and before the deployment ended: such a check may have read an object before it was written. A check that begins afterwards sees everything and is current |
+| What is kept | On the row of the check: when, the run whose deployment wrote, the request and the objects. The audit record gets `run.check-outdated` for the run that made the check, and the record and the summary of the deployment say which feature's check it made outdated |
+| The warning before | `nameTransport` answers with a warning when the request named for a development system is covered by a check that has ended. The name is kept all the same |
+| On the page of the feature | A warning strip with who wrote how many objects into which request and when, a link to that run, and "Check again" for requirement engineers and developers while no check of the feature is under way; it starts a run for the feature as `start` does. The line of the result reads "Outdated, was: …" |
+| In the list of features | The state "Check outdated", while no run for the feature is under way; "Done" would read as a check that passed and holds |
+| At the bell | A notification of the kind `outdated` (section 7.17) |
+| In Cloud ALM | The link of the check cannot be renamed, so it goes on saying "passed". The marking task adds a second link beside it, named "ECF check <time>: outdated since <time>, a later change was written into <request>", to `/features/<id>?check=<check>` below the address of the installation, which leads to the page of the feature. Written under the rules of the mark: only where the template of the check asks for a mark and its run has ended, within seven days, once, with the audit event `run.feature-marked` and the result `outdated`; not for a check that a later check of the feature has replaced |
+| What ECF does not see | Only deployments of ECF. A change a person makes in the system by hand, into the same request, makes no check outdated. For that a check is planned for the moment a feature is set to "Ready for Production": that the code is still what was checked at "Successfully Tested" (requirements D77). The hash the record of a check keeps per object is for it. Not built |
 
 **Tried on real systems on 2026-12-23**, with the test tenant of Cloud ALM, the development
 system of the tests, the test repository and a real model, for three features that runs of ECF
@@ -2693,6 +2757,7 @@ Settled while building the deployment step:
 | 144 | **What the first installation on BTP showed** (2026-12-23; findings of the product owner and of the trial, built on 2026-12-23). ECF ran on BTP from a requirement to a transport request and through the check of a tested feature; what stood in the way was in the installation and in the session, not in the runs. | (a) **The session.** A browser kept the page beyond the session, and the page then showed nothing: its calls were answered with the sign-in page. The page is no longer kept by a browser; every call of the UI says that it comes from a script, so that the application router answers an ended session with 401, and the page then loads again, which leads through the sign-in and back. People sign out in the menu of the person: the router ends a session only for a request with the token of that session, and the identity service then shows a page of the router. A new role needs a new session. (b) **The model key.** A key that is configured can be one the provider refuses, as a key of the organisation without the id of a workspace. The id is taken from the service of the key (`workspaceId` in `ecf-model`), before the setting and the environment variable. The backend asks the provider with a request that costs nothing, at the start and for the page "Administration", which shows a refused key as "Not usable" with the reason. (c) **An SAP system that gives no answer** is said in words, with the Cloud Connector as the first place to look, before the status ARC-1 passes on. (d) **A step that failed** is a warning in the log, with the reason the run shows. (e) **A feature that was checked** counts as a feature with activity of ECF, also when no run for a requirement worked for it (view `FeatureActivity`). Open, on the list of the product owner: value helps for the Cloud ALM project and the repository on the page "Administration"; a trial with a person who is a viewer only. |
 | 145 | **What the tests of edge cases on BTP showed** (2026-12-24; decided by the product owner and built on the same day). Requirements with odd content, and pull requests in odd states, ran through the delivered template on BTP: a vague one, one without a description, one of 64,000 characters, one with markup in its title, one that addresses the reviewer; a design merged without an approval, approved and not merged, changed by a person after the approval. Two full runs reached the transport request. | (a) **A request passed on to another model** failed at its next turn: the reply of that model begins with a block the interface takes back only from a request that names the fallback, and the count of the input before each turn did not. It does now. (b) **An SAP system that gives no answer during the comparison of a code review** made the review incomplete, which sent the change back to an agent with nothing to change; the step now fails before a model is asked, and a retry makes the review (section 7.10). (c) **A review that requests changes to a design** ended the run. The gate now has a way of its own for it (`onChangeRequest`), and the design step reworks the design from what the reviewers wrote (requirements D67; section 7.13). The product owner chose the rework over a run that only waits for people. (d) **A requirement every model declines** looked like a broken step. The run stays failed with a retry and says what can be done, and the requirement in Cloud ALM says that no review was made (requirements D68; section 7.8). |
 | 146 | **What the hardening before the first release found** (2026-12-25 and 2026-12-26; a review of the whole code by area, repaired on the same days; not yet confirmed by the product owner, and five of the repairs are decisions, requirements D69 to D73). The review looked at the run engine, the agent steps, the work with git, Cloud ALM and the SAP system, the UI with who reaches what, and the tests themselves. Nothing in it changed what a run is; what it found was in what happens when something outside ECF fails, is slow or says something unexpected. | (a) **The run engine** (section 7.1): the work of a scheduled task runs outside the queue, an instance whose queue is stuck ends and is started anew (D71), losses of a step are counted apart from attempts, the sign of life goes on until a result is stored, an instance that is stopped lets go of its steps, a transition that cannot be handled is given up after ten failures, a retry is refused while agents are stopped or the cost limit is reached, and ECF retries by itself when agents are allowed again (D73, section 7.3). (b) **The agent steps** (sections 7.3, 7.8, 7.10, 7.12, 7.13, 7.19): a review that requests changes to the code goes back to the agent with the reviewers' words (D69), an incomplete code review fails its step in place of sending the change back, a review of the same commit is not paid for twice, a job nobody waits for is ended at the provider, a job without a result is reckoned at its limit, and the title of a section of a task takes only plain names. (c) **Git** (section 7.9): a merged pull request with its approvals passes although a request for changes stands, a dismissed review brings no approval back, a strict gate waits while a commit names no account (D72), a pull request with more reviews than ECF reads decides nothing, an account is checked at the provider when it is mapped, a rate limit holds every call of its token back, and only signed deliveries count. (d) **Cloud ALM and the SAP system** (sections 7.2, 7.11, 12.4): the development system is compared with the versions a change started from before it is written (D70), a deployment that ends early takes back what it wrote, the settings of abapGit come from the protected branch and a folder stands for a package of the project only, paging goes by the rows received, a record that cannot be read is left out and named, and that something is not there is taken from ARC-1 only when it says so beyond doubt. (e) **The UI and access** (section 7.17): one vocabulary for the state of a run, lists that show all rows, the choice of project, repository and branch from lists, a page of the frame for a person without a role, and the check of who reaches a project in a transaction of its own. (f) **The tests** (sections 7.1 and 8.7, `docs/development.md`): the kill test reaches its test process through a socket, since a port at the loopback address was answered by another program; integration tests start without the connections of the shell; contract tests can be required. Two attacks were added to the list of the security tests (section 8.7): a change that brings its own settings of abapGit or names a package of another project, and a deployment over a version the change did not start from. |
+| 147 | **Three decisions after the hardening, and the move of CAP and UI5/Fiori** (2026-12-26; decided by the product owner, the three built on the same day; requirements D74 to D77). As the hardening left it, a review every model declined left only a retry or the end of the run; a pull request merged over a request for changes passed its gate (point 146, c); and a later change could go into the transport request of a tested feature unnoticed. The product owner decided each. Separately, CAP and UI5/Fiori were moved out of release 1 (D74). | (a) **A person in place of an AI review** (D75; section 7.7): the action `continueWithoutReview` with a note, for the role that approves at the next gate; the engine event `step-waived`; a record of its own kind, `review-by-person`; and where the review would be shown, on the requirement in Cloud ALM, in the pull request, on the page of the feature, stands "not reviewed by AI; reviewed by" the person. Nothing is recorded as passed, and a template can forbid it per step (`declined: fail`). (b) **Merged over a request for changes** (D76; section 7.9): the gate waits until the reviewer who asked approves the merged commit or the request is dismissed; nothing goes back to an agent, and nothing is deployed while it waits. (c) **A check that goes outdated** (D77; section 7.19): a deployment of ECF into a request of a feature whose check has ended is not refused; the check is marked as outdated, which shows on the page of the feature with "Check again", in the list of features, at the bell and as a second link in Cloud ALM, and naming such a request warns. A check at "Ready for Production" that the code is still what was checked is for later; the record of a check keeps a hash per object for it. (d) **CAP and UI5/Fiori** (D74) follow in release 1.1 or 1.2: release 1 delivers ABAP and generic code. Nothing was built for it. |
 
 Chosen while building the generating step, within these points and for the product owner to
 see: the change travels from the job as the changed files with their whole content, and ECF

@@ -5,11 +5,24 @@
  *
  * What the mark says is tested with the check itself (transport-check.test.ts). Here the runs
  * are rows that have ended, and Cloud ALM is a stand-in that can refuse.
+ *
+ * The same for the second link of a check, which says that a later deployment made it outdated
+ * (requirements COD-18).
  */
 import cds from '@sap/cds';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { setWorkItemPort } from '../../srv/ports.ts';
-import { markCheckedFeatures, pauseAfterRefusals } from '../../srv/workitems/check-mark.ts';
+import {
+  beginFeatureCheck,
+  endFeatureCheck,
+  outdateChecks,
+} from '../../srv/systems/outdated-checks.ts';
+import {
+  markCheckedFeatures,
+  markOutdatedChecks,
+  outdatedName,
+  pauseAfterRefusals,
+} from '../../srv/workitems/check-mark.ts';
 import { FakeWorkItems } from './fake-work-items.ts';
 import { backend } from './support.ts';
 
@@ -188,5 +201,143 @@ describe('the marking of checked features in Cloud ALM', () => {
     } finally {
       restore();
     }
+  });
+});
+
+describe('the link that says a check is outdated', () => {
+  const PLAIN = '00000000-0000-4000-a000-000000000002';
+  let requests = 0;
+  /** A check that has ended, and a deployment that wrote into its request afterwards. */
+  async function outdatedCheck(minutesAgo = 5) {
+    const at = await endedCheck(minutesAgo);
+    requests += 1;
+    const request = `DEVK92${String(requests).padStart(4, '0')}`;
+    const check = await beginFeatureCheck({ ...at, system: 'DEV', requests: [request] });
+    await endFeatureCheck(check, cds.utils.uuid(), new Date().toISOString());
+    const outdated = await outdateChecks({
+      system: 'DEV',
+      request,
+      by: { run: cds.utils.uuid(), stage: 'build' },
+      objects: ['CLAS ZCL_ORDER'],
+    });
+    expect(outdated.map((entry) => entry.id)).toEqual([check]);
+    return { ...at, check, request };
+  }
+  const linkedAt = async (check: string) =>
+    (await sql(`SELECT outdatedLinkedAt FROM ecf_FeatureChecks WHERE ID = '${check}'`)).rows[0]
+      ?.outdatedlinkedat;
+
+  beforeEach(async () => {
+    // Every test has its own checks: those of the tests before are out of the time for a link.
+    await sql(
+      `UPDATE ecf_FeatureChecks SET outdatedAt = now() - interval '30 days' WHERE outdatedAt IS NOT NULL`,
+    );
+  });
+
+  it('is written while no transaction is open, to the page of the feature, and noted after it, once', async () => {
+    const { feature, check, request } = await outdatedCheck();
+    const writer = port.writer;
+    if (!writer) throw new Error('The stand-in for Cloud ALM cannot write.');
+    const ensureLink = writer.ensureLink;
+    let transaction: unknown = 'not asked';
+    let noted: unknown = 'not asked';
+    writer.ensureLink = async (ref, link) => {
+      transaction = (cds.context as { tx?: unknown } | undefined)?.tx;
+      // Seen from another connection: nothing is noted yet.
+      noted = await linkedAt(check);
+      return ensureLink(ref, link);
+    };
+    try {
+      expect(await markOutdatedChecks(ECF)).toBe(1);
+    } finally {
+      writer.ensureLink = ensureLink;
+    }
+    expect(transaction).toBeUndefined();
+    expect(noted).toBeNull();
+    const [link] = linksOf(feature);
+    expect(link?.url).toBe(`${ECF}/features/${feature}?check=${check}`);
+    expect(link?.name).toContain(`a later change was written into ${request}`);
+    expect(await linkedAt(check)).not.toBeNull();
+    const written = port.written.length;
+    expect(await markOutdatedChecks(ECF)).toBe(0);
+    expect(port.written.length).toBe(written);
+  });
+
+  it('is named after the time of the check, as the link of the check is, and fits a name in Cloud ALM', () => {
+    expect(outdatedName('2026-12-22T11:05:09.120Z', '2026-12-24T08:30:00.000Z', 'DEVK900123')).toBe(
+      'ECF check 2026-12-22 11:05 UTC: outdated since 2026-12-24 08:30 UTC, a later change was written into DEVK900123',
+    );
+    expect(
+      outdatedName('2026-12-22T11:05:09.120Z', '2026-12-24T08:30:00.000Z', 'R'.repeat(400)),
+    ).toHaveLength(255);
+  });
+
+  it('waits for the end of the run, and is not written where the template asks for no mark or a later check replaced this one', async () => {
+    const { asked, restore } = refusing(new Set());
+    try {
+      // The run of the check still goes on: its link names the time it ended.
+      const running = await outdatedCheck();
+      await sql(
+        `UPDATE ecf_Runs SET endedAt = NULL, endReason = NULL, status = 'running' WHERE ID = '${running.run}'`,
+      );
+      expect(await markOutdatedChecks(ECF)).toBe(0);
+      expect(asked.has(running.feature)).toBe(false);
+      await sql(
+        `UPDATE ecf_Runs SET endedAt = now(), endReason = 'completed', status = 'completed' WHERE ID = '${running.run}'`,
+      );
+      expect(await markOutdatedChecks(ECF)).toBe(1);
+      expect(linksOf(running.feature)).toHaveLength(1);
+
+      // A template that does not have the feature marked: ECF writes nothing to it.
+      await sql(
+        `INSERT INTO ecf_TemplateRevisions (ID, template, name, source, location, revision, schemaVersion, content, parsed, notices, loadedAt, loadedBy)
+         SELECT '${PLAIN}', template, name, source, location, 'r2', schemaVersion, content, replace(parsed, ',"mark":"link"', ''), notices, loadedAt, loadedBy
+         FROM ecf_TemplateRevisions WHERE ID = '${REVISION}' ON CONFLICT DO NOTHING`,
+      );
+      const plain = await outdatedCheck();
+      await sql(`UPDATE ecf_Runs SET revision_ID = '${PLAIN}' WHERE ID = '${plain.run}'`);
+      expect(await markOutdatedChecks(ECF)).toBe(0);
+      expect(asked.has(plain.feature)).toBe(false);
+
+      // The feature was checked again before the link was written: the old check needs no notice.
+      const replaced = await outdatedCheck();
+      const later = await endedCheck(1);
+      await sql(`UPDATE ecf_Runs SET workItem = '${replaced.feature}' WHERE ID = '${later.run}'`);
+      const again = await beginFeatureCheck({
+        run: later.run,
+        feature: replaced.feature,
+        system: 'DEV',
+        requests: [replaced.request],
+      });
+      await endFeatureCheck(again, cds.utils.uuid(), new Date().toISOString());
+      expect(await markOutdatedChecks(ECF)).toBe(0);
+      expect(asked.has(replaced.feature)).toBe(false);
+      expect(await linkedAt(replaced.check)).toBeNull();
+    } finally {
+      restore();
+    }
+  });
+
+  it('lets what Cloud ALM refuses wait longer each time, as the marks do', async () => {
+    const { feature, check } = await outdatedCheck();
+    const { asked, restore } = refusing(new Set([feature]));
+    const start = Date.now();
+    const minute = 60_000;
+    try {
+      // The first refusal is tried again at the next pass; after the second it waits a minute.
+      expect(await markOutdatedChecks(ECF, start)).toBe(0);
+      expect(await markOutdatedChecks(ECF, start)).toBe(0);
+      expect(asked.get(feature)).toBe(2);
+      await markOutdatedChecks(ECF, start + minute - 1);
+      expect(asked.get(feature)).toBe(2);
+      await markOutdatedChecks(ECF, start + minute);
+      expect(asked.get(feature)).toBe(3);
+    } finally {
+      restore();
+    }
+    expect(await linkedAt(check)).toBeNull();
+    expect(await markOutdatedChecks(ECF, start + 3 * minute)).toBe(1);
+    expect(linksOf(feature)).toHaveLength(1);
+    expect(await linkedAt(check)).not.toBeNull();
   });
 });

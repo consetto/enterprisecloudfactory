@@ -36,6 +36,8 @@ service RunService {
         when status = 'awaiting-decision'
          and (pullRequest.waitsFor = 'merge' or pullRequest.note like '%approved and not merged%')
         then 'Merge the pull request'
+        when status = 'awaiting-decision' and pullRequest.state = 'merged'
+        then 'Approve the merged pull request'
         when status = 'awaiting-decision' and pullRequest.number is not null
         then 'Approve and merge'
         when status = 'awaiting-decision' then 'Approve'
@@ -107,7 +109,13 @@ service RunService {
       virtual null                      as costSpent   : Decimal(12, 2),
       /** What the run may cost: set for it, or from its template, or from the installation. */
       virtual null                      as costLimitNow : Decimal(12, 2),
-      virtual null                      as canRaiseCost : Boolean
+      virtual null                      as canRaiseCost : Boolean,
+      /**
+       * Whether the person who asks can continue the run without the AI review: it failed at a
+       * review every model declined, the template allows it, and they hold the role. Read with
+       * one run.
+       */
+      virtual null                      as canContinueWithoutReview : Boolean
     }
     excluding {
       state,
@@ -163,6 +171,19 @@ service RunService {
        */
       @requires: 'ProcessAdmin'
       action raiseCostLimit(limit : Decimal(12, 2) not null) returns Runs;
+
+      /**
+       * Continues a run without the AI review of the step it failed at, when every model
+       * declined that review (COD-08). For the role that approves at the next gate: of the next
+       * approval in a pull request, or, where the approval is given in Cloud ALM or none
+       * follows, the role that steers the run. The step counts as continued by that person,
+       * never as reviewed or passed by AI, and where the review would be shown stands "not
+       * reviewed by AI; reviewed by" them, with the note. Refused for a step that failed for
+       * another reason, which is retried, and where the template says `declined: fail`.
+       *
+       * @param note What the person reviewed and found: 10 to 2000 characters.
+       */
+      action continueWithoutReview(note : String(2000) not null) returns Runs;
     };
 
   /**
@@ -474,6 +495,12 @@ service RunService {
     left join ecf.FeatureActivity as r
       on  r.feature   = w.ID
       and r.startedAt = l.startedAt
+    // The check that holds for the feature: its latest one.
+    left join ecf.LatestFeatureChecks as lc
+      on lc.feature = w.ID
+    left join ecf.FeatureChecks as c
+      on  c.feature   = w.ID
+      and c.checkedAt = lc.checkedAt
     {
       key w.ID,
           w.displayId,
@@ -514,19 +541,28 @@ service RunService {
             when r.status in ('completed', 'stopped') then false
             else true
           end                                        as ecfOpen      : Boolean,
-          case r.status
-            when 'awaiting-start'    then 'Waits to be started'
-            when 'awaiting-step'     then 'In work'
-            when 'running'           then 'In work'
-            when 'awaiting-decision' then 'Waits for approval'
-            when 'awaiting-change'   then 'Waits for a change'
-            when 'failed'            then 'Needs attention'
-            when 'paused'            then 'Paused'
-            when 'completed'         then 'Done'
-            when 'stopped'           then 'Stopped'
+          /**
+           * Whether a deployment of ECF wrote into a transport request of the feature since its
+           * latest check: what the check found no longer holds (COD-18).
+           */
+          case when c.outdatedAt is null then false else true end as checkOutdated : Boolean,
+          // While nothing is under way for the feature, an outdated check is what there is to
+          // say of it: "Done" would read as a check that passed and holds.
+          case
+            when c.outdatedAt is not null and r.status in ('completed', 'stopped') then 'Check outdated'
+            when r.status = 'awaiting-start'    then 'Waits to be started'
+            when r.status = 'awaiting-step'     then 'In work'
+            when r.status = 'running'           then 'In work'
+            when r.status = 'awaiting-decision' then 'Waits for approval'
+            when r.status = 'awaiting-change'   then 'Waits for a change'
+            when r.status = 'failed'            then 'Needs attention'
+            when r.status = 'paused'            then 'Paused'
+            when r.status = 'completed'         then 'Done'
+            when r.status = 'stopped'           then 'Stopped'
           end                                        as ecfState     : String(40),
           case
             when r.status = 'failed' then 1
+            when c.outdatedAt is not null and r.status in ('completed', 'stopped') then 2
             when r.status in ('awaiting-start', 'awaiting-decision', 'awaiting-change', 'paused') then 2
             when r.status = 'completed' then 3
             else 0
@@ -591,11 +627,14 @@ service RunService {
             when 'passed'     then 'Passed'
             when 'blocked'    then 'Blocked'
             when 'incomplete' then 'Incomplete'
+            // A person continued the run without the review every model declined.
+            when 'by-person'  then 'No AI review'
           end                                        as checksText  : String(20),
           case p.reviewOutcome
             when 'passed'  then 3
             when 'blocked' then 1
             when 'incomplete' then 2
+            when 'by-person' then 2
             else 0
           end                                        as checksColour : Integer,
           /** What the run asks of a person now, for the pull request it has now. */
@@ -605,6 +644,8 @@ service RunService {
              and (r.pullRequest.waitsFor = 'merge'
                or r.pullRequest.note like '%approved and not merged%')
             then 'Merge the pull request'
+            when r.status = 'awaiting-decision' and r.pullRequest.state = 'merged'
+            then 'Approve the merged pull request'
             when r.status = 'awaiting-decision' then 'Approve and merge'
             when r.status = 'awaiting-change'   then 'Push a commit'
             when r.status = 'failed'            then 'Repair the failed step'
@@ -670,12 +711,15 @@ service RunService {
   /**
    * The notifications of the signed-in person now (requirements D58, RUN-06): something waits
    * for them, a run they answer for failed, a time limit is close. Read from the state of the
-   * runs; one is gone when its run has moved on.
+   * runs; one is gone when its run has moved on. And: the check of a tested feature they answer
+   * for is outdated, until the feature is checked again (COD-18).
    */
   function notifications() returns many {
     run       : UUID;
-    /** `waiting`, `failed` or `due`. */
+    /** `waiting`, `failed`, `due` or `outdated`. */
     kind      : String(12);
+    /** For `outdated`: the feature whose check it is. */
+    feature   : String(36);
     displayId : String(40);
     title     : String(600);
     text      : String(40);

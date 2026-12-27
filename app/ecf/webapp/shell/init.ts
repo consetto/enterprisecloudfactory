@@ -67,7 +67,9 @@ const THEME_TEXT: Record<Theme, string> = {
 /** A notification, as the backend returns it (`notifications()`). */
 interface Note {
   run: string;
-  kind: 'waiting' | 'failed' | 'due';
+  /** `outdated`: the check of a tested feature no longer holds; `feature` is that feature. */
+  kind: 'waiting' | 'failed' | 'due' | 'outdated';
+  feature?: string | null;
   displayId: string;
   title: string | null;
   text: string | null;
@@ -466,16 +468,21 @@ async function start(): Promise<void> {
           priority:
             note.kind === 'failed' || note.overdue
               ? 'High'
-              : note.kind === 'due'
+              : note.kind === 'due' || note.kind === 'outdated'
                 ? 'Medium'
                 : 'None',
           unread: !note.seen,
           showCloseButton: false,
-          // A press opens the run the notification is about.
+          // A press opens the run the notification is about; for a check that is outdated,
+          // the feature, where it can be checked again.
           type: 'Active',
           press: () => {
             notes.close();
-            nav.to(`/Runs(${note.run})`);
+            nav.to(
+              note.kind === 'outdated' && note.feature
+                ? `/Features('${encodeURIComponent(note.feature)}')`
+                : `/Runs(${note.run})`,
+            );
           },
         }),
       );

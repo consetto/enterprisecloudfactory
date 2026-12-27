@@ -44,6 +44,9 @@ stages:
         # compares the changed objects with the system. Remove the line and the review never
         # touches a system.
         sapSystem: read
+        # When every model declines this review, a person who approves next can continue the run
+        # without it, with a note; the run then says "not reviewed by AI". `declined: fail`
+        # forbids it.
         result: code-review
         # The findings that stop the run. With an empty list the review only advises.
         blocking: [error]

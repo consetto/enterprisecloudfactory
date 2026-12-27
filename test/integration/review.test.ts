@@ -684,7 +684,7 @@ describe('a requirement review that goes wrong', () => {
     const item = await ready(id);
     const failed = await runIn(item, 'failed');
     const next =
-      'Asking again may be answered, and costs again. Otherwise a person reviews the requirement, and a developer cancels the run.';
+      'Asking again may be answered, and costs again. Otherwise a person with the role RequirementEngineer reviews the requirement and continues the run without the AI review, with a note of what they found: nothing then says that an AI reviewed it. Or the run is cancelled.';
     // The run says what a developer can do: no step is to be repaired.
     expect(
       (await rows(`SELECT reason FROM ecf_StepExecutions WHERE run_ID = '${failed.ID}'`))[0]
@@ -1231,6 +1231,286 @@ describe('activating the review template (TPL-14, D41)', () => {
     } finally {
       port.writer = writer;
     }
+  });
+});
+
+describe('a person in place of a requirement review every model declined (COD-08)', () => {
+  const DECLINED =
+    'The model declined the task (cyber), and so did every model it was passed on to.';
+  const NOTE = 'Read it against the process guide: complete.\nOne open point on <b>tax</b>.';
+  const go = (run: { ID: string }, user: string, note: unknown = NOTE) =>
+    POST(`/odata/v4/run/Runs(${run.ID})/continueWithoutReview`, { note }, as(user));
+  const can = async (run: { ID: string }, user: string) =>
+    (await GET(`/odata/v4/run/Runs(${run.ID})`, as(user))).data.canContinueWithoutReview;
+  const entries = (item: WorkItem) =>
+    [...port.comments.values()].filter((each) => each.workItem === item.id);
+
+  /** A run whose review every model declined. */
+  async function declined(id: string) {
+    agent.failure = new AgentFailure('declined', DECLINED, {
+      usage: { inputTokens: 5000, outputTokens: 10 },
+      cost: 0.0202,
+      model: 'claude-opus-5-5',
+    });
+    const item = await ready(id);
+    return { item, run: await runIn(item, 'failed') };
+  }
+
+  it('lets a requirement engineer continue the run, says so on the requirement, and records who and why', async () => {
+    const id = await project();
+    const { item, run } = await declined(id);
+    // The failed step and the entry on the requirement name the way out, and the role.
+    const way =
+      'Otherwise a person with the role RequirementEngineer reviews the requirement and continues the run without the AI review';
+    expect(
+      (await rows(`SELECT reason FROM ecf_StepExecutions WHERE run_ID = '${run.ID}'`))[0]?.reason,
+    ).toContain(way);
+    const [before] = entries(item);
+    expect(before?.text).toContain('· not made');
+    expect(before?.text).toContain(way);
+
+    // Offered to who approves next, here who steers the run: the approval is given in Cloud ALM.
+    expect(await can(run, 'requirement-engineer')).toBe(true);
+    expect(await can(run, 'developer')).toBe(false);
+    expect(await can(run, 'viewer')).toBe(false);
+    for (const user of ['developer', 'reviewer', 'viewer']) {
+      expect(await refused(go(run, user)), user).toMatchObject({
+        status: 403,
+        message:
+          'Continuing without the AI review in the stage "requirement-review" needs the role RequirementEngineer.',
+      });
+    }
+    // A note says what was reviewed: not nothing, not a word, not a book.
+    for (const note of ['', '   too short ', null]) {
+      expect((await refused(go(run, 'requirement-engineer', note))).status).toBe(400);
+    }
+    // Longer than the service takes a note: refused before anything of ECF looks at it.
+    expect((await refused(go(run, 'requirement-engineer', 'x'.repeat(2001)))).status).toBe(400);
+    expect(await refused(go(run, 'requirement-engineer', 'too short'))).toMatchObject({
+      status: 400,
+      message: 'Say in the note what you reviewed and what you found, in at least 10 characters.',
+    });
+    expect((await runOf(item))?.status).toBe('failed');
+
+    const cost = async () =>
+      (
+        await rows(`SELECT count(*)::int AS n FROM ecf_AgentInvocations WHERE run_ID = '${run.ID}'`)
+      )[0]?.n;
+    expect(await cost()).toBe(1);
+    const answered = await go(run, 'requirement-engineer', `  ${NOTE}  `);
+    expect(answered.data.status).toBe('awaiting-decision');
+    expect(answered.data.canContinueWithoutReview).toBe(false);
+    // No agent was asked, and nothing was spent.
+    expect(agent.tasks).toHaveLength(1);
+    expect(await cost()).toBe(1);
+
+    // On the requirement: the same entry, now of a person, with their note as text.
+    expect(entries(item)).toHaveLength(1);
+    const [entry] = entries(item);
+    expect(entry?.id).toBe(before?.id);
+    expect(entry?.text).toContain(
+      '<strong>Requirement review by ECF</strong> · not reviewed by AI; reviewed by requirement-engineer',
+    );
+    expect(entry?.text).toContain(
+      '<blockquote>Read it against the process guide: complete.<br>One open point on &lt;b&gt;tax&lt;/b&gt;.</blockquote>',
+    );
+    expect(entry?.text).not.toContain('<b>tax</b>');
+    expect(entry?.text).not.toMatch(/written by an AI agent|Verdict:|not made/);
+    expect(entry?.text).toContain(`ECF run ${run.ID}, stage requirement-review.`);
+
+    // In the run: the step failed and a person continued; nothing says that it succeeded.
+    const events = await rows(
+      `SELECT what, actorKind, actorId, details FROM ecf_RunEvents
+        WHERE run_ID = '${run.ID}' AND step = 'review' ORDER BY sequence`,
+    );
+    expect(events.map((event) => event.what)).toEqual([
+      'step.dispatched',
+      'step.failed',
+      'step.waived',
+    ]);
+    expect(events[2]).toMatchObject({ actorkind: 'person', actorid: 'requirement-engineer' });
+    expect(JSON.parse(events[2]?.details)).toEqual({
+      by: 'requirement-engineer',
+      note: NOTE,
+      review: 'none by an AI agent',
+    });
+    // The row of the step: failed, no check that passed, and who went on without it.
+    expect(
+      await rows(
+        `SELECT state, checks, summary FROM ecf_StepExecutions WHERE run_ID = '${run.ID}'`,
+      ),
+    ).toEqual([
+      {
+        state: 'failed',
+        checks: null,
+        summary: 'No AI review: continued by requirement-engineer.',
+      },
+    ]);
+    // The record: of a person, and of no kind an AI review has.
+    const kept = await rows(
+      `SELECT kind, aiGenerated, invocation_ID, content FROM ecf_Artifacts WHERE run_ID = '${run.ID}'`,
+    );
+    expect(kept).toHaveLength(1);
+    expect(kept[0]).toMatchObject({
+      kind: 'review-by-person',
+      aigenerated: false,
+      invocation_id: null,
+    });
+    expect(JSON.parse(kept[0]?.content)).toMatchObject({
+      review: 'requirement-review',
+      reviewedByAi: false,
+      by: 'requirement-engineer',
+      note: NOTE,
+      declined: { attempt: 1, product: 'Claude', model: 'claude-opus-5-5' },
+    });
+    // The audit record: who, at which step, and what they wrote.
+    const [audit] = await rows(
+      `SELECT actorKind, actorId, subjectId, details FROM ecf_AuditEvents
+        WHERE action = 'step.waived' AND subjectId = '${run.ID}'`,
+    );
+    expect(audit).toMatchObject({ actorkind: 'person', actorid: 'requirement-engineer' });
+    expect(JSON.parse(audit?.details)).toMatchObject({
+      by: 'requirement-engineer',
+      note: NOTE,
+      review: 'none by an AI agent',
+      stage: 'requirement-review',
+      round: 1,
+      step: 'review',
+      workItem: item.displayId,
+    });
+
+    // Not twice: nothing has failed any more.
+    expect(await refused(go(run, 'requirement-engineer'))).toMatchObject({
+      status: 409,
+      message: 'No step of the run has failed: there is no review to continue without.',
+    });
+    // The run goes on as after a review: a person approves in Cloud ALM, and it completes.
+    change(item, { approvalState: 'APPROVED' });
+    await sync();
+    expect((await runIn(item, 'completed')).endReason).toBe('completed');
+    expect(entries(item)[0]?.text).toContain(
+      'not reviewed by AI; reviewed by requirement-engineer',
+    );
+  });
+
+  it('refuses for a step that failed for another reason: that is retried', async () => {
+    const id = await project();
+    agent.failure = new AgentFailure('no-answer', 'The answer was cut off at its cap.', {});
+    const item = await ready(id);
+    const run = await runIn(item, 'failed');
+    const technical = {
+      status: 409,
+      message:
+        'Step "review" did not fail because every model declined the review. Retry it: a run is continued without the AI review only after the review was declined.',
+    };
+    expect(await can(run, 'requirement-engineer')).toBe(false);
+    expect(await refused(go(run, 'requirement-engineer'))).toMatchObject(technical);
+
+    // Declined, then retried, and the retry failed for a fault: no longer declined.
+    const second = await declined(id);
+    expect(await can(second.run, 'requirement-engineer')).toBe(true);
+    agent.failure = new AgentFailure('unavailable', 'The interface answered 529.', {});
+    await POST(`/odata/v4/run/Runs(${second.run.ID})/retry`, {}, as('requirement-engineer'));
+    await until(
+      async () =>
+        (await rows(`SELECT ID FROM ecf_AgentInvocations WHERE run_ID = '${second.run.ID}'`))
+          .length === 2 && (await runIn(second.item, 'failed')),
+      'a retry that failed',
+    );
+    expect(await can(second.run, 'requirement-engineer')).toBe(false);
+    expect(await refused(go(second.run, 'requirement-engineer'))).toMatchObject(technical);
+    expect(entries(second.item)[0]?.text).toContain('· not made');
+    expect(
+      await rows(
+        `SELECT ID FROM ecf_Artifacts WHERE kind = 'review-by-person' AND run_ID IN ('${run.ID}', '${second.run.ID}')`,
+      ),
+    ).toEqual([]);
+  });
+
+  it('refuses while the run is paused, and for a run that has ended', async () => {
+    const id = await project();
+    const { item, run } = await declined(id);
+    await POST(`/odata/v4/run/Runs(${run.ID})/pause`, {}, as('requirement-engineer'));
+    expect(await can(run, 'requirement-engineer')).toBe(false);
+    expect(await refused(go(run, 'requirement-engineer'))).toMatchObject({
+      status: 409,
+      message: 'The run is paused. Resume it first.',
+    });
+    await POST(`/odata/v4/run/Runs(${run.ID})/resume`, {}, as('requirement-engineer'));
+    expect(await can(run, 'requirement-engineer')).toBe(true);
+    await POST(`/odata/v4/run/Runs(${run.ID})/cancel`, {}, as('requirement-engineer'));
+    await runIn(item, 'stopped');
+    expect(await refused(go(run, 'requirement-engineer'))).toMatchObject({
+      status: 409,
+      message: 'The run has ended.',
+    });
+    expect(
+      (await refused(go({ ID: '1b4e28ba-2fa1-41d2-883f-0016d3cca427' }, 'requirement-engineer')))
+        .status,
+    ).toBe(404);
+  });
+
+  it('refuses where the template says that a declined review fails', async () => {
+    const loaded = await delivered.load('requirement-review');
+    if (!loaded) throw new Error('the delivered template is missing');
+    const files: Record<string, string> = {};
+    for (const path of [
+      'roles/requirement-reviewer.md',
+      'criteria/requirement.md',
+      'knowledge/system-context.md',
+      'knowledge/guidelines.md',
+    ]) {
+      files[path] = (await loaded.file(path)) as string;
+    }
+    const templates = new MemoryTemplates();
+    templates.put(
+      'requirement-review',
+      loaded.text.replace(
+        '        result: requirement-review\n',
+        '        result: requirement-review\n        declined: fail\n',
+      ),
+      files,
+    );
+    setTemplateSource(templates);
+    const id = await project();
+    const { item, run } = await declined(id);
+    // Neither the failed step nor the requirement names a way the template closed.
+    const [step] = await rows(`SELECT reason FROM ecf_StepExecutions WHERE run_ID = '${run.ID}'`);
+    expect(step?.reason).toBe(
+      `${DECLINED} Asking again may be answered, and costs again. The template lets no run go on without this review: otherwise the run is cancelled, and people review the requirement without ECF.`,
+    );
+    expect(entries(item)[0]?.text).not.toContain('continues the run without the AI review');
+    expect(await can(run, 'requirement-engineer')).toBe(false);
+    expect(await refused(go(run, 'requirement-engineer'))).toMatchObject({
+      status: 409,
+      message:
+        'The template lets no run go on without the AI review of step "review". Retry the step, or cancel the run.',
+    });
+    expect((await runOf(item))?.status).toBe('failed');
+  });
+
+  it('does not continue the run when the requirement cannot say so', async () => {
+    const id = await project();
+    const { item, run } = await declined(id);
+    port.writeFailure = new Error('Cloud ALM answered 503.');
+    try {
+      expect(await refused(go(run, 'requirement-engineer'))).toMatchObject({
+        status: 502,
+        message:
+          'The entry on the requirement in Cloud ALM could not be written: Cloud ALM answered 503. The run was not continued.',
+      });
+    } finally {
+      port.writeFailure = undefined;
+    }
+    expect((await runOf(item))?.status).toBe('failed');
+    expect(
+      await rows(
+        `SELECT ID FROM ecf_Artifacts WHERE kind = 'review-by-person' AND run_ID = '${run.ID}'`,
+      ),
+    ).toEqual([]);
+    // Written once Cloud ALM answers again.
+    expect((await go(run, 'requirement-engineer')).data.status).toBe('awaiting-decision');
+    expect(entries(item)).toHaveLength(1);
   });
 });
 

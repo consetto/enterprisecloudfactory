@@ -857,7 +857,7 @@ describe('a code review', () => {
     }, 'a review that was declined');
     // What a person can do, and no way around the stage.
     expect(run.reason).toBe(
-      'The model declined to answer. Asking again may be answered, and costs again. No change passes this stage without its review: otherwise a developer cancels the run, and people review the pull request without ECF.',
+      'The model declined to answer. Asking again may be answered, and costs again. Otherwise a person with the role Reviewer reviews the change and continues the run without the AI review, with a note of what they found: nothing then says that an AI reviewed it. Or the run is cancelled.',
     );
     expect(await kept(at.run)).toEqual([]);
     expect(await link(at.run)).toMatchObject({ reviewedcommit: null });
@@ -1190,5 +1190,261 @@ describe('a code review as a template can set it up', () => {
     expect(messages).toContain(
       'is a code review: it reads the requirement and the change, and its inputs cannot be chosen.',
     );
+  });
+});
+
+describe('a person in place of a code review every model declined (COD-08)', () => {
+  const NOTE = 'Read all of the class and ran its tests.\nThe total is right. **Not** @anna.';
+  const go = (run: { ID: string }, user: string, note = NOTE) =>
+    POST(`${RUNS}/Runs(${run.ID})/continueWithoutReview`, { note }, as(user));
+  const can = async (run: { ID: string }, user: string) =>
+    (await GET(`${RUNS}/Runs(${run.ID})`, as(user))).data.canContinueWithoutReview;
+  const refusal = async (request: Promise<unknown>) => {
+    const error = (await request.then(
+      () => undefined,
+      (reason: unknown) => reason,
+    )) as { response?: { status: number; data?: { error?: { message: string } } } } | undefined;
+    if (!error?.response) throw new Error('The request was not refused.');
+    return { status: error.response.status, message: error.response.data?.error?.message };
+  };
+  /** The comments in a pull request: the provider of the tests keeps those of all tests. */
+  const commentsOf = (number: number) =>
+    [...git.comments.entries()].filter(([, comment]) => comment.number === number);
+  const byPerson = async (run: { ID: string }) =>
+    (
+      await rows(
+        `SELECT content FROM ecf_Artifacts WHERE run_ID = '${run.ID}' AND kind = 'review-by-person' ORDER BY createdAt`,
+      )
+    ).map((row) => JSON.parse(row.content as string));
+
+  /** A run whose pull request is attached and whose review every model declined. */
+  async function declined(options: Parameters<typeof started>[0] = {}) {
+    agent.failure = new AgentFailure('declined', 'The model declined to answer.');
+    const at = await started(options);
+    git.push(at.number, commitOf(1), changed('    result = sum.'));
+    await attach(at.run, at.number);
+    await until(async () => {
+      const [step] = await rows(
+        `SELECT reason FROM ecf_StepExecutions WHERE run_ID = '${at.run.ID}' AND state = 'failed' ORDER BY dispatchedAt DESC`,
+      );
+      return String(step?.reason).startsWith('The model declined');
+    }, 'a review that was declined');
+    return at;
+  }
+
+  it('lets a reviewer continue the run, says so in the pull request, and passes no check', async () => {
+    const at = await declined();
+    // For who approves the pull request at the next gate: not for who steers the run.
+    expect(await can(at.run, 'reviewer')).toBe(true);
+    expect(await can(at.run, 'developer')).toBe(false);
+    for (const user of ['developer', 'requirement-engineer', 'viewer']) {
+      expect(await refusal(go(at.run, user)), user).toEqual({
+        status: 403,
+        message: 'Continuing without the AI review in the stage "review" needs the role Reviewer.',
+      });
+    }
+    expect(git.checks).toEqual([]);
+    expect(commentsOf(at.number)).toEqual([]);
+
+    const answered = await go(at.run, 'reviewer');
+    expect(answered.data).toMatchObject({ status: 'awaiting-decision', stage: 'approval' });
+    // No agent was asked again, and no review of an agent is on record.
+    expect(agent.tasks).toHaveLength(1);
+    expect(await kept(at.run)).toEqual([]);
+    expect(
+      await rows(`SELECT outcome FROM ecf_AgentInvocations WHERE run_ID = '${at.run.ID}'`),
+    ).toEqual([{ outcome: 'declined' }]);
+
+    // The check of the review: neutral, never passed, and it says why.
+    expect(git.checks).toHaveLength(1);
+    const [check] = git.checks;
+    expect(check).toMatchObject({
+      commit: commitOf(1),
+      name: CHECK_NAME,
+      state: 'neutral',
+      title: 'Not reviewed by AI: a person continued the run',
+    });
+    expect(check?.summary).toContain(
+      '**AI code review of commit `1111111111`: not made. Not reviewed by AI; reviewed by reviewer**',
+    );
+    expect(check?.findings ?? []).toEqual([]);
+    // One comment, with the note as a quote of plain text.
+    expect(commentsOf(at.number)).toHaveLength(1);
+    const [[commentId, comment]] = commentsOf(at.number) as [
+      [string, { number: number; body: string }],
+    ];
+    expect(comment.body).toContain(`<!-- ecf:code-review:${at.run.ID} -->`);
+    expect(comment.body).toContain(
+      '> Read all of the class and ran its tests.\n> The total is right. \\*\\*Not\\*\\* @\u200banna.',
+    );
+    expect(comment.body).not.toMatch(/Passed|Written by an AI agent/);
+
+    // The run goes on with the commit the reviewer continued with, and counts no review.
+    expect(await link(at.run)).toMatchObject({
+      reviewedcommit: commitOf(1),
+      reviewstage: 'review',
+      reviewoutcome: 'by-person',
+      commentid: commentId,
+    });
+    const { data: listed } = await GET(
+      `${RUNS}/PullRequestList?$filter=run eq ${at.run.ID}&$select=checksText,checksColour`,
+      as('viewer'),
+    );
+    expect(listed.value).toEqual([
+      expect.objectContaining({ checksText: 'No AI review', checksColour: 2 }),
+    ]);
+    expect(await byPerson(at.run)).toEqual([
+      expect.objectContaining({
+        review: 'code-review',
+        reviewedByAi: false,
+        by: 'reviewer',
+        note: NOTE,
+        repository: REPOSITORY,
+        pullRequest: at.number,
+        commit: commitOf(1),
+      }),
+    ]);
+    expect(
+      (
+        await rows(
+          `SELECT what FROM ecf_RunEvents WHERE run_ID = '${at.run.ID}' AND step = 'code-review' ORDER BY sequence`,
+        )
+      )
+        .map((row) => row.what)
+        .slice(-2),
+    ).toEqual(['step.failed', 'step.waived']);
+    const [audit] = await rows(
+      `SELECT actorId, details FROM ecf_AuditEvents WHERE action = 'step.waived' AND subjectId = '${at.run.ID}'`,
+    );
+    expect(audit?.actorid).toBe('reviewer');
+    expect(JSON.parse(audit?.details)).toMatchObject({
+      by: 'reviewer',
+      note: NOTE,
+      stage: 'review',
+      step: 'code-review',
+    });
+
+    // Approved and merged by a person, the run completes: as after a review.
+    await POST(
+      `${ADMIN}/mapGitAccount`,
+      { accountId: '101', login: 'anna', person: 'anna@example.com', roles: ['Reviewer'] },
+      as('system-admin'),
+    );
+    git.push(at.number, commitOf(1), changed('    result = sum.'), {
+      state: 'merged',
+      mergedAt: '2026-12-05T12:40:00Z',
+    });
+    git.reviews.set(at.number, [
+      {
+        id: 'r-1',
+        by: { id: '101', login: 'anna', kind: 'person' },
+        state: 'approved',
+        commit: commitOf(1),
+        at: '2026-12-05T12:00:00Z',
+      },
+    ]);
+    expect(await readPullRequests(git)).toMatchObject({ decided: 1 });
+    await runOf(at.item, 'completed');
+    // Still no check that passed, and no review of an agent.
+    expect(git.checks.map((each) => each.state)).toEqual(['neutral']);
+  });
+
+  it('has a commit that follows reviewed again, and the review then takes the place of the note', async () => {
+    const at = await declined();
+    await go(at.run, 'reviewer');
+    await runOf(at.item, 'awaiting-decision');
+    const [[commentId]] = commentsOf(at.number) as [[string, unknown]];
+
+    agent.failure = undefined;
+    git.push(at.number, commitOf(3), changed('    result = sum + 0.'));
+    expect(await readPullRequests(git)).toMatchObject({ returned: 1, decided: 0 });
+    await until(async () => agent.tasks.length === 2, 'a review of the commit that followed');
+    const again = await runOf(at.item, 'awaiting-decision');
+    expect(again.stage).toBe('approval');
+    expect(await link(at.run)).toMatchObject({
+      reviewedcommit: commitOf(3),
+      reviewoutcome: 'passed',
+      commentid: commentId,
+    });
+    expect(commentsOf(at.number)).toHaveLength(1);
+    expect(git.comments.get(commentId)?.body).toContain(
+      'AI code review of commit `3333333333`: Passed',
+    );
+    expect(git.checks.map((each) => `${each.commit.slice(0, 2)} ${each.state}`)).toEqual([
+      '11 neutral',
+      '33 passed',
+    ]);
+  });
+
+  it('refuses for a step that failed for another reason, and while nothing has failed', async () => {
+    // No pull request: a fault a developer repairs, no review that was declined.
+    const without = await started();
+    expect(await can(without.run, 'reviewer')).toBe(false);
+    expect(await refusal(go(without.run, 'reviewer'))).toEqual({
+      status: 409,
+      message:
+        'Step "code-review" did not fail because every model declined the review. Retry it: a run is continued without the AI review only after the review was declined.',
+    });
+    // A review that was made and blocks is no declined review either.
+    agent.answer = doubled;
+    const blocked = await reviewed(changed('    result = sum * 2.'), 'awaiting-change');
+    expect(await can(blocked.run, 'reviewer')).toBe(false);
+    expect(await refusal(go(blocked.run, 'reviewer'))).toEqual({
+      status: 409,
+      message: 'No step of the run has failed: there is no review to continue without.',
+    });
+    expect(await byPerson(without.run)).toEqual([]);
+    expect(await byPerson(blocked.run)).toEqual([]);
+  });
+
+  it('refuses where the template says that a declined review fails', async () => {
+    const folder = join(ROOT, 'templates', 'code-review');
+    const read = (path: string) => readFileSync(join(folder, path), 'utf8');
+    memory.put(
+      'strict-review',
+      read('template.yaml')
+        .replace('id: code-review', 'id: strict-review')
+        .replace(
+          '        result: code-review\n',
+          '        result: code-review\n        declined: fail\n',
+        ),
+      {
+        'roles/code-reviewer.md': read('roles/code-reviewer.md'),
+        'criteria/code.md': read('criteria/code.md'),
+        'knowledge/guidelines.md': read('knowledge/guidelines.md'),
+      },
+    );
+    setTemplateSource(memory);
+    const at = await declined({ template: 'strict-review' });
+    const [step] = await rows(
+      `SELECT reason FROM ecf_StepExecutions WHERE run_ID = '${at.run.ID}' AND state = 'failed' ORDER BY dispatchedAt DESC`,
+    );
+    expect(step?.reason).toBe(
+      'The model declined to answer. Asking again may be answered, and costs again. The template lets no run go on without this review: otherwise the run is cancelled, and people review the change without ECF.',
+    );
+    expect(await can(at.run, 'reviewer')).toBe(false);
+    expect(await refusal(go(at.run, 'reviewer'))).toEqual({
+      status: 409,
+      message:
+        'The template lets no run go on without the AI review of step "code-review". Retry the step, or cancel the run.',
+    });
+    expect(git.checks).toEqual([]);
+    expect(await link(at.run)).toMatchObject({ reviewedcommit: null });
+  });
+
+  it('does not continue the run when the pull request cannot say so', async () => {
+    const at = await declined();
+    git.commentFailure = new Error('The provider answered 502.');
+    expect(await refusal(go(at.run, 'reviewer'))).toEqual({
+      status: 502,
+      message:
+        'The pull request could not be read or written to: The provider answered 502. The run was not continued.',
+    });
+    expect((await runOf(at.item, 'failed')).stage).toBe('review');
+    expect(await link(at.run)).toMatchObject({ reviewedcommit: null, reviewoutcome: null });
+    expect(await byPerson(at.run)).toEqual([]);
+    // Once the provider answers, the same action goes through, with one comment.
+    expect((await go(at.run, 'reviewer')).data.status).toBe('awaiting-decision');
+    expect(commentsOf(at.number)).toHaveLength(1);
   });
 });

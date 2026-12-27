@@ -14,6 +14,11 @@ import {
   setWorkItemPort,
 } from '../../srv/ports.ts';
 import { handleTransitions } from '../../srv/runs/transitions.ts';
+import {
+  beginFeatureCheck,
+  endFeatureCheck,
+  outdateChecks,
+} from '../../srv/systems/outdated-checks.ts';
 import { SYSTEM_CHECK_NAME, SystemCheckExecutor } from '../../srv/systems/system-check.ts';
 import { FakeWorkItems } from './fake-work-items.ts';
 import { BASE, commitOf, MemoryGit, REPOSITORY } from './memory-git.ts';
@@ -1152,5 +1157,239 @@ describe('a system check in the development system', () => {
     setDeploymentTarget('DEV', { role: 'development', system: portOf('DEV', development) });
     expect(await name('DEVK900001')).toBe('noted');
     expect(await noted()).toEqual(['DEVK900001']);
+  });
+});
+
+describe('a deployment into the transport request of a checked feature (COD-18, D65)', () => {
+  let features = 0;
+  /**
+   * A feature that was set to tested and whose check has ended: the run that made the check,
+   * and what the check covers.
+   */
+  async function checkedFeature(projectId: string, requests: string[], system = 'DEV') {
+    features += 1;
+    const run = `00000000-0000-4000-b008-${String(features).padStart(12, '0')}`;
+    const feature = `00000000-0000-4000-c008-${String(features).padStart(12, '0')}`;
+    const displayId = `6-${features}`;
+    await sql(
+      `INSERT INTO ecf_Runs (ID, project_ID, kind, workItem, displayId, template, revision_ID, status, stage, round, state, startedBy, startedAt, endedAt, endReason)
+       SELECT '${run}', '${projectId}', 'feature', '${feature}', '${displayId}', 'feature-check', ID, 'completed', 'check', 1, '{}', 'transition',
+              now() - interval '1 hour', now(), 'completed' FROM ecf_TemplateRevisions LIMIT 1`,
+    );
+    const check = await beginFeatureCheck({ run, feature, system, requests });
+    await endFeatureCheck(check, cds.utils.uuid(), new Date().toISOString());
+    return { run, feature, displayId, check };
+  }
+  const checkOf = async (id: string) =>
+    (
+      await rows(
+        `SELECT outdatedAt, outdatedBy, outdatedRequest, outdatedObjects FROM ecf_FeatureChecks WHERE ID = '${id}'`,
+      )
+    )[0];
+  const warningOf = (response: { headers: Record<string, unknown> }) =>
+    typeof response.headers['sap-messages'] === 'string'
+      ? (JSON.parse(response.headers['sap-messages']) as { message: string }[]).map(
+          (note) => note.message,
+        )
+      : [];
+
+  it('warns who names the request, takes the name, and marks the checks that cover it as outdated once it has written', async () => {
+    const development = await systemWith('ZORDERS');
+    development.recording.add('ZORDERS');
+    development.open('DEVK900001', 'CALM');
+    setDeploymentTarget('DEV', { role: 'development', system: portOf('DEV', development) });
+    const at = await run(changed('  " changed'), 'failed', { template: 'from-cloud-alm' });
+    // The request holds a class of a feature that was tested, and of the feature the run
+    // itself works for. A third feature has another request.
+    const other = await checkedFeature(at.projectId, ['DEVK900001']);
+    const own = await checkedFeature(at.projectId, ['DEVK900001', 'DEVK900007']);
+    const elsewhere = await checkedFeature(at.projectId, ['DEVK900002']);
+    await sql(
+      `INSERT INTO ecf_RunFeatures (run_ID, feature, displayId, title, origin, setAt, setBy)
+       VALUES ('${at.run.ID}', '${own.feature}', '${own.displayId}', 'Orders', 'taken', now(), 'test')`,
+    );
+
+    // Naming is accepted, with a warning for each feature whose check the request is part of.
+    const named = await POST(
+      `${RUNS}/Runs(${at.run.ID})/nameTransport`,
+      { request: 'devk900001' },
+      as('developer'),
+    );
+    const warnings = warningOf(named).join(' ');
+    for (const feature of [other, own]) {
+      expect(warnings).toMatch(
+        new RegExp(
+          `The request DEVK900001 belongs to the feature ${feature.displayId}, whose check ended on \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} UTC\\. A deployment into it makes that check outdated\\.`,
+        ),
+      );
+    }
+    expect(warnings).not.toContain(elsewhere.displayId);
+    expect(
+      await rows(`SELECT request FROM ecf_WorkItemTransports WHERE workItem = '${at.item.id}'`),
+    ).toEqual([{ request: 'DEVK900001' }]);
+    // Named is not written: the checks hold until the deployment has put something there.
+    expect((await checkOf(other.check)).outdatedat).toBeNull();
+
+    await POST(`${RUNS}/Runs(${at.run.ID})/retry`, {}, as('developer'));
+    await runOf(at.item, 'awaiting-decision');
+    for (const feature of [other, own]) {
+      const row = await checkOf(feature.check);
+      expect(row).toMatchObject({ outdatedby: at.run.ID, outdatedrequest: 'DEVK900001' });
+      expect(row.outdatedat).not.toBeNull();
+      expect(JSON.parse(row.outdatedobjects as string)).toEqual(['CLAS ZCL_ORDER']);
+    }
+    expect(await checkOf(elsewhere.check)).toMatchObject({ outdatedat: null, outdatedby: null });
+
+    // The run that caused it says so: in the record of its deployment, and where its step ended.
+    const [record] = await kept(at.run.ID);
+    expect(record).toMatchObject({ transport: 'DEVK900001', outcome: 'passed' });
+    const said = (displayId: string) =>
+      new RegExp(
+        `The request DEVK900001 belongs to the feature ${displayId}, whose check ended on [-0-9: ]+ UTC\\. This deployment wrote into it: that check is outdated, and the feature is to be checked again\\.`,
+      );
+    expect(record.notes.join(' ')).toMatch(said(other.displayId));
+    expect(record.notes.join(' ')).toMatch(said(own.displayId));
+    const [step] = await rows(
+      `SELECT summary FROM ecf_StepExecutions WHERE run_ID = '${at.run.ID}' AND state = 'succeeded'`,
+    );
+    expect(step?.summary).toMatch(said(other.displayId));
+    expect(
+      (
+        await rows(
+          `SELECT details FROM ecf_AuditEvents WHERE action = 'run.check-outdated' AND subjectId = '${other.run}'`,
+        )
+      ).map((row) => JSON.parse(row.details as string)),
+    ).toEqual([
+      {
+        feature: other.displayId,
+        system: 'DEV',
+        request: 'DEVK900001',
+        by: at.run.ID,
+        stage: 'check',
+        objects: 1,
+      },
+    ]);
+
+    // The feature is checked again: that check saw what the request holds now, and is current.
+    // A commit that changes no object of the system writes nothing, and leaves it so.
+    const again = await checkedFeature(at.projectId, ['DEVK900001']);
+    const before = await checkOf(other.check);
+    git.push(at.number, commitOf(2), { ...changed('  " changed'), 'README.md': 'Orders.' });
+    await readPullRequests(git);
+    await until(async () => (await kept(at.run.ID)).length === 2, 'a second deployment');
+    await runOf(at.item, 'awaiting-decision');
+    expect((await kept(at.run.ID))[1]).toMatchObject({ deployment: 'unchanged' });
+    expect((await checkOf(again.check)).outdatedat).toBeNull();
+    // What went outdated stays as it was noted then.
+    expect(await checkOf(other.check)).toEqual(before);
+  });
+
+  it('marks the check that holds and leaves alone what it replaced, and a check that begins afterwards', async () => {
+    const at = await run(changed('  " changed'), 'awaiting-decision');
+    const feature = `00000000-0000-4000-c009-000000000001`;
+    const runOfCheck = async (minute: number) => {
+      const id = cds.utils.uuid();
+      await sql(
+        `INSERT INTO ecf_Runs (ID, project_ID, kind, workItem, displayId, template, revision_ID, status, stage, round, state, startedBy, startedAt, endedAt, endReason)
+         SELECT '${id}', '${at.projectId}', 'feature', '${feature}', '6-900', 'feature-check', ID, 'completed', 'check', 1, '{}', 'transition',
+                now() - interval '${60 - minute} minutes', now(), 'completed' FROM ecf_TemplateRevisions LIMIT 1`,
+      );
+      return id;
+    };
+    const check = async (minute: number, ended = true) => {
+      const id = await beginFeatureCheck({
+        run: await runOfCheck(minute),
+        feature,
+        system: 'DEV',
+        requests: ['DEVK900050'],
+      });
+      if (ended) await endFeatureCheck(id, cds.utils.uuid(), new Date().toISOString());
+      return id;
+    };
+    // The feature was checked twice, and a third check is reading the system right now.
+    const first = await check(1);
+    const second = await check(2);
+    const running = await check(3, false);
+    const write = () =>
+      outdateChecks({
+        system: 'DEV',
+        request: 'devk900050',
+        by: { run: at.run.ID, stage: 'check' },
+        objects: ['CLAS ZCL_ORDER', 'CLAS ZCL_NEW'],
+      });
+    const outdated = await write();
+    // The second is what people go by. The one that runs may have read an object before it
+    // was written: it is outdated as well, and says so when it ends.
+    expect(outdated.map((entry) => entry.id).sort()).toEqual([second, running].sort());
+    expect((await checkOf(first)).outdatedat).toBeNull();
+    expect(await checkOf(second)).toMatchObject({ outdatedby: at.run.ID });
+    await endFeatureCheck(running, cds.utils.uuid(), new Date().toISOString());
+    expect(await checkOf(running)).toMatchObject({ outdatedby: at.run.ID });
+
+    // A check that begins now reads what the request holds now. A second write makes that one
+    // outdated, and only that one.
+    const later = await check(4);
+    expect((await checkOf(later)).outdatedat).toBeNull();
+    expect((await write()).map((entry) => entry.id)).toEqual([later]);
+    // A write of nothing, and one into a request of another system, concern no check.
+    const fresh = await check(5);
+    expect(
+      await outdateChecks({
+        system: 'DEV',
+        request: 'DEVK900050',
+        by: { run: at.run.ID, stage: 'check' },
+        objects: [],
+      }),
+    ).toEqual([]);
+    expect(
+      await outdateChecks({
+        system: 'SBX',
+        request: 'DEVK900050',
+        by: { run: at.run.ID, stage: 'check' },
+        objects: ['CLAS ZCL_ORDER'],
+      }),
+    ).toEqual([]);
+    expect((await checkOf(fresh)).outdatedat).toBeNull();
+  });
+
+  it('does not touch a check for a deployment into a sandbox, whose requests move nothing on', async () => {
+    // A sandbox whose package records changes: the deployment goes into a request there too.
+    sandbox.recording.add('$ORDERS');
+    const at = await run(changed('  " changed'), 'awaiting-decision');
+    const [record] = await kept(at.run.ID);
+    expect(record).toMatchObject({ system: 'SBX', deployment: 'deployed' });
+    expect(record.transport).toMatch(/^REQ\d+$/);
+    // A check that names the same number in the sandbox, as unlikely as that is.
+    const covered = await checkedFeature(at.projectId, [record.transport], 'SBX');
+    git.push(at.number, commitOf(2), changed('  " changed again'));
+    await readPullRequests(git);
+    await until(async () => (await kept(at.run.ID)).length === 2, 'a second deployment');
+    await runOf(at.item, 'awaiting-decision');
+    const [, second] = await kept(at.run.ID);
+    expect(second).toMatchObject({ deployment: 'deployed', transport: record.transport });
+    expect(second.notes.join(' ')).not.toContain('outdated');
+    expect((await checkOf(covered.check)).outdatedat).toBeNull();
+  });
+
+  it('does not touch a check for a deployment that the system refused before anything was written', async () => {
+    const development = await systemWith('ZORDERS');
+    development.recording.add('ZORDERS');
+    development.open('DEVK900001', 'CALM');
+    // Somebody changed the class in the system since the branch started: ECF does not write
+    // over it, and nothing goes into the request.
+    development.objects.get('CLAS ZCL_ORDER')?.active?.set('main', source('  " changed by hand'));
+    setDeploymentTarget('DEV', { role: 'development', system: portOf('DEV', development) });
+    const at = await run(changed('  " changed'), 'failed', { template: 'from-cloud-alm' });
+    const covered = await checkedFeature(at.projectId, ['DEVK900001']);
+    await POST(
+      `${RUNS}/Runs(${at.run.ID})/nameTransport`,
+      { request: 'DEVK900001' },
+      as('developer'),
+    );
+    await POST(`${RUNS}/Runs(${at.run.ID})/retry`, {}, as('developer'));
+    await until(async () => (await kept(at.run.ID)).length === 1, 'the record of the deployment');
+    expect((await kept(at.run.ID))[0]).toMatchObject({ deployment: 'refused' });
+    expect(development.changes).toEqual([]);
+    expect((await checkOf(covered.check)).outdatedat).toBeNull();
   });
 });

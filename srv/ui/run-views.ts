@@ -7,6 +7,7 @@
 import { ROLE_NAMES } from '@ecf/core';
 import cds from '@sap/cds';
 import { costLimitOf, costOfRuns } from '../runs/cost.ts';
+import { reviewToContinue } from '../runs/without-review.ts';
 import { templateOfRevision } from '../templates/templates.ts';
 import { inProject, inProjects, projectScope, refuseFiltersBy, type Token } from './settings.ts';
 
@@ -31,6 +32,7 @@ const FILLED = [
   'costSpent',
   'costLimitNow',
   'canRaiseCost',
+  'canContinueWithoutReview',
 ];
 
 /** What a read must return so that the rest can be filled, whatever the caller selected. */
@@ -193,6 +195,8 @@ const FIXED: Record<string, Record<string, string>[]> = {
     'Paused',
     'Done',
     'Stopped',
+    // Of a feature only: a later deployment wrote into a request of its check (COD-18).
+    'Check outdated',
   ].map((name) => ({ name })),
 };
 
@@ -409,6 +413,18 @@ export function registerRunViews(service: cds.ApplicationService): void {
       one.costLimitNow = limit ?? null;
       one.canRaiseCost =
         req.user.is('ProcessAdmin') && limit !== undefined && !ENDED.includes(one.status ?? '');
+      // Whether a person can take the place of a review every model declined: the service
+      // checks the same when asked. Read for a failed run only: nothing else has such a review.
+      one.canContinueWithoutReview = false;
+      if (one.status === 'failed') {
+        try {
+          const found = await reviewToContinue(one.ID as string);
+          one.canContinueWithoutReview =
+            found !== undefined && 'review' in found && roles.includes(found.role);
+        } catch {
+          // A run whose template version cannot be read offers nothing.
+        }
+      }
     }
   });
 }

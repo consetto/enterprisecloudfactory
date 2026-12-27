@@ -282,8 +282,9 @@ describe('what the run service shows', () => {
         (state) => state.name,
       ),
     ).toEqual(['In work', 'Done']);
+    // Eight states of a run, and the one of a feature whose check is outdated.
     expect(await states('$count=true&$top=2&$skip=1')).toMatchObject({
-      '@odata.count': 8,
+      '@odata.count': 9,
       value: [{ name: 'In work' }, { name: 'Waits for approval' }],
     });
   });
@@ -402,6 +403,7 @@ describe('what a person does in the run service', () => {
       ['attachPullRequest', { number: 1 }],
       ['nameTransport', { request: 'A4HK900123' }],
       ['nameFeature', { feature: B.feature }],
+      ['continueWithoutReview', { note: 'Reviewed it myself.' }],
     ];
     for (const [operation, data] of operations) {
       expect(

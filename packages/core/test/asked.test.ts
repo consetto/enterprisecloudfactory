@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { askedOf, initialState, type RunState, steeredBy, type Template } from '../src/index.ts';
+import {
+  askedOf,
+  continuedBy,
+  initialState,
+  type RunState,
+  steeredBy,
+  type Template,
+} from '../src/index.ts';
 import { abapFeature } from './template-fixture.ts';
 
 const at = (stage: string, more: Partial<RunState>): RunState => ({
@@ -85,5 +92,27 @@ describe('whose turn it is in a run (D61)', () => {
       'Developer',
     );
     expect(askedOf(abapFeature, at('review', { waiting: 'revision' }))).toBe('Developer');
+  });
+});
+
+describe('who continues a run without the AI review', () => {
+  it('is who approves the pull request at the next gate that has an approval', () => {
+    // The stage of the code review decides by its checks; the pull request is approved later.
+    expect(continuedBy(abapFeature, 'review')).toBe('Reviewer');
+    expect(continuedBy(abapFeature, 'design')).toBe('Reviewer');
+  });
+
+  it('is who steers the run where the next approval is given in Cloud ALM, which names no role', () => {
+    expect(continuedBy(abapFeature, 'requirement-review')).toBe('RequirementEngineer');
+  });
+
+  it('is who steers the run where no approval follows', () => {
+    const check: Template = {
+      ...abapFeature,
+      stages: abapFeature.stages.filter((stage) => stage.id === 'review'),
+    };
+    expect(continuedBy(check, 'review')).toBe('Developer');
+    expect(continuedBy(abapFeature, 'approval')).toBe('Reviewer');
+    expect(continuedBy(abapFeature, 'no-such-stage')).toBe('Developer');
   });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  afterDeclined,
   answerTokensWithin,
   costOf,
   cutText,
@@ -13,6 +14,7 @@ import {
   type RequirementReview,
   readRequirementReview,
   renderDeclinedEntry,
+  renderPersonEntry,
   renderReviewEntry,
   renderSections,
   standingRules,
@@ -242,6 +244,75 @@ describe('the activity entry of a requirement review', () => {
     // The address stays one attribute: its quote does not end it.
     expect(html.match(/<a /g)).toHaveLength(1);
     expect(html).toContain('<a href="https://ecf.example.com/runs/1&quot;&gt;&lt;script&gt;');
+  });
+
+  it('names in the entry of a declined review who can continue without it, where the template allows that', () => {
+    const declined = { agent: { product: 'Claude' }, runId: '1a2b', stage: 'review' };
+    expect(renderDeclinedEntry({ ...declined, continuedBy: 'RequirementEngineer' })).toContain(
+      '<p><strong>Next:</strong> Asking again may be answered, and costs again. Otherwise a person with the role RequirementEngineer reviews the requirement and continues the run without the AI review, with a note of what they found: nothing then says that an AI reviewed it. Or the run is cancelled. Nothing is decided by this entry.</p>',
+    );
+    expect(renderDeclinedEntry(declined)).toContain(
+      '<p><strong>Next:</strong> Asking again may be answered, and costs again. The template lets no run go on without this review: otherwise the run is cancelled, and people review the requirement without ECF. Nothing is decided by this entry.</p>',
+    );
+    expect(afterDeclined('the change', 'Reviewer')).toContain(
+      'a person with the role Reviewer reviews the change and continues the run without the AI review',
+    );
+  });
+
+  it('says in the entry of a person who reviewed in place of the agent that no AI reviewed, who did, and what they wrote', () => {
+    const html = renderPersonEntry({
+      agent: { product: 'Claude' },
+      runId: '1a2b',
+      stage: 'review',
+      by: 'rita@example.com',
+      note: 'Read it against the process guide.\nComplete, one open point on tax.',
+      runUrl: 'https://ecf.example.com/runs/1a2b',
+    });
+    expect(html).toContain(
+      '<p><strong>Requirement review by ECF</strong> · not reviewed by AI; reviewed by rita@example.com</p>',
+    );
+    expect(html).toContain(
+      'The AI model (Claude) declined to review this requirement and gave no reason. This is no judgement of the requirement. rita@example.com reviewed it instead and continued the run in ECF without the AI review.',
+    );
+    expect(html).toContain(
+      '<blockquote>Read it against the process guide.<br>Complete, one open point on tax.</blockquote>',
+    );
+    expect(html).toContain('A person decides on the approval of this requirement in Cloud ALM.');
+    // Found again by the same mark as the review and the entry of a declined review.
+    expect(html).toContain(entryMark('1a2b', 'review'));
+    // Nothing of the words of a review of an agent.
+    expect(html).not.toMatch(/written by an AI agent|Verdict|recommendation/);
+    expect(html).not.toContain('Earlier review:');
+    expect(
+      renderPersonEntry({
+        agent: { product: 'Claude' },
+        runId: '1a2b',
+        stage: 'review',
+        by: 'rita',
+        note: 'Reviewed it myself.',
+        replacesReview: true,
+      }),
+    ).toContain('<strong>Earlier review:</strong>');
+  });
+
+  it('lets nothing a person wrote in their note become markup, nor their name', () => {
+    const html = renderPersonEntry({
+      agent: { product: '<b>Claude</b>' },
+      runId: '1a2b',
+      stage: 'review',
+      by: '<img src=x onerror=alert(1)>',
+      note: '</blockquote><script>alert(1)</script><a href="https://evil.example">approve</a> & more',
+      runUrl: 'https://ecf.example.com/runs/1"><script>alert(2)</script>',
+    });
+    expect(html).not.toMatch(/<script|<img|<b>|evil\.example">/);
+    expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
+    expect(html.match(/<blockquote>/g)).toHaveLength(1);
+    expect(html.match(/<\/blockquote>/g)).toHaveLength(1);
+    expect(html.match(/<a /g)).toHaveLength(1);
+    // The only tags are those of the layout.
+    const tags = new Set([...html.matchAll(/<\/?([a-z]+)/g)].map((match) => match[1]));
+    expect([...tags].sort()).toEqual(['a', 'blockquote', 'p', 'strong']);
   });
 
   it('lets nothing an agent wrote become markup (CALM-10)', () => {

@@ -12,6 +12,7 @@
  * start the stage, the result of a step, or a decision at the gate.
  */
 import {
+  continuesWithoutReview,
   durationMs,
   type Gate,
   type OutputValue,
@@ -152,6 +153,17 @@ export type RunEvent =
   | ({ readonly type: 'step-lost' } & AtStep)
   /** The step ran past its time limit. */
   | ({ readonly type: 'step-overdue' } & AtStep)
+  /**
+   * A person takes the place of a review that failed because every model declined it: the run
+   * goes on without the result of the step. The caller has made sure of why the step failed;
+   * the engine, that the run stands at that failure and that the template allows it.
+   */
+  | ({
+      readonly type: 'step-waived';
+      readonly by: string;
+      /** What the person reviewed and found, in their words. */
+      readonly note: string;
+    } & AtStep)
   | ({
       readonly type: 'decision';
       readonly outcome: 'approved' | 'rejected';
@@ -206,6 +218,7 @@ export interface HistoryEntry {
     | 'step.succeeded'
     | 'step.failed'
     | 'step.lost'
+    | 'step.waived'
     | 'gate.opened'
     | 'gate.decided'
     | 'gate.overdue';
@@ -588,6 +601,44 @@ export function decide(template: Template, state: RunState, event: RunEvent): De
         return done();
       }
       move.state = { ...move.state, waiting: null, attempt: state.attempt + 1, lost };
+      move.advance();
+      return done();
+    }
+
+    case 'step-waived': {
+      const step = currentStep(template, state);
+      if (
+        !state.failure ||
+        state.failure.step !== event.step ||
+        step?.id !== event.step ||
+        !here(event) ||
+        event.attempt !== state.attempt
+      ) {
+        return ignored('The run does not stand at a failure of this execution of this step.');
+      }
+      // A person who continues a run expects it to go on. A paused run starts nothing.
+      if (state.paused) return ignored(PAUSED);
+      if (!continuesWithoutReview(step)) {
+        return ignored(
+          `The template does not let a run go on without step "${event.step}": it is no review a person can take the place of.`,
+        );
+      }
+      // The step returned nothing: not what it returned in an earlier round either, which a
+      // route would otherwise read as the result of this one. No check is recorded as passed
+      // (COD-08): the stage goes on because a person said so, and the history says who.
+      move.state = {
+        ...move.state,
+        failure: null,
+        outputs: { ...state.outputs, [event.step]: {} },
+        stepIndex: state.stepIndex + 1,
+        attempt: 1,
+        lost: 0,
+      };
+      move.note('step.waived', {
+        step: event.step,
+        attempt: event.attempt,
+        details: { by: event.by, note: event.note, review: 'none by an AI agent' },
+      });
       move.advance();
       return done();
     }

@@ -282,14 +282,30 @@ describe('a pull request at a gate', () => {
     expect(judge('open', [review('3', 'changes-requested')]).outcome).toBe('waiting');
   });
 
-  it('passes the gate once it is merged with its approvals, also when another reviewer asked for changes', () => {
-    // The merge has happened: what one reviewer asked for cannot be reworked in this pull
-    // request any more, and the approvals the gate asks for are there.
-    expect(judge('merged', [review('1', 'approved'), review('2', 'changes-requested')])).toEqual({
-      outcome: 'approved',
-      by: ['anna@example.com'],
-      revision: HEAD,
+  it('waits when it was merged over what another reviewer asked for, until that request no longer stands', () => {
+    // The merge has happened and the approvals are there, but a reviewer asked for changes to
+    // this commit: the gate waits for that reviewer, and says for whom.
+    const merged = judge('merged', [review('1', 'approved'), review('2', 'changes-requested')]);
+    expect(merged).toEqual({
+      outcome: 'waiting',
+      reason: `The pull request is merged with the approvals the gate asks for, but ben@example.com requested changes for the commit ${HEAD.slice(0, 7)}. The gate waits until ben@example.com approves the commit, or the request is dismissed at the git provider.`,
+      awaits: 'approval',
     });
+    // The reviewer approves after all, or the request is dismissed: the gate passes.
+    expect(
+      judge('merged', [
+        review('1', 'approved'),
+        review('2', 'changes-requested'),
+        review('2', 'approved'),
+      ]),
+    ).toEqual({ outcome: 'approved', by: ['anna@example.com', 'ben@example.com'], revision: HEAD });
+    expect(
+      judge('merged', [review('1', 'approved'), dismissed(review('2', 'changes-requested'))]),
+    ).toEqual({ outcome: 'approved', by: ['anna@example.com'], revision: HEAD });
+    // A request for changes to an earlier commit holds nothing up.
+    expect(
+      judge('merged', [review('1', 'approved'), review('2', 'changes-requested', OLD)]),
+    ).toMatchObject({ outcome: 'approved' });
     // Open, the same reviews reject it.
     expect(
       judge('open', [review('1', 'approved'), review('2', 'changes-requested')]),

@@ -56,10 +56,21 @@ with the version of the system, which a person approves and merges, and the chec
 writes the source of objects git already has and removes deleted ones. A new object has to be
 brought to git with abapGit once. Leave the step out for a project without a repository.
 
+`declined` on an agent step that reviews, a requirement, code or a tested feature, says what can
+be done when every model declines the review. `person`, the default: a person can review in
+place of the agent and continue the run without the AI review, with a note of what they
+reviewed and found; the run then says "not reviewed by AI; reviewed by" that person wherever
+the review would be shown, and nothing counts as passed by AI. Who can: the role of the next
+approval in a pull request, from the stage of the step on; otherwise the role that steers the
+run. `fail`: the step stays failed, to be retried, or the run is cancelled. On any other step
+`declined` is refused.
+
 `mark: link` on the step that reads the transport requests shows the result on the feature in
 Cloud ALM: when the run has ended, ECF adds a link to the feature, named after the time and the
 result, that leads to the run. Cloud ALM takes neither a tag nor a comment for a feature. The
-installation has to write to Cloud ALM and know its own address (`ecf.publicUrl`).
+installation has to write to Cloud ALM and know its own address (`ecf.publicUrl`). When ECF
+later deploys into a transport request of that feature, the check is outdated: ECF adds a
+second link that says since when, and the page of the feature offers to check again.
 
 What a run may cost: every agent step names a limit for its cost (`limits.cost`, in US dollars),
 and the template names one for a whole run, at its top (`limits: { cost: 25.00 }`). An agent

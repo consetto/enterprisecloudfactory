@@ -3,8 +3,14 @@
  * 11, point 103): what a person should know of without looking for it. They are not kept as
  * records: each is read from the state of a run when it is asked for, and is gone when the run
  * has moved on. ECF only keeps what a person has seen, so that the bell counts what is new.
+ *
+ * One kind is read from a check instead: the check of a tested feature that a later deployment
+ * made outdated (COD-18; systems/outdated-checks.ts). It is gone when the feature was checked
+ * again, and after some days.
  */
+import { ROLE_NAMES } from '@ecf/core';
 import cds from '@sap/cds';
+import { momentOf } from '../systems/outdated-checks.ts';
 import { forPerson } from './run-views.ts';
 import type { Token } from './settings.ts';
 import { readApart, settingsOf } from './settings.ts';
@@ -14,6 +20,15 @@ const SEEN = 'ecf.NotificationsSeen';
 /** `waiting`: something is asked of me. `failed`: a run I answer for failed. `due`: a time limit is close. */
 export const NOTIFICATION_KINDS = ['waiting', 'failed', 'due'] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
+/**
+ * `outdated`: a deployment wrote into a transport request of a check I answer for, and the
+ * feature is to be checked again. Something is asked of the person, so it goes by the switch
+ * of `waiting`.
+ */
+export const OUTDATED = 'outdated';
+
+/** A check that went outdated is told of for this long, unless the feature is checked again. */
+const OUTDATED_FOR_MS = 14 * 24 * 60 * 60 * 1000;
 
 /** A time limit counts as close this long before it ends. */
 const DUE_SOON_MS = 48 * 60 * 60 * 1000;
@@ -21,8 +36,11 @@ const DUE_SOON_MS = 48 * 60 * 60 * 1000;
 const MOST = 100;
 
 export interface Notification {
+  /** The run the notification is about; for `outdated`, the run that made the check. */
   run: string;
-  kind: NotificationKind;
+  kind: NotificationKind | typeof OUTDATED;
+  /** For `outdated`: the feature, whose page says more and offers the check. */
+  feature?: string;
   displayId: string;
   title: string | null;
   /** What is asked, or what happened, in the words of the lists of runs. */
@@ -36,6 +54,129 @@ export interface Notification {
   seen: boolean;
 }
 
+/**
+ * The checks of tested features that went outdated and that this person answers for: they are
+ * accountable for the run that made the check, or hold the role that steers it. That is who a
+ * check that waits would ask. One for each check; none for a check that a later check of the
+ * feature has replaced.
+ */
+async function outdatedFor(
+  service: cds.ApplicationService,
+  user: cds.User,
+  now: number,
+): Promise<Omit<Notification, 'seen'>[]> {
+  const { SELECT } = cds.ql;
+  const checks = (await cds.tx(async () => {
+    const rows = (await SELECT.from('ecf.FeatureChecks')
+      .columns(
+        'run_ID',
+        'feature',
+        'checkedAt',
+        'outdatedAt',
+        'outdatedBy',
+        'outdatedRequest',
+        'outdatedObjects',
+      )
+      .where({
+        outdatedAt: { '>=': new Date(now - OUTDATED_FOR_MS).toISOString() },
+        checkedAt: { '!=': null },
+      })
+      .orderBy('outdatedAt desc')
+      .limit(MOST)) as {
+      run_ID: string;
+      feature: string;
+      checkedAt: string;
+      outdatedAt: string;
+      outdatedBy: string;
+      outdatedRequest: string;
+      outdatedObjects: string | null;
+    }[];
+    if (rows.length === 0) return [];
+    const latest = (await SELECT.from('ecf.LatestFeatureChecks')
+      .columns('feature', 'checkedAt')
+      .where({ feature: { in: [...new Set(rows.map((row) => row.feature))] } })) as {
+      feature: string;
+      checkedAt: string;
+    }[];
+    const holds = new Map(latest.map((row) => [row.feature, Date.parse(row.checkedAt)]));
+    return rows.filter((row) => Date.parse(row.checkedAt) >= (holds.get(row.feature) ?? 0));
+  })) as {
+    run_ID: string;
+    feature: string;
+    checkedAt: string;
+    outdatedAt: string;
+    outdatedBy: string;
+    outdatedRequest: string;
+    outdatedObjects: string | null;
+  }[];
+  if (checks.length === 0) return [];
+
+  // Read as the lists show the runs: a person is told only of projects they reach.
+  const read = (where: Token[]) => {
+    const query = SELECT.from('RunService.Runs').columns(
+      'ID',
+      'displayId',
+      'title',
+      'accountable',
+      'steeredBy',
+    );
+    (query as unknown as { SELECT: { where: Token[] } }).SELECT.where = where;
+    return readApart<Record<string, unknown>[]>(service, query);
+  };
+  const among = (ids: string[]): Token[] => [
+    { ref: ['ID'] },
+    'in',
+    { list: ids.map((id) => ({ val: id })) },
+  ];
+  const roles = ROLE_NAMES.filter((role) => user.is(role));
+  const mine: Token[] = [
+    { func: 'coalesce', args: [{ ref: ['accountable'] }, { val: '' }] },
+    '=',
+    { val: user.id },
+  ];
+  if (roles.length > 0) {
+    mine.push('or', { ref: ['steeredBy'] }, 'in', { list: roles.map((role) => ({ val: role })) });
+  }
+  const made = new Map(
+    (await read([...among(checks.map((check) => check.run_ID)), 'and', { xpr: mine }])).map(
+      (run) => [run.ID as string, run],
+    ),
+  );
+  const mineOnly = checks.filter((check) => made.has(check.run_ID));
+  if (mineOnly.length === 0) return [];
+  const wrote = new Map(
+    (await read(among([...new Set(mineOnly.map((check) => check.outdatedBy))]))).map((run) => [
+      run.ID as string,
+      run.displayId as string,
+    ]),
+  );
+  return mineOnly.map((check) => {
+    const run = made.get(check.run_ID) as Record<string, unknown>;
+    let objects = 0;
+    try {
+      objects = (JSON.parse(check.outdatedObjects ?? '[]') as unknown[]).length;
+    } catch {
+      // Without the list the notification still says what happened.
+    }
+    // The run that wrote is named when the person reaches its project.
+    const by = wrote.has(check.outdatedBy)
+      ? `The run of ${wrote.get(check.outdatedBy)}`
+      : 'A run of another project';
+    return {
+      run: check.run_ID,
+      kind: OUTDATED,
+      feature: check.feature,
+      displayId: run.displayId as string,
+      title: typeof run.title === 'string' ? run.title : null,
+      text: 'Check the feature again',
+      detail: `${by} wrote ${objects} object(s) into the transport request ${check.outdatedRequest}. The check of ${momentOf(check.checkedAt)} is outdated.`,
+      since: check.outdatedAt,
+      dueAt: null,
+      overdue: false,
+    };
+  });
+}
+
 /** The notifications of a person now, the newest first, without those they switched off. */
 export async function notificationsOf(
   service: cds.ApplicationService,
@@ -46,6 +187,7 @@ export async function notificationsOf(
   const settings = await settingsOf(user.id);
   const wanted = NOTIFICATION_KINDS.filter((kind) => settings.notify[kind]);
   if (wanted.length === 0) return [];
+  const outdated = settings.notify.waiting ? await outdatedFor(service, user, now) : [];
   // The runs that wait for this person, read as the lists show them.
   const query = SELECT.from('RunService.Runs');
   (query as unknown as { SELECT: { where: Token[] } }).SELECT.where = [
@@ -58,13 +200,22 @@ export async function notificationsOf(
   // The longest waiting first cut off: a person with more than this has a work list to go to.
   query.orderBy('since desc').limit(MOST);
   const runs = await readApart<Record<string, unknown>[]>(service, query);
-  if (runs.length === 0) return [];
+  if (runs.length === 0 && outdated.length === 0) return [];
   const seen = (await cds.tx(() =>
-    SELECT.from(SEEN).where({ user: user.id, run: { in: runs.map((run) => run.ID as string) } }),
+    SELECT.from(SEEN).where({
+      user: user.id,
+      run: { in: [...runs.map((run) => run.ID as string), ...outdated.map((note) => note.run)] },
+    }),
   )) as { run: string; kind: string; since: string | null }[];
   const seenAt = new Map(seen.map((row) => [`${row.run}:${row.kind}`, row.since]));
+  // Seen is what was seen in this state: a run that comes back to it is new again.
+  const wasSeen = (run: string, kind: string, since: string | null) =>
+    seenAt.has(`${run}:${kind}`) && seenAt.get(`${run}:${kind}`) === since;
 
-  const out: Notification[] = [];
+  const out: Notification[] = outdated.map((note) => ({
+    ...note,
+    seen: wasSeen(note.run, note.kind, note.since),
+  }));
   const text = (value: unknown) => (typeof value === 'string' ? value : null);
   for (const run of runs) {
     const base = {
@@ -82,8 +233,7 @@ export async function notificationsOf(
         text: text(run.asked),
         since,
         overdue: false,
-        // Seen is what was seen in this state: a run that comes back to it is new again.
-        seen: seenAt.has(`${base.run}:${kind}`) && seenAt.get(`${base.run}:${kind}`) === since,
+        seen: wasSeen(base.run, kind, since),
         ...more,
       });
     };

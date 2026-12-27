@@ -7,12 +7,51 @@
  */
 import cds from '@sap/cds';
 import { deploymentTarget } from '../ports.ts';
+import { coveredWarning } from './outdated-checks.ts';
 
 /** How long the system may take to say what it knows of a request. */
 const ASK_LIMIT_MS = 20_000;
 
 const reasonOf = (error: unknown): string =>
   (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').slice(0, 300);
+
+/** The system of this role in the project of a run that has not ended, or nothing. */
+async function systemOf(
+  runId: string,
+  role: 'development' | 'sandbox',
+): Promise<string | undefined> {
+  return await cds.tx(async () => {
+    const { SELECT } = cds.ql;
+    const run = (await SELECT.one
+      .from('ecf.Runs')
+      .columns('project_ID', 'state')
+      .where({ ID: runId })) as { project_ID: string; state: string } | undefined;
+    // A run that has ended takes no request, whatever the system says of it.
+    if (!run || (JSON.parse(run.state) as { end?: unknown }).end) return undefined;
+    const project = (await SELECT.one.from('ecf.Projects').where({ ID: run.project_ID })) as
+      | { sapSystem: string | null; sandboxSystem: string | null }
+      | undefined;
+    return (role === 'sandbox' ? project?.sandboxSystem : project?.sapSystem) ?? undefined;
+  });
+}
+
+/**
+ * What a person who names a request for a run should know before a step deploys into it: the
+ * request belongs to a feature that was checked, and writing into it makes that check outdated
+ * (COD-18, D65). Naming it is accepted all the same.
+ *
+ * @returns The warning, or nothing when no check covers the request, and for a sandbox, whose
+ *   requests move nothing on.
+ */
+export async function namedTransportWarning(
+  runId: string,
+  role: 'development' | 'sandbox',
+  request: string,
+): Promise<string | undefined> {
+  if (role !== 'development') return undefined;
+  const system = await systemOf(runId, role);
+  return system === undefined ? undefined : coveredWarning(system, request);
+}
 
 /**
  * Why a transport request cannot be the one of a run, with the HTTP status the refusal
@@ -29,19 +68,7 @@ export async function namedTransportProblem(
   role: 'development' | 'sandbox',
   request: string,
 ): Promise<{ status: number; message: string } | undefined> {
-  const system = await cds.tx(async () => {
-    const { SELECT } = cds.ql;
-    const run = (await SELECT.one
-      .from('ecf.Runs')
-      .columns('project_ID', 'state')
-      .where({ ID: runId })) as { project_ID: string; state: string } | undefined;
-    // A run that has ended takes no request, whatever the system says of it.
-    if (!run || (JSON.parse(run.state) as { end?: unknown }).end) return undefined;
-    const project = (await SELECT.one.from('ecf.Projects').where({ ID: run.project_ID })) as
-      | { sapSystem: string | null; sandboxSystem: string | null }
-      | undefined;
-    return (role === 'sandbox' ? project?.sandboxSystem : project?.sapSystem) ?? undefined;
-  });
+  const system = await systemOf(runId, role);
   if (!system) return undefined;
   const target = deploymentTarget(system);
   if (!target) {

@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   type AgentStep,
   type CheckStep,
+  continuesWithoutReview,
   durationMs,
   executorKey,
+  type Step,
   stepTimeLimitMs,
   type Template,
   validateTemplate,
@@ -251,6 +253,33 @@ describe('validating a template', () => {
       step.sapSystem = 'read';
     });
     expect(messages(allowed)).toEqual([]);
+  });
+
+  it('lets a template say what happens to a declined review, of a review only', () => {
+    for (const declined of ['person', 'fail']) {
+      const review = changed((t) => {
+        stepAt(t, 0, 0).declined = declined;
+        stepAt(t, 4, 0).declined = declined;
+      });
+      expect(messages(review)).toEqual([]);
+    }
+    const stepOf = (stage: number, index: number) =>
+      abapFeature.stages[stage]?.steps?.[index] as Step;
+    expect(continuesWithoutReview(stepOf(0, 0))).toBe(true);
+    expect(continuesWithoutReview({ ...stepOf(0, 0), declined: 'fail' } as Step)).toBe(false);
+    // Neither a design nor code is a review: no person's note stands in for them.
+    expect(continuesWithoutReview(stepOf(1, 0))).toBe(false);
+    expect(continuesWithoutReview(stepOf(3, 1))).toBe(false);
+    const design = changed((t) => {
+      stepAt(t, 1, 0).declined = 'person';
+    });
+    expect(validateTemplate(design, fullSupport).problems).toEqual([
+      {
+        path: ['stages', 1, 'steps', 0, 'declined'],
+        message:
+          'Step "draft" is no review of a requirement, of code or of a feature: only for such a review can a template say what happens when every model declines it.',
+      },
+    ]);
   });
 
   it('lets only an agent in the runner run commands', () => {

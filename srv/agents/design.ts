@@ -59,6 +59,7 @@ import {
   remarksOf,
   remarksText,
 } from './remarks.ts';
+import { reviewedByPerson } from './review-by-person.ts';
 
 export const DESIGN = 'design';
 /** The answer of the agent, kept before anything is committed, so that a repetition asks no agent again. */
@@ -255,7 +256,9 @@ export class DesignExecutor implements StepExecutor {
         .where({ run_ID: request.run.id, kind: 'requirement-review' })
         .orderBy('createdAt desc'),
     )) as { content: string } | undefined;
-    if (reviewed) {
+    // Not where a person reviewed in place of the agent after it: the review that is kept is
+    // then of the requirement as it was before, and nothing an agent should build on.
+    if (reviewed && !(await reviewedByPerson(request.run.id))) {
       sections.push({
         title: 'What the AI review of the requirement found in this run',
         text: reviewText(

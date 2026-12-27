@@ -43,6 +43,26 @@ export function steeredBy(template: Template, stage: string): Role {
 }
 
 /**
+ * The role of the people who can continue a run without the AI review of a stage, when every
+ * model declined it: who approves at the next gate. That is the role of the next approval in a
+ * pull request, from this stage on; where the next approval is given in Cloud ALM, which names
+ * no role, or where none follows, the role that steers the run in the stage.
+ *
+ * A template can name a role that does not exist; the name is returned as it is, and nobody
+ * holds it.
+ */
+export function continuedBy(template: Template, stage: string): string {
+  const from = template.stages.findIndex((candidate) => candidate.id === stage);
+  for (const candidate of from < 0 ? [] : template.stages.slice(from)) {
+    const approval = candidate.gate?.approval;
+    if (approval === undefined) continue;
+    if (approval.channel === 'pull-request') return approval.by;
+    break;
+  }
+  return steeredBy(template, stage);
+}
+
+/**
  * The role of the people who can do what a run waits for, or nothing when it waits for nobody.
  *
  * - To be started: the role the template names for the stage.

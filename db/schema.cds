@@ -155,7 +155,8 @@ entity RunPullRequests {
       /**
        * The commit the last code review of the run judged, the stage it ran in, and how it
        * counted: `passed`, `blocked` or `incomplete`. A commit after it sends the run back to
-       * that stage.
+       * that stage. `by-person`: every model declined the review of that commit, and a person
+       * continued the run without it; no AI review counted.
        */
       reviewedCommit : String(64);
       reviewStage    : String(60);
@@ -879,6 +880,54 @@ entity WorkItemTransports {
       setBy    : String(255) not null;
 }
 
+/**
+ * A check of a tested feature, each time a run makes one (requirements COD-18, D65): what it
+ * covers, and whether ECF wrote into one of its transport requests since. A check is outdated
+ * from the moment a deployment of ECF writes an object into a request the check covers: the
+ * request then carries code the check did not see. A later check of the feature is a row of
+ * its own, and current.
+ */
+entity FeatureChecks {
+  key ID               : UUID;
+      run              : Association to Runs not null;
+      /** The feature in Cloud ALM. */
+      feature          : String(36) not null;
+      system           : String(40) not null;
+      /** When the check began to read the system. What was written before, it saw. */
+      startedAt        : Timestamp  not null;
+      /** When the check kept its record. Empty while it runs, and for one that did not get that far. */
+      checkedAt        : Timestamp;
+      /** The record of the check among the artifacts of the run. */
+      record           : UUID;
+      /** When a deployment of ECF wrote into a request of the check. Empty: the check is current. */
+      outdatedAt       : Timestamp;
+      /** The run whose deployment wrote. */
+      outdatedBy       : UUID;
+      outdatedRequest  : String(20);
+      /** The objects that deployment wrote, as JSON: a list of `TYPE NAME`. */
+      outdatedObjects  : LargeString;
+      /** When ECF said so on the feature in Cloud ALM, with a link. Empty: not yet, or ECF may not write there. */
+      outdatedLinkedAt : Timestamp;
+}
+
+/** The transport requests a check of a tested feature covers: how the checks of a request are found. */
+entity FeatureCheckTransports {
+  key check   : Association to FeatureChecks;
+  key request : String(20);
+      system  : String(40) not null;
+}
+
+/** When the latest check of each feature kept its record. */
+view LatestFeatureChecks as
+  select from FeatureChecks {
+    key feature,
+        max(checkedAt) as checkedAt : Timestamp
+  }
+  where
+    checkedAt is not null
+  group by
+    feature;
+
 /** Settings of the installation that a system admin changes while it runs. */
 entity Settings {
   key name      : String(60);
@@ -911,9 +960,9 @@ entity UserSettings {
 entity NotificationsSeen {
   key user   : String(255);
   key run    : UUID;
-      /** `waiting`, `failed` or `due`. */
+      /** `waiting`, `failed`, `due` or `outdated`. */
   key kind   : String(12);
-      /** The state that was seen: since when the run waited, or when its time limit ends. */
+      /** The state that was seen: since when the run waited, when its time limit ends, or when its check went outdated. */
       since  : String(40);
       seenAt : Timestamp not null;
 }

@@ -75,6 +75,9 @@ stages:
         knowledge:
           - knowledge/guidelines.md
         sapSystem: read
+        # When every model declines this review, a person who approves next can continue the run
+        # without it, with a note; the run then says "not reviewed by AI". `declined: fail`
+        # forbids it.
         result: code-review
         blocking: [error]
         publish: { store: pull-request, as: [check, comment] }

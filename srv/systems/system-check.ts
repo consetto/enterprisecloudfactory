@@ -55,6 +55,7 @@ import { MANIFEST_PATH, readManifest, rootPackageIn } from '../git/manifest.ts';
 import { deploymentTarget, gitProvider, workItemPort } from '../ports.ts';
 import { placeOfFinding } from '../ui/links.ts';
 import { startImplementationOfRun } from '../workitems/feature.ts';
+import { outdateChecks, outdatedNote } from './outdated-checks.ts';
 
 const PROJECTS = 'ecf.Projects';
 const LINKS = 'ecf.RunPullRequests';
@@ -659,6 +660,8 @@ export class SystemCheckExecutor implements StepExecutor {
       report: DeploymentReport,
       transport: string | null,
       restore?: { record: SandboxRestore; report: DeploymentReport | null },
+      /** What ECF has to say of the deployment beside what the deployer noted. */
+      also: readonly string[] = [],
     ): Promise<SystemCheckRecord> => {
       const judged = judgeDeployment(report, head, blocking);
       const record: SystemCheckRecord = {
@@ -683,7 +686,7 @@ export class SystemCheckExecutor implements StepExecutor {
           ...(check.reason === undefined ? {} : { reason: check.reason }),
         })),
         findings: judged.findings,
-        notes: report.notes,
+        notes: [...report.notes, ...also],
         ...(restore ? { restore: restore.record } : {}),
       };
       const content = canonicalJson(record as unknown as JsonValue);
@@ -738,7 +741,11 @@ export class SystemCheckExecutor implements StepExecutor {
       });
       return record;
     };
-    const finish = async (record: SystemCheckRecord): Promise<StepResult> => {
+    const finish = async (
+      record: SystemCheckRecord,
+      /** What the summary of the step says beside the result. */
+      also: readonly string[] = [],
+    ): Promise<StepResult> => {
       if (judgesFirst) {
         // A commit after this one sends the run back here.
         await cds.tx(() =>
@@ -794,7 +801,7 @@ export class SystemCheckExecutor implements StepExecutor {
         checks: record.outcome,
         summary: `${systemCheckTitle(record)} at commit ${commit.slice(0, 10)}${
           record.transport ? `, transport request ${record.transport}` : ''
-        }.`,
+        }.${also.map((sentence) => ` ${sentence}`).join('')}`,
       };
     };
 
@@ -996,7 +1003,32 @@ export class SystemCheckExecutor implements StepExecutor {
     }
     if (report === undefined) return failed('The deployment did not begin.');
 
-    const record = await keep(report, transport ?? null, restored);
+    // A development system keeps what was written on the transport request. Where that request
+    // belongs to a feature that was checked, the check did not see this change: it is outdated
+    // from now on (COD-18, D65). Not for a sandbox, whose requests move nothing on, and not
+    // for a deployment that wrote nothing or took everything back.
+    const written =
+      role === 'development' && transport !== undefined
+        ? report.objects
+            .filter((object) =>
+              ['created', 'changed', 'activated', 'deleted'].includes(object.result),
+            )
+            .map((object) => `${object.type} ${object.name}`)
+        : [];
+    const outdated =
+      transport !== undefined && written.length > 0
+        ? outdatedNote(
+            transport,
+            await outdateChecks({
+              system: systemName,
+              request: transport,
+              by: { run: request.run.id, stage: request.stage },
+              objects: written,
+            }),
+          )
+        : [];
+
+    const record = await keep(report, transport ?? null, restored, outdated);
     // What the system holds of this run from now on. A deployment that failed after its
     // activation left objects active or deleted all the same, because nothing is taken back
     // then: those are noted as well, so that no other run deploys over them unseen (RUN-13)
@@ -1055,7 +1087,7 @@ export class SystemCheckExecutor implements StepExecutor {
     }
     if (afterwards !== undefined) {
       return failed(
-        `The deployment to ${systemName} ended as ${report.outcome}, and what came after it failed: ${reasonOf(afterwards)}`,
+        `The deployment to ${systemName} ended as ${report.outcome}, and what came after it failed: ${reasonOf(afterwards)}${outdated.map((sentence) => ` ${sentence}`).join('')}`,
       );
     }
     // Stopped before anything was written, for a reason that is not in the change: the request,
@@ -1081,7 +1113,7 @@ export class SystemCheckExecutor implements StepExecutor {
         cds.ql.DELETE.from(DEPLOYED).where({ system: systemName, run_ID: request.run.id }),
       );
     }
-    const result = await finish(record);
+    const result = await finish(record, outdated);
     if (restored?.record.outcome === 'failed') {
       // The result of the check is kept and shown. The step fails all the same: the sandbox
       // still holds objects of the change, which stay reserved for this run until a person

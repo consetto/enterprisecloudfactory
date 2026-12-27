@@ -11,6 +11,7 @@ import {
   DEFAULT_MAX_ROUNDS,
   durationMs,
   GIT_CHECK,
+  isAgentReview,
   MAX_STEP_TIME_MS,
   RESULT_DEFINITIONS,
   type ResultDefinition,
@@ -184,6 +185,12 @@ export function validateTemplate(
           problem(
             [...stepAt, 'limits', 'turns'],
             `Step "${step.id}" has no tools, so it takes one request and needs no limit for turns.`,
+          );
+        }
+        if (step.declined !== undefined && !isAgentReview(step)) {
+          problem(
+            [...stepAt, 'declined'],
+            `Step "${step.id}" is no review of a requirement, of code or of a feature: only for such a review can a template say what happens when every model declines it.`,
           );
         }
         if (step.commands !== undefined && step.runs !== 'runner') {

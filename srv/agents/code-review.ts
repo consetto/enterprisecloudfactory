@@ -61,9 +61,11 @@ import { namedPullRequest } from '../git/pull-requests.ts';
 import { gitProvider, systemPort, workItemPort } from '../ports.ts';
 import { compareWithSystem, type SystemComparison, SystemNotAsked } from '../systems/comparison.ts';
 import { NO_PULL_REQUEST } from '../systems/system-check.ts';
+import { declinedAdvice } from './declined.ts';
 import { type DocumentRead, knowledgeDocuments } from './knowledge.ts';
 import { isPlainName, parseKept } from './material.ts';
 import { type ReviewSettings, runUrl } from './requirement-review.ts';
+import { reviewedByPerson } from './review-by-person.ts';
 
 const INVOCATIONS = 'ecf.AgentInvocations';
 const ARTIFACTS = 'ecf.Artifacts';
@@ -78,13 +80,6 @@ const REVIEW_ANSWER_TOKENS = 8000;
 export const CODE_REVIEW = 'code-review';
 /** Said in the record of a review whose step names no design: for people, not for the agent. */
 const NO_DESIGN_NAMED = 'an approved design: the template names none for this step';
-
-/**
- * What a person can do when no model would review a change. The review is a stage of the run:
- * nothing lets a change pass it unreviewed.
- */
-const AFTER_DECLINED =
-  'Asking again may be answered, and costs again. No change passes this stage without its review: otherwise a developer cancels the run, and people review the pull request without ECF.';
 
 /** The heading of a changed file, as the change is assembled. */
 const CHANGED_FILE = 'Changed file ';
@@ -307,7 +302,9 @@ export class CodeReviewExecutor implements StepExecutor {
         .where({ run_ID: request.run.id, kind: 'requirement-review' })
         .orderBy('createdAt desc'),
     )) as { content: string } | undefined;
-    if (earlier) {
+    // Not where a person reviewed in place of the agent after it: the review that is kept is
+    // then of the requirement as it was before, and nothing an agent should build on.
+    if (earlier && !(await reviewedByPerson(request.run.id))) {
       sections.push({
         title: 'What the AI review of the requirement found in this run',
         text: reviewText(
@@ -906,7 +903,9 @@ export class CodeReviewExecutor implements StepExecutor {
             return {
               outcome: 'failed',
               reason:
-                error.kind === 'declined' ? `${error.message} ${AFTER_DECLINED}` : error.message,
+                error.kind === 'declined'
+                  ? `${error.message} ${await declinedAdvice(request, 'the change')}`
+                  : error.message,
             };
           }
           const spent = {

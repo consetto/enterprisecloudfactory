@@ -55,6 +55,9 @@ stages:
           - knowledge/solution-guidelines.md
         inputs: [work-item, project-requirements, linked-documents, linked-work-items]
         sapSystem: read
+        # When every model declines this review, a person who approves next can continue the run
+        # without it, with a note; the run then says "not reviewed by AI". `declined: fail`
+        # forbids it.
         result: requirement-review
         publish: { store: task-comment }
         limits: { time: 15m, cost: 3.00, turns: 10 }
@@ -159,6 +162,9 @@ stages:
           - knowledge/development-guidelines.md
         design: "docs/design/{workItem.displayId}.md"
         sapSystem: read
+        # When every model declines this review, a person who approves next can continue the run
+        # without it, with a note; the run then says "not reviewed by AI". `declined: fail`
+        # forbids it.
         result: code-review
         blocking: [error]
         publish: { store: pull-request, as: [check, comment] }

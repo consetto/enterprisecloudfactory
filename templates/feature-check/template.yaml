@@ -54,6 +54,8 @@ stages:
         # blocking: [error, warning]
         # How the result shows on the feature in Cloud ALM: when the run has ended, ECF adds a
         # link to the feature, named after the result and the time, that leads to the run.
+        # When ECF later writes into a transport request of the feature, the check is outdated,
+        # and a second link says so and leads to the feature in ECF, where it is checked again.
         # Leave it out for an installation that does not write to Cloud ALM.
         mark: link
         limits: { time: 30m }
@@ -72,6 +74,9 @@ stages:
         # Where the approved design of a requirement lies in the repository of the project.
         # Leave it out for a project without designs in git.
         design: "docs/design/{requirement.displayId}.md"
+        # When every model declines this review, a person who approves next can continue the run
+        # without it, with a note; the run then says "not reviewed by AI". `declined: fail`
+        # forbids it.
         result: transport-review
         blocking: [error]
         limits: { time: 20m, cost: 3.00 }

@@ -9,6 +9,7 @@ import {
   type HistoryEntry,
   hasValue,
   initialState,
+  isAgentReview,
   MAX_AUTOMATIC_ATTEMPTS,
   openGate,
   type RunEvent,
@@ -19,7 +20,7 @@ import {
   statusOf,
   type Template,
 } from '../src/index.ts';
-import { abapFeature } from './template-fixture.ts';
+import { abapFeature, changed } from './template-fixture.ts';
 
 type Dispatch = Extract<Effect, { type: 'dispatch-step' }>;
 
@@ -490,6 +491,143 @@ describe('a run', () => {
       expect(run.send({ type: 'retry' }).ignored).toBe('No step of the run has failed.');
     });
 
+    describe('that a person takes the place of', () => {
+      const DECLINED = 'The model declined to answer.';
+      const waive = (run: Run, more: Partial<{ step: string; attempt: number }> = {}) =>
+        run.send({
+          type: 'step-waived',
+          stage: run.state.stage,
+          round: run.round,
+          step: run.state.failure?.step ?? 'review',
+          attempt: run.state.attempt,
+          by: 'rita',
+          note: 'Read the requirement myself: complete.',
+          ...more,
+        });
+
+      it('goes on to the gate without a result of the review', () => {
+        const run = new Run();
+        run.send({ type: 'start' });
+        run.finish({ outcome: 'failed', reason: DECLINED });
+
+        const waived = waive(run);
+        expect(waived.ignored).toBeUndefined();
+        expect(run.status).toBe('awaiting-decision');
+        expect(run.state.failure).toBeNull();
+        expect(openGate(run.template, run.state)?.approval?.channel).toBe('cloud-alm');
+        // No verdict and no approach: the route has nothing to end the run by.
+        expect(run.state.outputs).toEqual({ review: {} });
+        expect(waived.history[0]).toEqual({
+          what: 'step.waived',
+          stage: 'requirement-review',
+          round: 1,
+          step: 'review',
+          attempt: 1,
+          details: {
+            by: 'rita',
+            note: 'Read the requirement myself: complete.',
+            review: 'none by an AI agent',
+          },
+        });
+        // Nothing says that the step succeeded, and nothing was dispatched for it.
+        expect(run.whats()).not.toContain('step.succeeded');
+        expect(run.dispatches).toEqual(['review#1.1']);
+      });
+
+      it('passes a stage whose review reports checks, and records no check as passed (COD-08)', () => {
+        const run = atCodeReview();
+        expect(run.dispatched.step).toBe('code-review');
+        run.finish({ outcome: 'failed', reason: DECLINED });
+
+        const waived = waive(run);
+        expect(waived.ignored).toBeUndefined();
+        expect(run.state.stage).toBe('system-check');
+        expect(run.dispatched.step).toBe('system');
+        const whats = waived.history.map((entry) => entry.what);
+        expect(whats.slice(0, 2)).toEqual(['step.waived', 'stage.passed']);
+        expect(
+          run.history.filter((entry) => entry.step === 'code-review').map((entry) => entry.what),
+        ).toEqual(['step.dispatched', 'step.failed', 'step.waived']);
+      });
+
+      it('forgets what the step returned in an earlier round', () => {
+        const run = atCodeReview();
+        run.finish({ outcome: 'succeeded', checks: 'blocked', outputs: { verdict: 'rework' } });
+        expect(run.state.stage).toBe('implementation');
+        run.finish(); // generate
+        run.finish({ outcome: 'succeeded', checks: 'passed' }); // offline
+        expect(run.state.outputs['code-review']).toEqual({ verdict: 'rework' });
+        run.finish({ outcome: 'failed', reason: DECLINED });
+
+        expect(waive(run).ignored).toBeUndefined();
+        expect(run.state.outputs['code-review']).toEqual({});
+      });
+
+      it('counts the attempts of the next step anew', () => {
+        const run = new Run();
+        run.send({ type: 'start' });
+        run.finish({ outcome: 'failed', reason: 'x' });
+        run.send({ type: 'retry' });
+        run.finish({ outcome: 'failed', reason: DECLINED });
+        expect(run.state.attempt).toBe(2);
+
+        waive(run);
+        expect(run.state.attempt).toBe(1);
+        expect(run.state.lost).toBe(0);
+      });
+
+      it('is taken only for the execution that failed', () => {
+        const run = new Run();
+        run.send({ type: 'start' });
+        const refused = 'The run does not stand at a failure of this execution of this step.';
+        // Nothing failed: the step still runs.
+        expect(waive(run).ignored).toBe(refused);
+        run.finish({ outcome: 'failed', reason: 'x' });
+        run.send({ type: 'retry' });
+        // A retry runs: the failure the person saw is no longer the state of the run.
+        expect(waive(run, { attempt: 1 }).ignored).toBe(refused);
+        run.finish({ outcome: 'failed', reason: DECLINED });
+        expect(waive(run, { attempt: 1 }).ignored).toBe(refused);
+        expect(waive(run, { step: 'other' }).ignored).toBe(refused);
+        expect(run.state.failure).not.toBeNull();
+        expect(waive(run).ignored).toBeUndefined();
+        // And not twice.
+        expect(waive(run, { step: 'review', attempt: 2 }).ignored).toBe(refused);
+      });
+
+      it('is not taken while the run is paused', () => {
+        const run = new Run();
+        run.send({ type: 'start' });
+        run.finish({ outcome: 'failed', reason: DECLINED });
+        run.send({ type: 'pause' });
+        expect(waive(run).ignored).toBe('The run is paused. Resume it first.');
+        expect(run.state.failure).not.toBeNull();
+        run.send({ type: 'resume' });
+        expect(waive(run).ignored).toBeUndefined();
+      });
+
+      it('is not taken for a step that is no review, or where the template says so', () => {
+        const design = atFirstGate();
+        design.decision('approved', 'decided in Cloud ALM');
+        design.accountable('dana');
+        design.finish({ outcome: 'failed', reason: DECLINED });
+        expect(waive(design).ignored).toBe(
+          'The template does not let a run go on without step "draft": it is no review a person can take the place of.',
+        );
+        expect(design.status).toBe('failed');
+
+        const strict = new Run(
+          changed((template) => {
+            (template.stages[0]?.steps?.[0] as { declined?: string }).declined = 'fail';
+          }),
+        );
+        strict.send({ type: 'start' });
+        strict.finish({ outcome: 'failed', reason: DECLINED });
+        expect(waive(strict).ignored).toContain('The template does not let a run go on');
+        expect(strict.status).toBe('failed');
+      });
+    });
+
     it('starts a lost execution again by itself, a limited number of times', () => {
       const run = new Run();
       run.send({ type: 'start' });
@@ -781,6 +919,13 @@ describe('a run', () => {
           () => ({ type: 'step-lost', ...at(open as Dispatch) }),
           () => ({ type: 'step-overdue', ...at(open as Dispatch) }),
           () => ({
+            type: 'step-waived',
+            ...at(open as Dispatch),
+            attempt: pick([run.state.attempt, 1]),
+            by: 'someone',
+            note: 'reviewed by a person',
+          }),
+          () => ({
             type: 'decision',
             stage: pick([run.state.stage, 'design']),
             round: pick([run.round, 1]),
@@ -818,6 +963,17 @@ describe('a run', () => {
         const dispatched = decided.effects.filter((effect) => effect.type === 'dispatch-step');
         expect(dispatched.length).toBeLessThanOrEqual(1);
         if (dispatched.length === 1) expect(state.waiting).toBe('step');
+        // A person takes the place of a failed review only, and then the failure is gone.
+        if (event.type === 'step-waived' && decided.ignored === undefined) {
+          expect(before.failure?.step).toBe(event.step);
+          expect(isAgentReview(currentStep(run.template, before) as Step)).toBe(true);
+          expect(state.failure).toBeNull();
+          expect(decided.history[0]?.what).toBe('step.waived');
+        }
+        // No step is recorded as succeeded that did not report so.
+        if (event.type !== 'step-finished') {
+          expect(decided.history.map((entry) => entry.what)).not.toContain('step.succeeded');
+        }
         // A paused run starts nothing.
         if (before.paused && event.type !== 'resume') expect(dispatched).toEqual([]);
         // No stage that others return to is entered more often than it may be.

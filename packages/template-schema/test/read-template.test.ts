@@ -240,6 +240,14 @@ describe('reading a template file', () => {
       ).toEqual(['19: must be >= 1.']);
     });
 
+    it('lets a review say what happens when every model declines it', () => {
+      const step = (line: string) =>
+        `${MINIMAL}    steps:\n      - id: review\n        type: agent\n        mode: review\n        runs: backend\n        role: roles/r.md\n        result: requirement-review\n        ${line}\n        limits: { time: 10m, cost: 1.00 }\n`;
+      expect(problemsOf(step('declined: fail'))).toEqual([]);
+      expect(problemsOf(step('declined: person'))).toEqual([]);
+      expect(problemsOf(step('declined: skip'))).toEqual(['18: Must be one of "person", "fail".']);
+    });
+
     it('takes a second result on a route, in the same form', () => {
       const route = (and: string) =>
         `${MINIMAL}    route:\n      by: review.approach\n      end: [standard]\n      and: ${and}\n`;

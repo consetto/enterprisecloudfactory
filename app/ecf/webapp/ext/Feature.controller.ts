@@ -1,8 +1,10 @@
 import type * as Monaco from 'monaco-editor';
 import type ResourceBundle from 'sap/base/i18n/ResourceBundle';
 import PageController from 'sap/fe/core/PageController';
+import type Button from 'sap/m/Button';
 import type Link from 'sap/m/Link';
 import type ListBase from 'sap/m/ListBase';
+import MessageBox from 'sap/m/MessageBox';
 import type Event from 'sap/ui/base/Event';
 import DateFormat from 'sap/ui/core/format/DateFormat';
 import type HTML from 'sap/ui/core/HTML';
@@ -61,6 +63,16 @@ interface FeaturePage {
       owner: string | null;
       released: boolean | null;
     }[];
+    /** Set when a later deployment wrote into a transport request of the check. */
+    outdated: {
+      at: string;
+      run: string;
+      runDisplayId: string;
+      request: string;
+      objects: number;
+    } | null;
+    /** Set when a person continued the check without the AI review, which was declined. */
+    reviewedBy: { by: string; note: string; at: string } | null;
     findings: { severity: string; check: string; object: string | null; message: string }[];
     notChecked: string[];
     notes: string[];
@@ -80,6 +92,10 @@ interface FeaturePage {
       pullRequest: { number: number; url: string } | null;
     } | null;
   } | null;
+  /** Whether a check of the feature is under way. */
+  checking: boolean;
+  /** Whether the person may have the feature checked now. */
+  canCheck: boolean;
 }
 interface FileView {
   path: string;
@@ -136,6 +152,11 @@ export default class FeatureController extends PageController {
       this.getAppComponent().getModel('i18n') as ResourceModel
     ).getResourceBundle() as ResourceBundle;
     return texts.getText(key, values) ?? key;
+  }
+
+  /** The result of a check as its line says it: of an outdated check, what it was. */
+  private wasWhenOutdated(outdated: boolean, result: string): string {
+    return outdated ? this.text('featCheckOutdatedWas', result) : result;
   }
 
   private word(prefix: string, code: string): string {
@@ -210,6 +231,28 @@ export default class FeatureController extends PageController {
 
   onRefresh(): void {
     void this.show();
+  }
+
+  /** Has the feature checked again, as when it was set to tested: a run for the feature. */
+  async onCheckAgain(): Promise<void> {
+    const id = idOfAddress();
+    if (!id) return;
+    // Busy until the answer is there: a second press would ask for a second check.
+    const button = this.byId('checkAgain') as Button | undefined;
+    if (button?.getBusy()) return;
+    button?.setBusy(true);
+    try {
+      await call.act(SERVICE, 'start', { kind: 'feature', workItem: id });
+      await this.show(true);
+    } catch (error) {
+      MessageBox.error(
+        call.noAnswer(error)
+          ? this.text('featNotChecked')
+          : call.problemText(error, (key) => this.text(key)),
+      );
+    } finally {
+      button?.setBusy(false);
+    }
   }
 
   onRun(): void {
@@ -346,7 +389,7 @@ export default class FeatureController extends PageController {
         }),
       },
       // Whether a run for the feature is under way: the page then reads again by itself.
-      following: page.standing !== null && !page.standing.ended,
+      following: (page.standing !== null && !page.standing.ended) || page.checking === true,
       // What the person chose and reads stays when the page only follows the feature.
       versions: follows ? before.versions : [],
       others: follows ? before.others : [],
@@ -380,38 +423,59 @@ export default class FeatureController extends PageController {
         hash: `/Runs(${run.id})`,
         href: `#/Runs(${run.id})`,
       })),
+      // The check can be asked for, or one is under way already: said beside the note that
+      // the check is outdated.
+      canCheck: page.canCheck === true,
+      checking: page.checking === true,
       check: page.check && {
+        // A check a later deployment made outdated: what its request holds now, it did not see.
+        outdated: page.check.outdated && {
+          text: this.text(
+            page.check.outdated.runDisplayId ? 'featCheckOutdated' : 'featCheckOutdatedByARun',
+            this.when(page.check.at),
+            String(page.check.outdated.objects),
+            page.check.outdated.request,
+            this.when(page.check.outdated.at),
+            page.check.outdated.runDisplayId,
+          ),
+          href: `#/Runs(${page.check.outdated.run})`,
+        },
         // The result of the whole check, as the link in Cloud ALM says it, and the step that
-        // decided it when it is no pass.
-        overallText: this.text(
-          {
-            passed: 'featCheckOverallPassed',
-            failed: page.check.overall.by ? 'featCheckOverallFailedBy' : 'featCheckOverallFailed',
-            incomplete: page.check.overall.by
-              ? 'featCheckOverallIncompleteBy'
-              : 'featCheckOverallIncomplete',
-            running: 'featCheckOverallRunning',
-            stuck: 'featCheckOverallStuck',
-            cancelled: 'featCheckOverallCancelled',
-          }[page.check.overall.result],
-          page.check.overall.by
-            ? this.text(
-                {
-                  system: 'featCheckStepSystem',
-                  review: 'featCheckStepReview',
-                  git: 'featCheckStepGit',
-                }[page.check.overall.by],
-              )
-            : '',
+        // decided it when it is no pass. Of a check that is outdated it is what was, not what is.
+        overallText: this.wasWhenOutdated(
+          page.check.outdated !== null,
+          this.text(
+            {
+              passed: 'featCheckOverallPassed',
+              failed: page.check.overall.by ? 'featCheckOverallFailedBy' : 'featCheckOverallFailed',
+              incomplete: page.check.overall.by
+                ? 'featCheckOverallIncompleteBy'
+                : 'featCheckOverallIncomplete',
+              running: 'featCheckOverallRunning',
+              stuck: 'featCheckOverallStuck',
+              cancelled: 'featCheckOverallCancelled',
+            }[page.check.overall.result],
+            page.check.overall.by
+              ? this.text(
+                  {
+                    system: 'featCheckStepSystem',
+                    review: 'featCheckStepReview',
+                    git: 'featCheckStepGit',
+                  }[page.check.overall.by],
+                )
+              : '',
+          ),
         ),
-        overallLook: {
-          passed: 'Success',
-          failed: 'Error',
-          incomplete: 'Warning',
-          running: 'Information',
-          stuck: 'Warning',
-          cancelled: 'None',
-        }[page.check.overall.result],
+        overallLook: page.check.outdated
+          ? 'Warning'
+          : {
+              passed: 'Success',
+              failed: 'Error',
+              incomplete: 'Warning',
+              running: 'Information',
+              stuck: 'Warning',
+              cancelled: 'None',
+            }[page.check.overall.result],
         title: page.check.title,
         look:
           page.check.outcome === 'passed'
@@ -421,6 +485,16 @@ export default class FeatureController extends PageController {
               : 'Warning',
         whenText: this.text('featCheckAt', this.when(page.check.at)),
         href: `#/Runs(${page.check.run})`,
+        // No AI reviewed the code: a person continued the check without the review. Their note
+        // is shown as the text it is.
+        reviewedBy: page.check.reviewedBy && {
+          text: this.text(
+            'featCheckReviewedBy',
+            page.check.reviewedBy.by,
+            this.when(page.check.reviewedBy.at),
+          ),
+          note: page.check.reviewedBy.note,
+        },
         transports: page.check.transports.map((transport) => ({
           id: transport.id,
           stateText: this.text(

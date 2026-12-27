@@ -11,6 +11,11 @@ import {
 } from '../../srv/ports.ts';
 import { readAllProjects } from '../../srv/reading/reader.ts';
 import { handleTransitions } from '../../srv/runs/transitions.ts';
+import {
+  beginFeatureCheck,
+  endFeatureCheck,
+  outdateChecks,
+} from '../../srv/systems/outdated-checks.ts';
 import { NO_PULL_REQUEST } from '../../srv/systems/system-check.ts';
 import { FakeWorkItems } from '../integration/fake-work-items.ts';
 import { commitOf, MemoryGit, REPOSITORY } from '../integration/memory-git.ts';
@@ -68,6 +73,26 @@ stages:
   - id: approval
     gate:
       approval: { channel: pull-request, by: Reviewer }
+`;
+
+/** A template for a feature, as its check is: started for a feature, without an approval. */
+const FEATURE_TEMPLATE = `schema: ecf/template/v1
+id: feature-views
+name: Check of a feature
+limits: { cost: 9.00 }
+start:
+  workItem: feature
+  when: { field: status, becomes: SUCCESSFULLY_TESTED }
+stages:
+  - id: check
+    steps:
+      - id: look
+        type: agent
+        mode: review
+        runs: backend
+        role: roles/reviewer.md
+        result: code-review
+        limits: { time: 10m, cost: 1.00 }
 `;
 
 const port = new FakeWorkItems();
@@ -639,6 +664,62 @@ describe('the UI of ECF in a browser', () => {
     await context.close();
   });
 
+  it('offers who approves next to continue without an AI review every model declined, and asks for a note', async () => {
+    // The review of the run failed because the model did not answer: nothing is offered.
+    const before = await signedIn('reviewer');
+    await before.page.goto(`${base}/runs/${repair.ID}`);
+    await before.page.getByText('The model did not answer.').first().waitFor();
+    expect(
+      await before.page.getByRole('button', { name: 'Continue without the AI review' }).count(),
+    ).toBe(0);
+    await before.context.close();
+
+    // Now its last call of the agent is one every model declined.
+    const [failed] = (
+      await sql(
+        `SELECT stage, round, step, attempt FROM ecf_StepExecutions
+          WHERE run_ID = '${repair.ID}' AND state = 'failed' ORDER BY attempt DESC LIMIT 1`,
+      )
+    ).rows as { stage: string; round: number; step: string; attempt: number }[];
+    if (!failed) throw new Error('the run has no failed step');
+    await sql(
+      `INSERT INTO ecf_AgentInvocations (ID, run_ID, stage, round, step, attempt, product, model, endpoint, instructionsHash, inputsHash, inputs, outcome, costLimit, startedAt, endedAt)
+       VALUES ('0d0d0d0d-0000-4000-8000-00000000d0d0', '${repair.ID}', '${failed.stage}', ${failed.round}, '${failed.step}', ${failed.attempt}, 'Claude', 'model', 'https://example.com', 'x', 'x', '[]', 'declined', 1, now(), now())`,
+    );
+    try {
+      // Not to who steers the run: to who approves the pull request at the next gate.
+      const developer = await signedIn('developer');
+      await developer.page.goto(`${base}/runs/${repair.ID}`);
+      await developer.page.getByRole('button', { name: 'Run the step again' }).waitFor();
+      expect(
+        await developer.page
+          .getByRole('button', { name: 'Continue without the AI review' })
+          .count(),
+      ).toBe(0);
+      await developer.context.close();
+
+      const { context, page } = await signedIn('reviewer');
+      await page.goto(`${base}/runs/${repair.ID}`);
+      await page.getByRole('button', { name: 'Continue without the AI review' }).click();
+      // The standard dialog of the action, with one field for the note.
+      const dialog = page.getByRole('dialog');
+      await dialog
+        .getByText('What you reviewed and what you found (shown in place of the AI review)')
+        .first()
+        .waitFor();
+      await dialog.locator('textarea').fill('Read the change myself.');
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      await context.close();
+      // Nothing was done: the run is where it was.
+      expect((await GET(`${RUNS}/Runs(${repair.ID})`, as('viewer'))).data.status).toBe('failed');
+    } finally {
+      await sql(
+        `DELETE FROM ecf_AgentInvocations WHERE ID = '0d0d0d0d-0000-4000-8000-00000000d0d0'`,
+      );
+    }
+  });
+
   it('offers on the page of a run what the person may do now, and does it', async () => {
     const { context, page } = await signedIn('developer');
     await page.goto(`${base}/runs/${repair.ID}`);
@@ -737,7 +818,9 @@ describe('the UI of ECF in a browser', () => {
     await page.locator('.ecfUser').click();
     await page.locator('.sapMPopover').getByText('Settings', { exact: true }).click();
     await page.locator('.ecfSettingsAreas').getByText('Notifications', { exact: true }).click();
-    await page.getByText('Something waits for me: an approval, a start, a change').click();
+    await page
+      .getByText('Something waits for me: an approval, a start, a change, a check that is outdated')
+      .click();
     await page.getByRole('button', { name: 'Save' }).click();
     await until(
       async () => (await GET(`${RUNS}/me()`, as('reviewer'))).data.notifyWaiting === false,
@@ -1179,6 +1262,92 @@ describe('the UI of ECF in a browser', () => {
     await dialog.waitFor({ state: 'hidden' });
     // The list is read again: the new run is there without a press on "Go".
     await until(async () => (await rows()) === 2, 'the started run in the list');
+    await context.close();
+  });
+
+  it('says on the page of a feature that its check is outdated, and has it checked again with one press', async () => {
+    const row = (
+      await GET(`${RUNS}/Runs(${approval.ID})?$select=workItem,project_ID,displayId`, as('viewer'))
+    ).data as { workItem: string; project_ID: string; displayId: string };
+    const feature = `${row.workItem.slice(0, 20)}ffff${row.workItem.slice(24)}`;
+    // The check of the feature covers two requests. Then the run of a requirement deployed a
+    // later change into one of them.
+    const [kept] = (
+      await sql(
+        `SELECT a.ID, a.run_ID FROM ecf_Artifacts a JOIN ecf_Runs r ON r.ID = a.run_ID
+         WHERE a.kind = 'transport-check' AND r.workItem = '${feature}'`,
+      )
+    ).rows;
+    const check = await beginFeatureCheck({
+      run: kept.run_id,
+      feature,
+      system: 'DEV',
+      requests: ['DEVK900001', 'DEVK900009'],
+    });
+    await endFeatureCheck(check, kept.id, new Date().toISOString());
+    await outdateChecks({
+      system: 'DEV',
+      request: 'DEVK900001',
+      by: { run: approval.ID, stage: 'review' },
+      objects: ['CLAS ZCL_TAX', 'CLAS ZCL_NET'],
+    });
+
+    // Everybody reads it: at the top of the page of the feature, in the line of the check, and
+    // in the list. A viewer is not offered the check.
+    const viewer = await signedIn('viewer');
+    await viewer.page.goto(`${base}/ui/#/Features('${feature}')`);
+    await viewer.page
+      .getByText(
+        new RegExp(
+          `^The check of .+ is outdated: the run of ${row.displayId} wrote 2 object\\(s\\) into DEVK900001 on .+\\. What the transport request holds now was not checked\\.$`,
+        ),
+      )
+      .waitFor();
+    await viewer.page
+      .getByText('Outdated, was: Failed: the checks of the system', { exact: true })
+      .waitFor();
+    expect(
+      await viewer.page
+        .getByRole('link', { name: 'See the run that wrote', exact: true })
+        .getAttribute('href'),
+    ).toBe(`#/Runs(${approval.ID})`);
+    expect(await viewer.page.getByRole('button', { name: 'Check again' }).count()).toBe(0);
+    await viewer.page.goto(`${base}/ui/#/Features`);
+    await viewer.page.getByText('Check outdated').first().waitFor();
+    await viewer.context.close();
+
+    // A developer is told at the bell, and gets from there to the feature.
+    templates.put('feature-views', FEATURE_TEMPLATE, { 'roles/reviewer.md': 'You review.' });
+    await POST(
+      '/odata/v4/template/activate',
+      { project: row.project_ID, template: 'feature-views' },
+      as('process-admin'),
+    );
+    const { context, page } = await signedIn('developer');
+    await page.goto(`${base}/ui/`);
+    await page.locator('.ecfBell').click();
+    const note = page.locator('.sapMNLI').filter({ hasText: 'Check the feature again' });
+    await note
+      .getByText(
+        new RegExp(
+          `The run of ${row.displayId} wrote 2 object\\(s\\) into the transport request DEVK900001`,
+        ),
+      )
+      .waitFor();
+    await note.click();
+    await page.waitForURL(/Features\('/);
+    // One press starts the check of the feature; the page then says that it is under way, and
+    // offers no second one.
+    const runsOfFeature = async () =>
+      (await sql(`SELECT 1 FROM ecf_Runs WHERE kind = 'feature' AND workItem = '${feature}'`)).rows
+        .length;
+    expect(await runsOfFeature()).toBe(1);
+    const again = page.getByRole('button', { name: 'Check again' });
+    await again.click();
+    await until(async () => (await runsOfFeature()) === 2, 'the check that was started');
+    await page.getByText('A check of the feature is under way.').waitFor();
+    await until(async () => !(await again.isVisible()), 'the button to go');
+    expect(await runsOfFeature()).toBe(2);
     await context.close();
   });
 

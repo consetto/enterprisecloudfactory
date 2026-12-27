@@ -11,6 +11,25 @@
     </headerContent>
     <content>
       <VBox id="body" class="ecfFeat" visible="{= !${page>/loading} }">
+        <!-- Its check no longer holds: ECF wrote into one of its transport requests since -->
+        <VBox id="outdated" class="ecfReqBlock" visible="{= !!${page>/check/outdated} }">
+          <MessageStrip id="outdatedNote" text="{page>/check/outdated/text}" type="Warning" showIcon="true">
+            <link>
+              <Link id="outdatedRun" text="{i18n>featCheckOutdatedRun}" href="{page>/check/outdated/href}" />
+            </link>
+          </MessageStrip>
+          <HBox id="outdatedActions" alignItems="Center" wrap="Wrap" class="sapUiTinyMarginTop">
+            <Button
+              id="checkAgain"
+              text="{i18n>featCheckAgain}"
+              type="Emphasized"
+              press=".onCheckAgain"
+              visible="{page>/canCheck}"
+              class="sapUiSmallMarginEnd"
+            />
+            <Text id="outdatedUnderWay" text="{i18n>featCheckUnderWay}" visible="{page>/checking}" class="ecfMuted" />
+          </HBox>
+        </VBox>
         <!-- What it is, as Cloud ALM says -->
         <VBox id="head" class="ecfReqBlock">
           <Title id="title" text="{page>/feature/title}" level="H2" titleStyle="H3" wrapping="true" />
@@ -186,12 +205,23 @@
         >
           <HBox id="checkLine" alignItems="Center" wrap="Wrap" class="ecfLine">
             <ObjectStatus id="checkOutcome" text="{page>/check/overallText}" state="{page>/check/overallLook}" class="sapUiSmallMarginEnd" />
+            <!-- Beside the result, whatever it is: no AI reviewed the code of this check. -->
+            <ObjectStatus id="checkNoAiReview" text="{i18n>featCheckNoAiReview}" state="Warning" visible="{= !!${page>/check/reviewedBy} }" class="sapUiSmallMarginEnd" />
             <Link id="checkRun" text="{page>/check/whenText}" href="{page>/check/href}" />
           </HBox>
           <HBox id="checkSystem" alignItems="Center" wrap="Wrap" class="ecfLine sapUiTinyMarginTop">
             <Label id="checkSystemLabel" text="{i18n>featCheckSystem}" design="Bold" class="sapUiSmallMarginEnd" />
             <ObjectStatus id="checkSystemOutcome" text="{page>/check/title}" state="{page>/check/look}" />
           </HBox>
+          <!-- No AI review: every model declined it, and a person continued the check without it. -->
+          <VBox id="checkReviewedBy" visible="{= !!${page>/check/reviewedBy} }" class="sapUiTinyMarginTop">
+            <HBox id="checkReviewedByLine" alignItems="Center" wrap="Wrap" class="ecfLine">
+              <Label id="checkReviewedByLabel" text="{i18n>featCheckReview}" design="Bold" class="sapUiSmallMarginEnd" />
+              <ObjectStatus id="checkReviewedByState" text="{page>/check/reviewedBy/text}" state="Warning" />
+            </HBox>
+            <Label id="checkReviewedByNoteLabel" text="{i18n>featCheckReviewedByNote}" class="ecfLine" />
+            <Text id="checkReviewedByNote" text="{page>/check/reviewedBy/note}" renderWhitespace="true" class="ecfLine" />
+          </VBox>
           <VBox id="checkReview" visible="{= !!${page>/check/review} }" class="sapUiTinyMarginTop">
             <HBox id="checkReviewLine" alignItems="Center" wrap="Wrap" class="ecfLine">
               <Label id="checkReviewLabel" text="{i18n>featCheckReview}" design="Bold" class="sapUiSmallMarginEnd" />

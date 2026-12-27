@@ -105,6 +105,8 @@ const AUDITED: ReadonlySet<HistoryEntry['what']> = new Set([
   'run.retried',
   'stage.started',
   'gate.decided',
+  // A person in place of an AI review: who, at which step, and what they wrote.
+  'step.waived',
 ]);
 
 export async function inTransaction<T>(work: () => Promise<T>): Promise<T> {
@@ -391,6 +393,20 @@ export async function applyToLockedRun(
         details: canonicalJson(details),
       });
       await noteStage(run, entry, now);
+      if (entry.what === 'step.waived') {
+        // The execution failed and stays failed, with no check that passed. Its row says who
+        // went on without it, where the result of a step is shown.
+        await UPDATE.entity(STEPS)
+          .set({ summary: `No AI review: continued by ${String(details.by)}.`.slice(0, 1000) })
+          .where({
+            run_ID: run.ID,
+            stage: entry.stage,
+            round: entry.round,
+            step: entry.step,
+            attempt: entry.attempt,
+            state: 'failed',
+          });
+      }
       if (AUDITED.has(entry.what)) {
         audits.push({
           actor,

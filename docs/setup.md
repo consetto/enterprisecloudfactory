@@ -66,6 +66,21 @@ of the template: adapt `knowledge/system-context.md` to your landscape before yo
 review. `/odata/v4/run/AgentCalls` shows every call with its tokens and ECF's estimate of the
 cost; a system admin stops all agent steps with `/odata/v4/admin/stopAgents`.
 
+When every model declines a review, of a requirement, of code or of a tested feature, the step
+fails and can be retried. A person with the role that approves at the next gate can also review
+in place of the agent and continue the run, with "Continue without the AI review" on the page of
+the run, or with a call:
+
+    curl -u requirement-engineer: -H 'content-type: application/json' \
+      -d '{"note":"<what you reviewed and found, 10 to 2000 characters>"}' \
+      "http://localhost:4004/odata/v4/run/Runs(<run id>)/continueWithoutReview"
+
+Before the run goes on, ECF writes where the review would be, the entry on the requirement in
+Cloud ALM or the check and the comment in the pull request, that it was not reviewed by AI and
+who reviewed it, with the note; with `ecf.publicUrl` set, also a link to the run. Where that
+cannot be written the action answers 502 and the run stays where it was; the action can be
+repeated. A template forbids this for a step with `declined: fail`.
+
 ## Letting an agent read the SAP system
 
 The reviewer can also look things up in the SAP system the project is about, read-only, through
@@ -148,7 +163,11 @@ and says where the transport request comes from: ECF creates one for the work it
 named, before it keeps the name: the request must be there and open, and the installation must
 have the key for deployments to that system. A deployment to the development system is refused
 when the system holds an object in a version the change did not start from; the reason names
-the objects and what to do. `/odata/v4/run/Deployments` holds every
+the objects and what to do. A request that belongs to a feature whose check has ended can be
+named: the answer carries a warning, and a deployment into it marks that check as outdated,
+which the page of the feature, the list of features, the bell and a link on the feature in
+Cloud ALM then say. "Check again" on the page of the feature starts the check anew. Nothing is
+to be configured for it. `/odata/v4/run/Deployments` holds every
 deployment with its report, `/odata/v4/run/DeployedObjects` what each run left in which system.
 
 ## Code written by an agent
@@ -235,7 +254,7 @@ the task off.
 | `ecf.cloudAlm.write` | `false` | Whether ECF writes to Cloud ALM: comments, links, tags and features for the work items of its runs. On SAP BTP the deployment sets it to `true` |
 | `ecf.cloudAlm.readEvery` | `1min` | How often the work items of the connected projects are read. `false` switches the reading off |
 | `ecf.cloudAlm.readTeamsEvery` | `1h` | How often the teams of the connected projects are read, for who reaches a project. `false` switches it off |
-| `ecf.cloudAlm.markEvery` | `1min` | How often the features whose check has ended are marked in Cloud ALM, for an installation that writes there and knows its address. `false` switches it off |
+| `ecf.cloudAlm.markEvery` | `1min` | How often the features whose check has ended are marked in Cloud ALM, for an installation that writes there and knows its address; the same task adds the link that says a check went outdated. `false` switches it off |
 | `ecf.cloudAlm.overlapSeconds` | `120` | How far a reading reaches back behind the newest change it has seen. 30 at least: a smaller value is read as 30, with a warning in the log |
 | `ecf.cloudAlm.share` | `{"requests": 100, "windowMs": 5000}` | The share of the tenant's request limit ECF takes: so many requests in a window of so many milliseconds |
 | `ecf.cloudAlm.links.task`, `ecf.cloudAlm.links.feature` | built from tenant and region | The address of a requirement and of a feature in Cloud ALM, with `{id}` for its id |

@@ -780,6 +780,43 @@ describe('a gate that a pull request decides', () => {
     await runOf(second.item.id, 'completed');
   });
 
+  it('waits when a pull request was merged over what a reviewer asked for', async () => {
+    await mapAccount(101, 'anna@example.com');
+    await mapAccount(102, 'ben@example.com');
+    const { run, item } = await runAtGate();
+    pull(46);
+    await attach(run, 46);
+    // Anna approves, Ben asks for changes to the same commit, and somebody merges all the same.
+    const asked = { ...review(102, 'CHANGES_REQUESTED'), id: 2 };
+    pull(46, MERGED, [{ ...review(101, 'APPROVED'), id: 1 }, asked]);
+    expect(await readPullRequests(github)).toMatchObject({ decided: 0, failed: 0 });
+    expect(await noteOf(run)).toEqual({
+      note: expect.stringContaining(
+        'is merged with the approvals the gate asks for, but ben@example.com requested changes',
+      ),
+      waitsfor: 'approval',
+    });
+    const waiting = await GET(
+      `/odata/v4/run/Runs(${run.ID})?$select=status,asked`,
+      as('developer'),
+    );
+    expect(waiting.data).toMatchObject({
+      status: 'awaiting-decision',
+      asked: 'Approve the merged pull request',
+    });
+    // Ben approves the merged commit after all: the gate passes, with both approvals.
+    pull(46, MERGED, [
+      { ...review(101, 'APPROVED'), id: 1 },
+      asked,
+      { ...review(102, 'APPROVED'), id: 3 },
+    ]);
+    expect(await readPullRequests(github)).toMatchObject({ decided: 1 });
+    await runOf(item.id, 'completed');
+    expect(
+      (await rows(`SELECT outcome, person FROM ecf_Decisions WHERE run_ID = '${run.ID}'`)).at(-1),
+    ).toEqual({ outcome: 'approved', person: 'anna@example.com, ben@example.com' });
+  });
+
   it('decides nothing by the reviews while a pull request has more than ECF reads', async () => {
     await mapAccount(101, 'anna@example.com');
     const { run, item } = await runAtGate();

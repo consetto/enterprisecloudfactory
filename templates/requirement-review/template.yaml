@@ -39,6 +39,9 @@ stages:
         # line and it never touches a system. Without a system named for the project the review
         # is made without lookups and says so.
         sapSystem: read
+        # When every model declines this review, a person who approves next can continue the run
+        # without it, with a note; the run then says "not reviewed by AI". `declined: fail`
+        # forbids it.
         result: requirement-review
         publish: { store: task-comment }
         limits: { time: 15m, cost: 3.00, turns: 10 }

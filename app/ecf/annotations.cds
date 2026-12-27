@@ -71,6 +71,7 @@ annotate RunService.Runs with {
   costLimitNow @title: 'Most the run may cost, in US dollars';
   costLimit    @UI.Hidden;
   canRaiseCost @UI.Hidden;
+  canContinueWithoutReview @UI.Hidden;
 };
 
 // What ECF fills for each read is in no table: the lists offer no filter and no sorting by it.
@@ -89,7 +90,8 @@ annotate RunService.Runs with @(
     hasChange,
     costSpent,
     costLimitNow,
-    canRaiseCost
+    canRaiseCost,
+    canContinueWithoutReview
   ]},
   Capabilities.SortRestrictions  : {NonSortableProperties: [
     detail,
@@ -106,7 +108,8 @@ annotate RunService.Runs with @(
     hasChange,
     costSpent,
     costLimitNow,
-    canRaiseCost
+    canRaiseCost,
+    canContinueWithoutReview
   ]}
 );
 
@@ -341,6 +344,13 @@ annotate RunService.Runs with @(
       ![@UI.Hidden]: {$edmJson: {$Not: {$Path: 'canRetry'}}},
       Label : 'Run the step again'
     },
+    // Offered only where a review failed because every model declined it, to who approves next.
+    {
+      $Type : 'UI.DataFieldForAction',
+      Action: 'RunService.continueWithoutReview',
+      ![@UI.Hidden]: {$edmJson: {$Not: {$Path: 'canContinueWithoutReview'}}},
+      Label : 'Continue without the AI review'
+    },
     // "Attach a pull request" is an action of the page's own (manifest): it looks first whether
     // there is a pull request to choose.
     {
@@ -539,6 +549,17 @@ annotate RunService.Runs actions {
     Common.SideEffects     : {TargetEntities: [in]}
   )(
     limit @title: 'Most the run may cost, in US dollars'
+  );
+  continueWithoutReview @(
+    Core.OperationAvailable: {$edmJson: {$Path: 'in/canContinueWithoutReview'}},
+    Common.SideEffects     : {TargetEntities: [
+      in,
+      in.steps
+    ]}
+  )(
+    note @title: 'What you reviewed and what you found (shown in place of the AI review)'
+         @UI.MultiLineText
+         @mandatory
   );
 };
 
@@ -1100,6 +1121,7 @@ annotate RunService.Features with {
   ecfState     @title: 'In ECF';
   ecfActivity  @title: 'With ECF activity';
   ecfOpen      @title: 'In work in ECF';
+  checkOutdated @title: 'Check outdated';
   runSince     @title: 'Since';
   runStage     @title: 'Stage';
   runStatus    @UI.Hidden;

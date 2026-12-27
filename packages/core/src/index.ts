@@ -135,7 +135,7 @@ export {
   pullRequestTitle,
   workBranch,
 } from './git/work-branch.ts';
-export { askedOf, steeredBy } from './runs/asked.ts';
+export { askedOf, continuedBy, steeredBy } from './runs/asked.ts';
 export {
   currentStep,
   type Decided,
@@ -167,15 +167,19 @@ export {
   type CheckStep,
   type CloudAlmApproval,
   type CloudAlmStep,
+  continuesWithoutReview,
+  DECLINED_REVIEW,
   DEFAULT_LOOKUP_TURNS,
   DEFAULT_MAX_ROUNDS,
   DEFAULT_STEP_TIME_MS,
+  type DeclinedReview,
   durationMs,
   executorKey,
   type FieldCondition,
   findStep,
   type Gate,
   GIT_CHECK,
+  isAgentReview,
   type NotificationStep,
   OFFLINE_CHECKS,
   type OfflineCheck,
@@ -188,6 +192,7 @@ export {
   type PullRequestApproval,
   type PullRequestForm,
   RESULT_DEFINITIONS,
+  REVIEW_RESULTS,
   type ResultDefinition,
   type Route,
   type Severity,
@@ -234,15 +239,19 @@ export {
   codeBlock,
   plainMarkdown,
   plainPath,
+  REVIEW_BY_PERSON_TITLE,
   renderCodeReview,
+  renderReviewByPerson,
   reviewMark,
   reviewTitle,
 } from './visibility/code-review.ts';
 export {
-  AFTER_DECLINED,
+  afterDeclined,
   entryMark,
+  NOT_REVIEWED_BY_AI,
   type ReviewEntryContext,
   renderDeclinedEntry,
+  renderPersonEntry,
   renderReviewEntry,
 } from './visibility/requirement-review.ts';
 export type {

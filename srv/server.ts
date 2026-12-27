@@ -12,7 +12,8 @@ import {
   refusedUnderDevelopmentSignIn,
   unsafeSignIn,
 } from './start-up-checks.ts';
-import { runAddress, serveUi } from './ui/static.ts';
+import { noteEarlierChecks } from './systems/outdated-checks.ts';
+import { featureAddress, runAddress, serveUi } from './ui/static.ts';
 
 const LOG = cds.log('ecf');
 
@@ -46,6 +47,17 @@ cds.on('bootstrap', (app) => {
     }
     res.redirect(302, runAddress(id, req.query.path, req.query.line));
   });
+  // The permanent address of the page of a feature, which ECF writes to the feature in Cloud
+  // ALM where it has something to say of it that no run says (COD-18). What follows the
+  // question mark tells such links apart and is not read.
+  app.get('/features/:id', (req, res) => {
+    const id = String(req.params.id);
+    if (!/^[0-9a-z-]{1,36}$/i.test(id)) {
+      res.sendStatus(404);
+      return;
+    }
+    res.redirect(302, featureAddress(id));
+  });
   serveUi(app);
 });
 
@@ -62,6 +74,14 @@ cds.once('served', async () => {
     if (filled > 0) LOG.info('filled the list columns of stored work items', { filled });
   } catch (error) {
     LOG.warn('the list columns of stored work items could not be filled', error);
+  }
+  // Checks of tested features made before ECF kept which requests a check covers get that now,
+  // so that a deployment into one of their requests makes them outdated as well (COD-18).
+  try {
+    const noted = await noteEarlierChecks();
+    if (noted > 0) LOG.info('noted the checks of tested features made earlier', { noted });
+  } catch (error) {
+    LOG.warn('the checks of tested features made earlier could not be noted', error);
   }
 });
 

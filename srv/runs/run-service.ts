@@ -24,7 +24,7 @@ import { GitError } from '../git/repositories.ts';
 import { gitProvider, workItemPort } from '../ports.ts';
 import { readRunnerJobs } from '../runner/generation.ts';
 import { signOutAddress } from '../start-up-checks.ts';
-import { namedTransportProblem } from '../systems/named-transport.ts';
+import { namedTransportProblem, namedTransportWarning } from '../systems/named-transport.ts';
 import { queuedTask } from '../tasks.ts';
 import { templateOfRevision } from '../templates/templates.ts';
 import { changeOfRun } from '../ui/change.ts';
@@ -43,13 +43,14 @@ import {
 } from '../ui/requirements.ts';
 import { overviewFor, registerRunViews } from '../ui/run-views.ts';
 import { projectScope, saveSettings, settingsOf, type UserSettings } from '../ui/settings.ts';
-import { markCheckedFeatures } from '../workitems/check-mark.ts';
+import { markCheckedFeatures, markOutdatedChecks } from '../workitems/check-mark.ts';
 import { nameFeatureOfRun, SEVERAL_FEATURES } from '../workitems/feature.ts';
 import { CostError, raiseCostLimit } from './cost.ts';
 import { startRefused, takeStep } from './steps.ts';
 import { applyRunEvent, type RunRow } from './store.ts';
 import { sweepRuns } from './sweep.ts';
 import { RunError, startRunFor } from './transitions.ts';
+import { continueWithoutReview, noteProblem, reviewToContinue } from './without-review.ts';
 
 const LOG = cds.log('runs');
 
@@ -142,7 +143,7 @@ export class RunService extends cds.ApplicationService {
     registerFeatureViews(this);
     this.on('page', 'Features', async (req) => {
       const [{ ID }] = req.params as [{ ID: string }];
-      const page = await featurePage(this, workItemPort(), gitProvider(), ID);
+      const page = await featurePage(this, workItemPort(), gitProvider(), ID, req.user);
       if (!page) return req.reject(404, 'ECF has read no such feature.');
       return JSON.stringify(page);
     });
@@ -322,6 +323,10 @@ export class RunService extends cds.ApplicationService {
         return undefined;
       });
       if (done !== undefined) return req.reject(done === 'There is no such run.' ? 404 : 409, done);
+      // Said to who named it: a deployment into the request of a feature that was checked
+      // makes that check outdated. The name is kept all the same.
+      const covered = await namedTransportWarning(ID, role, request);
+      if (covered !== undefined) req.warn(covered);
       return answer(ID);
     });
 
@@ -334,6 +339,29 @@ export class RunService extends cds.ApplicationService {
         if (error instanceof CostError) return req.reject(error.status, error.message);
         throw error;
       }
+    });
+
+    /**
+     * A person in place of an AI review every model declined. The role is asked first, as for
+     * every way to steer a run; then whether the run stands at such a review; then the note.
+     */
+    this.on('continueWithoutReview', 'Runs', async (req) => {
+      const [{ ID }] = req.params as [{ ID: string }];
+      const found = await reviewToContinue(ID);
+      if (!found) return req.reject(404, 'There is no such run.');
+      if (!isRole(found.role) || !req.user.is(found.role)) {
+        return req.reject(
+          403,
+          `Continuing without the AI review in the stage "${found.stage}" needs the role ${found.role}.`,
+        );
+      }
+      if ('refused' in found) return req.reject(409, found.refused);
+      const note = String((req.data as { note?: unknown }).note ?? '').trim();
+      const problem = noteProblem(note);
+      if (problem !== undefined) return req.reject(400, problem);
+      const done = await continueWithoutReview(found.review, req.user.id, note);
+      if ('refused' in done) return req.reject(done.elsewhere ? 502 : 409, done.refused);
+      return answer(ID);
     });
 
     this.on('nameFeature', 'Runs', async (req) => {
@@ -403,6 +431,8 @@ export class RunTasks extends cds.ApplicationService {
       queuedTask('markFeatures', async () => {
         const marked = await markCheckedFeatures(publicUrl());
         if (marked > 0) LOG.info('marked checked features in Cloud ALM', { marked });
+        const outdated = await markOutdatedChecks(publicUrl());
+        if (outdated > 0) LOG.info('marked outdated checks in Cloud ALM', { outdated });
       }),
     );
 

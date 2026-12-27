@@ -38,6 +38,7 @@ import {
   GIT_CHECK,
   type GitRepository,
   type JsonValue,
+  NOT_REVIEWED_BY_AI,
   plainMarkdown,
   type ReviewOutcome,
   type Severity,
@@ -48,6 +49,8 @@ import {
   type StepResult,
 } from '@ecf/core';
 import cds from '@sap/cds';
+import { reviewByPersonOf } from '../agents/review-by-person.ts';
+import { TRANSPORT_REVIEW } from '../agents/transport-review.ts';
 import { recordAuditEvent } from '../audit/audit-store.ts';
 import { MANIFEST_PATH, readManifest, rootPackageIn } from '../git/manifest.ts';
 import { commitOnBranch, ownBranch } from '../git/own-changes.ts';
@@ -303,6 +306,7 @@ export class TransportGitExecutor implements StepExecutor {
       this.settings.publicUrl === undefined
         ? undefined
         : `${this.settings.publicUrl.replace(/\/+$/, '')}/runs/${request.run.id}`;
+    const byPerson = await cds.tx(() => reviewByPersonOf(request.run.id, [TRANSPORT_REVIEW]));
     const body = [
       `The development system ${plainMarkdown(input.system)} holds these objects of the feature ${plainMarkdown(displayId)} in another version than the branch ${plainMarkdown(input.target)}. They were changed in the system directly. This pull request brings the version of the system to git, so that git has what the feature moves on.`,
       '',
@@ -316,7 +320,11 @@ export class TransportGitExecutor implements StepExecutor {
             }`,
       ),
       '',
-      'ECF wrote the files from the system and changed nothing in them. The checks of the system and the AI review passed for this version before the pull request was opened. A person approves and merges it; ECF does not.',
+      // Where every model declined the review and a person continued the check without it, no
+      // AI review passed, and the pull request does not say that one did.
+      byPerson
+        ? `ECF wrote the files from the system and changed nothing in them. The checks of the system passed for this version before the pull request was opened. It was ${NOT_REVIEWED_BY_AI}: the AI model declined the review, and ${plainMarkdown(byPerson.by)} reviewed in its place and continued the check. A person approves and merges it; ECF does not.`
+        : 'ECF wrote the files from the system and changed nothing in them. The checks of the system and the AI review passed for this version before the pull request was opened. A person approves and merges it; ECF does not.',
       ...(run === undefined ? [] : ['', `The check in ECF: ${run}`]),
     ].join('\n');
     const pull =

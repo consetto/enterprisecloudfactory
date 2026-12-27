@@ -222,6 +222,41 @@ export function renderCodeReview(review: CodeReview, context: CodeReviewContext)
   return `${kept.slice(0, Math.max(kept.lastIndexOf('\n'), 0))}\n\n${REST_IN_ECF}`;
 }
 
+/** The title of the check of a review that a person took the place of. */
+export const REVIEW_BY_PERSON_TITLE = 'Not reviewed by AI: a person continued the run';
+
+/**
+ * What stands in the pull request where the AI review would, when every model declined it and a
+ * person continued the run without it: for the check and for the comment. It says that no AI
+ * reviewed the commit, who continued, and what they wrote. Their words are quoted as plain text:
+ * nothing in them is Markdown, a mention or a link.
+ */
+export function renderReviewByPerson(context: {
+  readonly agent: { readonly product: string };
+  /** The commit the pull request pointed to when the person continued. */
+  readonly commit: string;
+  readonly by: string;
+  readonly note: string;
+  readonly runUrl?: string;
+}): string {
+  const short = context.commit.slice(0, 10);
+  const by = plainMarkdown(context.by);
+  const note = plainMarkdown(context.note)
+    .split('\n')
+    .map((line) => `> ${line}`.trimEnd())
+    .join('\n');
+  return [
+    `**AI code review of commit \`${short}\`: not made. Not reviewed by AI; reviewed by ${by}**`,
+    '',
+    `The AI model (${plainMarkdown(context.agent.product)}) declined to review this change and gave no reason. This is no judgement of the change. ${by} continued the run in ECF without the AI review. No AI reviewed commit \`${short}\`, and this is no approval: people decide in the pull request.`,
+    '',
+    `What ${by} reviewed and found:`,
+    '',
+    note,
+    ...(context.runUrl === undefined ? [] : ['', `Run in ECF: ${context.runUrl}`]),
+  ].join('\n');
+}
+
 /** The findings with a file and a line, as the provider shows them at the line. */
 export function checkFindingsOf(review: CodeReview): CheckFinding[] {
   return review.findings

@@ -136,6 +136,13 @@ export interface AgentStep extends StepBase {
    * template does not say. With an empty list the review advises and never stops the stage (D48).
    */
   readonly blocking?: readonly Severity[];
+  /**
+   * For a review: what can be done when every model declines to make it. `person`, when the
+   * template does not say: a person with the role that approves next can continue the run
+   * without the AI review, with a note of what they reviewed; nothing then shows an AI review
+   * as made. `fail`: the step stays failed, to be retried or the run cancelled.
+   */
+  readonly declined?: DeclinedReview;
   /** Where the result is shown to people. */
   readonly publish?: Publish;
   /**
@@ -149,6 +156,30 @@ export interface AgentStep extends StepBase {
 }
 
 export type Severity = 'error' | 'warning' | 'info';
+
+/** What a template can say of a review every model declines. */
+export const DECLINED_REVIEW = ['person', 'fail'] as const;
+export type DeclinedReview = (typeof DECLINED_REVIEW)[number];
+
+/** The results of the reviews a person can take the place of. Not a design, and not code. */
+export const REVIEW_RESULTS = ['requirement-review', 'code-review', 'transport-review'] as const;
+
+/** Whether a step is a review of an agent: the kind of step `declined` is said of. */
+export function isAgentReview(step: Step): boolean {
+  return (
+    step.type === 'agent' &&
+    step.mode === 'review' &&
+    (REVIEW_RESULTS as readonly string[]).includes(step.result)
+  );
+}
+
+/**
+ * Whether the template lets a person continue a run without this step, when every model
+ * declined it: a review of an agent that the template does not keep from it.
+ */
+export function continuesWithoutReview(step: Step): boolean {
+  return step.type === 'agent' && isAgentReview(step) && step.declined !== 'fail';
+}
 
 /** How a result is shown in the pull request of the run (D48). */
 export const PULL_REQUEST_FORMS = ['check', 'comment'] as const;

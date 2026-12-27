@@ -17,6 +17,7 @@ import {
   type AbapSession,
   type CheckReport,
   checkObjects,
+  type ObjectState,
   objectsOfRequest,
 } from '@ecf/abap-deploy';
 import { SOURCE_TYPES, SUPPORTED_TYPES } from '@ecf/abapgit';
@@ -37,6 +38,7 @@ import {
 } from '@ecf/core';
 import cds from '@sap/cds';
 import { deploymentTarget, workItemPort } from '../ports.ts';
+import { beginFeatureCheck, endFeatureCheck } from './outdated-checks.ts';
 
 const PROJECTS = 'ecf.Projects';
 const ARTIFACTS = 'ecf.Artifacts';
@@ -90,6 +92,13 @@ export interface TransportCheckRecord {
      * of versions that did not tell the two apart.
      */
     checks?: readonly string[];
+    /**
+     * What the system held of the object when it was checked: for each part of its source the
+     * SHA-256 of the active version, or under `values` that of an object written from values.
+     * Kept for a later look at whether the code is still what was checked; nothing reads it
+     * yet. Not there for an object the system does not have, and in older records.
+     */
+    version?: Readonly<Record<string, string>>;
   }[];
   /** What the requests hold and ECF did not check, each with the request and why. */
   readonly notChecked: readonly string[];
@@ -129,6 +138,18 @@ export function judgeChecks(reports: readonly CheckReport[]): {
     if (report.status === 'no-tests') finding('info', 'The object has no unit tests.');
   }
   return { findings, notRun };
+}
+
+/** What the system holds of an object, in a form that two looks at it can be compared by. */
+function versionOf(state: ObjectState): Record<string, string> | undefined {
+  const version: Record<string, string> = {};
+  for (const [part, held] of Object.entries(state.parts)) {
+    if (held?.active) version[part] = held.active;
+  }
+  if (state.values !== null) {
+    version.values = sha256(canonicalJson(state.values as unknown as JsonValue));
+  }
+  return Object.keys(version).length === 0 ? undefined : version;
 }
 
 /** Whether a check looked at an object: it is there, and at least one check gave a result. */
@@ -286,6 +307,15 @@ export class TransportCheckExecutor implements StepExecutor {
       });
     }
 
+    // Noted before the first read of the system: a deployment of ECF that writes into one of
+    // these requests from now on makes this check outdated, also while it still runs.
+    const checkId = await beginFeatureCheck({
+      run: request.run.id,
+      feature: feature.id,
+      system: systemName,
+      requests: [...origins.keys()],
+    });
+
     let session: AbapSession;
     try {
       session = await target.system.open(request.signal);
@@ -368,8 +398,11 @@ export class TransportCheckExecutor implements StepExecutor {
           continue;
         }
         let exists: boolean;
+        let version: Record<string, string> | undefined;
         try {
-          exists = (await session.state(holder)).exists;
+          const state = await session.state(holder);
+          exists = state.exists;
+          if (exists) version = versionOf(state);
         } catch (error) {
           notChecked.push(
             `${key} (${holder.transports.join(', ')}): the system did not say whether it has the object (${(error as Error).message.replace(/\s+/g, ' ').slice(0, 200)}).`,
@@ -381,6 +414,7 @@ export class TransportCheckExecutor implements StepExecutor {
           object: key,
           transports: holder.transports,
           state: exists ? 'checked' : 'not-there',
+          ...(version === undefined ? {} : { version }),
         });
         if (exists) there.push({ type: holder.type, name: holder.name });
       }
@@ -468,9 +502,11 @@ export class TransportCheckExecutor implements StepExecutor {
       notes,
     };
     const content = canonicalJson(record as unknown as JsonValue);
+    const kept = cds.utils.uuid();
+    const keptAt = new Date().toISOString();
     await cds.tx(() =>
       INSERT.into(ARTIFACTS).entries({
-        ID: cds.utils.uuid(),
+        ID: kept,
         run_ID: request.run.id,
         stage: request.stage,
         round: request.round,
@@ -479,9 +515,10 @@ export class TransportCheckExecutor implements StepExecutor {
         content,
         hash: sha256(content),
         aiGenerated: false,
-        createdAt: new Date().toISOString(),
+        createdAt: keptAt,
       }),
     );
+    await endFeatureCheck(checkId, kept, keptAt);
     LOG.info('transport check made', {
       run: request.run.id,
       system: systemName,

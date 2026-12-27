@@ -135,12 +135,27 @@ export function renderReviewEntry(review: RequirementReview, context: ReviewEntr
   return parts.filter((part) => part !== '').join('');
 }
 
+/** The words for a review that a person took the place of, wherever the review would be shown. */
+export const NOT_REVIEWED_BY_AI = 'not reviewed by AI';
+
 /**
- * What a developer can do about a review the model declined, in one sentence: for the run, and
- * for the entry on the requirement.
+ * What people can do about a review every model declined: for the reason of the failed step,
+ * and for the entry on the requirement.
+ *
+ * @param what What was to be reviewed: "the requirement", "the change", "the code of the feature".
+ * @param role The role whose holders can continue the run without the AI review. Nothing where
+ *   the template does not allow it.
  */
-export const AFTER_DECLINED =
-  'Asking again may be answered, and costs again. Otherwise a person reviews the requirement, and a developer cancels the run.';
+export function afterDeclined(what: string, role?: string): string {
+  const again = 'Asking again may be answered, and costs again.';
+  return role === undefined
+    ? `${again} The template lets no run go on without this review: otherwise the run is cancelled, and people review ${what} without ECF.`
+    : `${again} Otherwise a person with the role ${role} reviews ${what} and continues the run without the AI review, with a note of what they found: nothing then says that an AI reviewed it. Or the run is cancelled.`;
+}
+
+/** The text of a person as HTML: escaped, with its line breaks kept. */
+const quoted = (text: string) =>
+  `<blockquote>${escapeHtml(text.replace(/\r\n?/g, '\n').trim()).replaceAll('\n', '<br>')}</blockquote>`;
 
 /**
  * The entry for a requirement no model would review. It is written where the review would be,
@@ -156,6 +171,11 @@ export function renderDeclinedEntry(
      * requirement as it was then. The reader is told that there was one and where it is.
      */
     readonly replacesReview?: boolean;
+    /**
+     * The role whose holders can continue the run without the AI review. Nothing where the
+     * template does not allow it.
+     */
+    readonly continuedBy?: string;
   },
 ): string {
   const mark = escapeHtml(entryMark(context.runId, context.stage));
@@ -171,7 +191,49 @@ export function renderDeclinedEntry(
           'A review that ECF made of this requirement as it was before stood here. It does not hold for the requirement as it is now, and is kept with the run in ECF.',
         )
       : '',
-    paragraph('Next:', `${AFTER_DECLINED} Nothing is decided by this entry.`),
+    paragraph(
+      'Next:',
+      `${afterDeclined('the requirement', context.continuedBy)} Nothing is decided by this entry.`,
+    ),
+    context.runUrl === undefined
+      ? `<p>${mark}</p>`
+      : `<p><a href="${escapeHtml(context.runUrl)}">Open the run in ECF</a> · ${mark}</p>`,
+  ]
+    .filter((part) => part !== '')
+    .join('');
+}
+
+/**
+ * The entry for a requirement that a person reviewed in place of the AI agent, after every model
+ * had declined: written where the review would be, in place of the entry that said so. It says
+ * that no AI reviewed the requirement, who did, and what they wrote. Their words are text of a
+ * person, escaped like every other text: nothing in them is markup.
+ */
+export function renderPersonEntry(
+  context: Pick<ReviewEntryContext, 'runId' | 'stage' | 'runUrl'> & {
+    readonly agent: { readonly product: string };
+    /** Who continued the run, and what they reviewed and found, in their words. */
+    readonly by: string;
+    readonly note: string;
+    readonly replacesReview?: boolean;
+  },
+): string {
+  const mark = escapeHtml(entryMark(context.runId, context.stage));
+  return [
+    `<p><strong>Requirement review by ECF</strong> · ${NOT_REVIEWED_BY_AI}; reviewed by ${escapeHtml(context.by)}</p>`,
+    paragraph(
+      'No AI review:',
+      `The AI model (${context.agent.product}) declined to review this requirement and gave no reason. This is no judgement of the requirement. ${context.by} reviewed it instead and continued the run in ECF without the AI review.`,
+    ),
+    `<p><strong>${escapeHtml(`What ${context.by} reviewed and found:`)}</strong></p>`,
+    quoted(context.note),
+    context.replacesReview
+      ? paragraph(
+          'Earlier review:',
+          'A review that ECF made of this requirement as it was before stood here. It does not hold for the requirement as it is now, and is kept with the run in ECF.',
+        )
+      : '',
+    paragraph('Next:', 'A person decides on the approval of this requirement in Cloud ALM.'),
     context.runUrl === undefined
       ? `<p>${mark}</p>`
       : `<p><a href="${escapeHtml(context.runUrl)}">Open the run in ECF</a> · ${mark}</p>`,

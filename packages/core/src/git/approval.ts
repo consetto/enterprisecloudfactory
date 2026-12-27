@@ -4,7 +4,7 @@
  * A review counts as an approval only when a person gave it, for the commit the pull request
  * points to, from an account that is mapped to a person of ECF with the role the gate asks for.
  * ECF never merges: a gate is passed when people merged the pull request with the approvals the
- * gate asks for.
+ * gate asks for, and no reviewer with the role still asks for changes to the merged commit.
  */
 import type { PullRequest, Review } from './port.ts';
 
@@ -142,13 +142,24 @@ export function judgePullRequest(input: {
   const have = `${by.length} of ${count} approvals for the commit ${head.slice(0, 7)} come from accounts mapped to a person with the role ${role}`;
 
   if (pull.state === 'merged') {
-    return by.length >= count
-      ? { outcome: 'approved', by, revision: head }
-      : {
-          outcome: 'waiting',
-          reason: `The pull request is merged, but ${have}.${notCounted}`,
-          awaits: 'approval',
-        };
+    if (by.length < count) {
+      return {
+        outcome: 'waiting',
+        reason: `The pull request is merged, but ${have}.${notCounted}`,
+        awaits: 'approval',
+      };
+    }
+    // Merged over what a reviewer asked for: the merge cannot be taken back, and nothing can
+    // be reworked in this pull request. The gate waits for that reviewer, as it waits for an
+    // approval that is missing, and passes when the request no longer stands.
+    if (objection) {
+      return {
+        outcome: 'waiting',
+        reason: `The pull request is merged with the approvals the gate asks for, but ${objection.person} requested changes for the commit ${head.slice(0, 7)}. The gate waits until ${objection.person} approves the commit, or the request is dismissed at the git provider.`,
+        awaits: 'approval',
+      };
+    }
+    return { outcome: 'approved', by, revision: head };
   }
   if (pull.state === 'closed') {
     return {

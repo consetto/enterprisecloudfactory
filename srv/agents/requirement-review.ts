@@ -12,11 +12,11 @@
  */
 import { createHash } from 'node:crypto';
 import {
-  AFTER_DECLINED,
   AGENT_INPUTS,
   AgentFailure,
   type AgentPort,
   type AgentTools,
+  afterDeclined,
   canonicalJson,
   cutNote,
   DEFAULT_LOOKUP_TURNS,
@@ -43,6 +43,7 @@ import {
 import cds from '@sap/cds';
 import { systemPort, workItemPort } from '../ports.ts';
 import { expectTagAdded } from '../reading/expected-writes.ts';
+import { continuedByRole } from './declined.ts';
 import { knowledgeDocuments } from './knowledge.ts';
 import { parseKept } from './material.ts';
 
@@ -123,6 +124,58 @@ const systemGuidance = (label: string) =>
 /** The permanent address of a run (VIS-18). */
 export function runUrl(publicUrl: string, runId: string): string {
   return `${publicUrl.replace(/\/+$/, '')}/runs/${runId}`;
+}
+
+/**
+ * Writes the entry of a run and stage to the work item: a new one, or in place of the one that
+ * is there. The entry is found wherever it is known from: ECF's own note of it, or, when an
+ * earlier attempt wrote it and could not note it, the entry itself in Cloud ALM.
+ */
+export async function writeReviewEntry(
+  where: { readonly run: string; readonly stage: string; readonly workItem: WorkItemRef },
+  port: WorkItemPort,
+  html: string,
+): Promise<void> {
+  const writer = port.writer;
+  if (!writer) throw new Error('Writing to Cloud ALM is switched off for this installation.');
+  const ref: WorkItemRef = where.workItem;
+  const { SELECT, INSERT, UPDATE } = cds.ql;
+  const key = { run_ID: where.run, stage: where.stage, kind: 'comment' };
+  const noted = (await cds.tx(() => SELECT.one.from(PUBLICATIONS).where(key))) as
+    | { ID: string; externalId: string | null }
+    | undefined;
+  const mark = entryMark(where.run, where.stage);
+  const commentId = noted?.externalId ?? (await writer.findComment(ref, mark));
+  let writtenId: string;
+  try {
+    writtenId = await writer.putComment(ref, html, commentId ?? undefined);
+  } catch (error) {
+    // The entry ECF noted is gone: somebody deleted it in Cloud ALM. Every retry would fail
+    // the same way while the review is kept and paid for. The entry is looked for by its
+    // mark, and written anew where it is not found.
+    if (!noted?.externalId || !isGone(error)) throw error;
+    const found = await writer.findComment(ref, mark);
+    writtenId = await writer.putComment(
+      ref,
+      html,
+      found !== undefined && found !== noted.externalId ? found : undefined,
+    );
+  }
+  const now = new Date().toISOString();
+  await cds.tx(() =>
+    noted
+      ? UPDATE.entity(PUBLICATIONS)
+          .set({ changedAt: now, externalId: writtenId })
+          .where({ ID: noted.ID })
+      : INSERT.into(PUBLICATIONS).entries({
+          ID: cds.utils.uuid(),
+          ...key,
+          workItemKind: ref.kind,
+          workItem: ref.id,
+          externalId: writtenId,
+          writtenAt: now,
+        }),
+  );
 }
 
 export class RequirementReviewExecutor implements StepExecutor {
@@ -284,51 +337,11 @@ export class RequirementReviewExecutor implements StepExecutor {
     return { instructions, sections, notRead, detail };
   }
 
-  /**
-   * Writes the entry of this run and stage to the work item: a new one, or in place of the one
-   * that is there. The entry is found wherever it is known from: ECF's own note of it, or, when
-   * an earlier attempt wrote it and could not note it, the entry itself in Cloud ALM.
-   */
-  private async writeEntry(request: StepRequest, port: WorkItemPort, html: string): Promise<void> {
-    const writer = port.writer;
-    if (!writer) throw new Error('Writing to Cloud ALM is switched off for this installation.');
-    const ref: WorkItemRef = request.run.workItem;
-    const { SELECT, INSERT, UPDATE } = cds.ql;
-    const key = { run_ID: request.run.id, stage: request.stage, kind: 'comment' };
-    const noted = (await cds.tx(() => SELECT.one.from(PUBLICATIONS).where(key))) as
-      | { ID: string; externalId: string | null }
-      | undefined;
-    const mark = entryMark(request.run.id, request.stage);
-    const commentId = noted?.externalId ?? (await writer.findComment(ref, mark));
-    let writtenId: string;
-    try {
-      writtenId = await writer.putComment(ref, html, commentId ?? undefined);
-    } catch (error) {
-      // The entry ECF noted is gone: somebody deleted it in Cloud ALM. Every retry would fail
-      // the same way while the review is kept and paid for. The entry is looked for by its
-      // mark, and written anew where it is not found.
-      if (!noted?.externalId || !isGone(error)) throw error;
-      const found = await writer.findComment(ref, mark);
-      writtenId = await writer.putComment(
-        ref,
-        html,
-        found !== undefined && found !== noted.externalId ? found : undefined,
-      );
-    }
-    const now = new Date().toISOString();
-    await cds.tx(() =>
-      noted
-        ? UPDATE.entity(PUBLICATIONS)
-            .set({ changedAt: now, externalId: writtenId })
-            .where({ ID: noted.ID })
-        : INSERT.into(PUBLICATIONS).entries({
-            ID: cds.utils.uuid(),
-            ...key,
-            workItemKind: ref.kind,
-            workItem: ref.id,
-            externalId: writtenId,
-            writtenAt: now,
-          }),
+  private writeEntry(request: StepRequest, port: WorkItemPort, html: string): Promise<void> {
+    return writeReviewEntry(
+      { run: request.run.id, stage: request.stage, workItem: request.run.workItem },
+      port,
+      html,
     );
   }
 
@@ -336,7 +349,11 @@ export class RequirementReviewExecutor implements StepExecutor {
    * Says on the requirement that no model would review it. Who asked for the review reads Cloud
    * ALM, not ECF, and would otherwise wait for a review that does not come.
    */
-  private async publishDeclined(request: StepRequest, port: WorkItemPort): Promise<void> {
+  private async publishDeclined(
+    request: StepRequest,
+    port: WorkItemPort,
+    continuedBy: string | undefined,
+  ): Promise<void> {
     const url =
       this.settings.publicUrl === undefined
         ? undefined
@@ -358,6 +375,7 @@ export class RequirementReviewExecutor implements StepExecutor {
         stage: request.stage,
         ...(url === undefined ? {} : { runUrl: url }),
         ...(earlier ? { replacesReview: true } : {}),
+        ...(continuedBy === undefined ? {} : { continuedBy }),
       }),
     );
   }
@@ -610,15 +628,19 @@ export class RequirementReviewExecutor implements StepExecutor {
         if (error.kind !== 'declined') return { outcome: 'failed', reason: error.message };
         // No fault a developer repairs: the reason says what can be done, and the requirement
         // says that there is no review. The step has failed whether or not that could be written.
+        const role = await continuedByRole(request);
         if (step.publish) {
-          await this.publishDeclined(request, port).catch((failure) =>
+          await this.publishDeclined(request, port, role).catch((failure) =>
             LOG.warn('the entry for a declined review could not be written', {
               run: request.run.id,
               reason: failure instanceof Error ? failure.message : String(failure),
             }),
           );
         }
-        return { outcome: 'failed', reason: `${error.message} ${AFTER_DECLINED}` };
+        return {
+          outcome: 'failed',
+          reason: `${error.message} ${afterDeclined('the requirement', role)}`,
+        };
       } finally {
         await session?.close().catch(() => {});
       }

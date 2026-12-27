@@ -65,6 +65,7 @@ import { pathOf, reviewText } from '../agents/code-review.ts';
 import { type DocumentRead, knowledgeDocuments } from '../agents/knowledge.ts';
 import { cutText, KeptUnreadable, parseKept } from '../agents/material.ts';
 import { changeRequestOf, type RemarkLimits, remarksOf, remarksText } from '../agents/remarks.ts';
+import { reviewedByPerson } from '../agents/review-by-person.ts';
 import { recordAuditEvent } from '../audit/audit-store.ts';
 import {
   OFFLINE_CHECK,
@@ -404,7 +405,9 @@ export class GenerationExecutor implements StepExecutor {
           .orderBy('createdAt desc'),
       )) as { content: string; createdAt: string } | undefined;
     const reviewed = await latest('requirement-review');
-    if (reviewed) {
+    // Not where a person reviewed in place of the agent after it: the review that is kept is
+    // then of the requirement as it was before, and nothing an agent should build on.
+    if (reviewed && !(await reviewedByPerson(request.run.id))) {
       sections.push({
         title: 'What the AI review of the requirement found in this run',
         text: reviewText(
