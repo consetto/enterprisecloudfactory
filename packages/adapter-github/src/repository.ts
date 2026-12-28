@@ -100,6 +100,7 @@ const fitting = (body: string): string =>
 
 function pullRequestOf(row: Json): PullRequest {
   const merged = text(row, 'merged_at');
+  const mergeCommit = text(row, 'merge_commit_sha');
   return {
     number: number(row, 'number'),
     title: text(row, 'title'),
@@ -113,6 +114,8 @@ function pullRequestOf(row: Json): PullRequest {
       text(object(object(row, 'head'), 'repo'), 'full_name') !==
       text(object(object(row, 'base'), 'repo'), 'full_name'),
     mergedAt: merged === '' ? null : merged,
+    // Of an open pull request GitHub gives the commit of a trial merge, which is in no branch.
+    ...(merged === '' || mergeCommit === '' ? {} : { mergeCommit }),
     url: text(row, 'html_url'),
   };
 }

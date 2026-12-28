@@ -430,10 +430,14 @@ describe('pull requests at GitHub', () => {
         json: pull({
           state: 'closed',
           merged_at: '2026-12-04T11:02:03Z',
+          merge_commit_sha: 'd'.repeat(40),
           user: { id: 99, login: 'michaelconsetto', type: 'User' },
         }),
       }),
-      [`GET ${ROOT}/pulls/13`]: () => ({ json: pull({ number: 13, state: 'closed' }) }),
+      // The commit of a trial merge, which GitHub gives while a pull request is not merged.
+      [`GET ${ROOT}/pulls/13`]: () => ({
+        json: pull({ number: 13, state: 'closed', merge_commit_sha: 'e'.repeat(40) }),
+      }),
     });
     const opened = await repository.openPullRequest({
       head: 'ecf/3-49-promotions',
@@ -464,9 +468,12 @@ describe('pull requests at GitHub', () => {
     expect(await repository.pullRequest(12)).toMatchObject({
       state: 'merged',
       mergedAt: '2026-12-04T11:02:03Z',
+      mergeCommit: 'd'.repeat(40),
       author: { id: '99', login: 'michaelconsetto', kind: 'person' },
     });
-    expect(await repository.pullRequest(13)).toMatchObject({ state: 'closed', mergedAt: null });
+    const closed = await repository.pullRequest(13);
+    expect(closed).toMatchObject({ state: 'closed', mergedAt: null });
+    expect(closed).not.toHaveProperty('mergeCommit');
     expect(await repository.pullRequest(404)).toBeNull();
   });
 

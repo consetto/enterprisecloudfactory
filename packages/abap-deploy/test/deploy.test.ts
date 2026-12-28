@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { checkObjects, type DeploymentReport, deploy, objectsOfRequest } from '../src/index.ts';
+import {
+  bringsOnly,
+  checkObjects,
+  type DeploymentReport,
+  deploy,
+  objectsOfRequest,
+} from '../src/index.ts';
 import { FakeSystem } from './fake-system.ts';
 import {
   classFiles,
@@ -10,6 +16,7 @@ import {
   packageFiles,
   planFrom,
   planOf,
+  planOnTop,
   serviceBindingFiles,
   tableFiles,
 } from './files.ts';
@@ -1466,6 +1473,92 @@ describe('a deployment over a version of an object the change did not start from
     expect(report.notes).toEqual([
       'CLAS ZCL_A: the system holds an object of that name already, and the revisions the change started from do not have it. It is written over.',
     ]);
+  });
+});
+
+describe('a deployment of an approved change as a later revision holds it', () => {
+  const body = (...lines: string[]) => lines.join('\n    ');
+  const files = (...lines: string[]) => [...PACKAGE, ...classFiles('ZCL_A', body(...lines))];
+  const base = files('a = 1.', 'b = 1.', 'c = 1.');
+  const approved = files('a = 2.', 'b = 1.', 'c = 1.');
+  const theirs = files('a = 1.', 'b = 1.', 'c = 3.');
+  const both = files('a = 2.', 'b = 1.', 'c = 3.');
+
+  it('is carried out where it brings the approved change and nothing else', async () => {
+    const system = systemWith(theirs);
+    expect((await deploy(planFrom(base, approved), system)).outcome).toBe('refused');
+    const report = await deploy(planOnTop(base, approved, both), system);
+    expect(report.problems).toEqual([]);
+    expect(report).toMatchObject({ outcome: 'deployed', unexpected: [], notApproved: [] });
+    const main = system.objects.get('CLAS ZCL_A')?.active?.get('main');
+    expect(main).toContain('a = 2.');
+    expect(main).toContain('c = 3.');
+  });
+
+  it('is refused where the later revision holds a change that is not in the system', async () => {
+    const system = systemWith(base);
+    const report = await deploy(planOnTop(base, approved, both), system);
+    expect(report).toMatchObject({
+      outcome: 'refused',
+      unexpected: [],
+      notApproved: [{ type: 'CLAS', name: 'ZCL_A' }],
+    });
+    expect(report.problems).toEqual([
+      'The revision holds more of CLAS ZCL_A than the approved change and what the system holds.',
+    ]);
+    expect(system.changes).toEqual([]);
+  });
+
+  it('is refused where the system holds what the later revision does not', async () => {
+    const system = systemWith(files('a = 1.', 'b = 9.', 'c = 1.'));
+    const report = await deploy(planOnTop(base, approved, both), system);
+    expect(report.outcome).toBe('refused');
+    expect(report.unexpected).toEqual([{ type: 'CLAS', name: 'ZCL_A' }]);
+    expect(system.changes).toEqual([]);
+  });
+
+  it('is refused where the later revision took a part of the approved change back', async () => {
+    const report = await deploy(planOnTop(base, approved, theirs), systemWith(theirs));
+    // The system holds all of it already, so nothing is written: that is no refusal.
+    expect(report.outcome).toBe('unchanged');
+    const more = files('a = 2.', 'b = 2.', 'c = 1.');
+    const half = files('a = 2.', 'b = 1.', 'c = 3.');
+    const partly = await deploy(planOnTop(base, more, half), systemWith(theirs));
+    expect(partly.outcome).toBe('refused');
+    expect(partly.notApproved).toEqual([{ type: 'CLAS', name: 'ZCL_A' }]);
+  });
+
+  it('is refused for a new object, or one written as values, that is not as approved', async () => {
+    const created = [...PACKAGE, ...classFiles('ZCL_A', 'a = 1.')];
+    const grown = [...PACKAGE, ...classFiles('ZCL_A', body('a = 1.', 'b = 1.'))];
+    const system = systemWith(PACKAGE);
+    expect((await deploy(planOnTop(PACKAGE, created, grown), system)).outcome).toBe('refused');
+    expect(system.changes).toEqual([]);
+    expect((await deploy(planOnTop(PACKAGE, created, created), system)).outcome).toBe('deployed');
+
+    const states = (...values: string[]) => [
+      ...PACKAGE,
+      ...domainFiles('ZPROMO_STATE', 'State', values),
+    ];
+    const values = await deploy(
+      planOnTop(states('A'), states('A', 'B'), states('A', 'B', 'C')),
+      systemWith(states('A')),
+    );
+    expect(values.outcome).toBe('refused');
+    expect(values.notApproved).toEqual([{ type: 'DOMA', name: 'ZPROMO_STATE' }]);
+  });
+
+  it('counts a line that both changes add', () => {
+    // Both add a method: the line that ends it is in each of them.
+    const from = 'METHOD a.\nENDMETHOD.';
+    const mine = 'METHOD a.\nENDMETHOD.\nMETHOD b.\nENDMETHOD.';
+    const other = 'METHOD a.\nENDMETHOD.\nMETHOD c.\nENDMETHOD.';
+    const merged = `${mine}\nMETHOD c.\nENDMETHOD.`;
+    expect(bringsOnly({ from, to: mine }, other, merged)).toBe(true);
+    expect(bringsOnly({ from, to: mine }, from, merged)).toBe(false);
+    // A line that is taken away has to be one the change takes away.
+    expect(bringsOnly({ from: 'a\nb', to: 'a\nb\nc' }, 'a\nb', 'a\nb\nc')).toBe(true);
+    expect(bringsOnly({ from: 'a\nb', to: 'a\nb\nc' }, 'a\nb\nd', 'a\nb\nc')).toBe(false);
   });
 });
 

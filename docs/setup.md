@@ -142,6 +142,9 @@ approved and merged the pull request, ECF brings the approved commit into the de
 of the project through ARC-1, on a transport request, and runs the syntax check, the unit tests
 and the ATC there. Code reaches the development system only after its approval; a project with a
 sandbox can add the same checks there before the approval (the place is marked in the template).
+Where another change to the same object was deployed since the branch started, ECF says so before
+the merge; after it, ECF deploys the version of the target branch where that brings the approved
+change and nothing else (requirements D78).
 The result is a further check on the commit, "ECF system check". It needs:
 
 - for the unit tests without a system, the workflows `ecf-check.yml` and `ecf-check-dispatch.yml`

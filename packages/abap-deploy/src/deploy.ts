@@ -38,7 +38,7 @@ import type {
   ValueDefinition,
   WriteOptions,
 } from './port.ts';
-import { containsChangesOf } from './taken-over.ts';
+import { bringsOnly, containsChangesOf } from './taken-over.ts';
 
 export interface DeployOptions {
   /** The transport request for packages that record changes. */
@@ -135,7 +135,16 @@ export interface DeploymentReport {
    * change did not start from and does not contain. Not there when nothing was compared.
    */
   readonly unexpected?: readonly ObjectRef[];
+  /**
+   * Objects the deployment was refused for because it would have brought more than the approved
+   * change. Not there when the plan does not say what was approved.
+   */
+  readonly notApproved?: readonly ObjectRef[];
 }
+
+/** What helps when the system holds a version the change did not start from, while it is open. */
+export const UPDATE_THE_BRANCH =
+  'If another change was deployed since the branch started, update the branch from its target and have the change approved again. If the object was changed in the system directly, bring that version into git first, or take what was done there over into the change.';
 
 const keyOf = (ref: ObjectRef) => `${ref.type} ${ref.name}`;
 
@@ -404,6 +413,7 @@ export async function deploy(
     transport: options.transport ?? null,
     notRecorded,
     ...(plan.earlier === undefined ? {} : { unexpected }),
+    ...(plan.approved === undefined ? {} : { notApproved }),
   });
 
   /**
@@ -499,6 +509,58 @@ export async function deploy(
       'The system holds a version of it that this change did not start from, and that the change does not contain.',
     );
   };
+
+  const approved = new Map((plan.approved ?? []).map((object) => [keyOf(object), object]));
+  /** Objects of which the revision holds more than the approved change and the system. */
+  const notApproved: ObjectRef[] = [];
+  /**
+   * Looks at an object that is about to be created or changed, where the plan writes a later
+   * revision than the one people approved: what that brings has to be the approved change.
+   */
+  const lookForMore = async (
+    object: DeployObject,
+    exists: boolean,
+    parts: readonly SourcePart[] = [],
+  ): Promise<void> => {
+    if (plan.approved === undefined) return;
+    const agreed = approved.get(keyOf(object));
+    const { definition } = object;
+    const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+    let only =
+      agreed !== undefined &&
+      agreed.definition.kind === definition.kind &&
+      agreed.description === object.description &&
+      agreed.structure === object.structure &&
+      same(agreed.settings, object.settings);
+    if (only && agreed !== undefined) {
+      if (definition.kind === 'source' && agreed.definition.kind === 'source') {
+        const plain = definition.layout === 'kept' ? tidy : withoutLayout;
+        const from = earlier.get(keyOf(object))?.[0]?.definition;
+        const sourceIn = (of: DeployObject['definition'] | undefined, part: Part) =>
+          plain(
+            (of?.kind === 'source' && of.parts.find((entry) => entry.part === part)?.source) || '',
+          );
+        for (const part of parts) {
+          const stored = exists ? await session.source(object, part.part) : null;
+          only =
+            only &&
+            bringsOnly(
+              { from: sourceIn(from, part.part), to: sourceIn(agreed.definition, part.part) },
+              unwritten(stored) ? '' : plain(stored ?? ''),
+              plain(part.source),
+            );
+        }
+      } else if (definition.kind !== 'source' && definition.kind !== 'package') {
+        only =
+          agreed.definition.kind !== 'source' &&
+          agreed.definition.kind !== 'package' &&
+          sameValues(agreed.definition, definition);
+      } else {
+        only = same(agreed.definition, definition);
+      }
+    }
+    if (!only) notApproved.push({ type: object.type, name: object.name });
+  };
   const stopIfAsked = (said: string) => {
     if (!options.signal?.aborted) return;
     problems.push(said);
@@ -519,6 +581,7 @@ export async function deploy(
       const state = await session.state(object);
       const { definition } = object;
       if (!state.exists) {
+        await lookForMore(object, false, definition.kind === 'source' ? definition.parts : []);
         looked.push({ object, state, action: 'create', parts: [], draft: false });
         continue;
       }
@@ -556,12 +619,21 @@ export async function deploy(
         const draft =
           inactive.has(keyOf(object)) ||
           Object.values(state.parts).some((part) => part.active !== part.inactive);
-        if (action === 'change') await look(reportOf(object), state, parts);
+        if (action === 'change') {
+          await look(reportOf(object), state, parts);
+        }
+        // The technical settings of a table are written apart from its source.
+        if (action === 'change' || object.settings !== undefined) {
+          await lookForMore(object, true, parts);
+        }
         looked.push({ object, state, action, parts, draft });
       } else {
         const same = state.values !== null && canonical(state.values) === canonical(definition);
         const action: Action = !same ? 'change' : inactive.has(keyOf(object)) ? 'activate' : 'none';
-        if (action === 'change') await look(reportOf(object), state);
+        if (action === 'change') {
+          await look(reportOf(object), state);
+          await lookForMore(object, true);
+        }
         looked.push({ object, state, action, parts: [], draft: inactive.has(keyOf(object)) });
       }
     }
@@ -618,7 +690,13 @@ export async function deploy(
     }
     if (unexpected.length > 0) {
       problems.push(
-        `The system holds ${unexpected.map(keyOf).join(', ')} in a version that is neither the one this change started from nor the one it brings, and the deployment would write over it. If another change was deployed since the branch started, update the branch from its target and have the change approved again. If the object was changed in the system directly, bring that version into git first, or take what was done there over into the change.`,
+        `The system holds ${unexpected.map(keyOf).join(', ')} in a version that is neither the one this change started from nor the one it brings, and the deployment would write over it. ${UPDATE_THE_BRANCH}`,
+      );
+    }
+
+    if (notApproved.length > 0) {
+      problems.push(
+        `The revision holds more of ${notApproved.map(keyOf).join(', ')} than the approved change and what the system holds.`,
       );
     }
 

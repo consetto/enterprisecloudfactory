@@ -707,6 +707,15 @@ describe('the UI of ECF in a browser', () => {
         .getByText('What you reviewed and what you found (shown in place of the AI review)')
         .first()
         .waitFor();
+      // A note ECF refuses: the dialog stays, with what was typed and the reason at the field.
+      await dialog.locator('textarea').fill('Read it.');
+      await dialog.getByRole('button', { name: 'Continue without the AI review' }).click();
+      await until(
+        async () => (await dialog.locator('textarea').getAttribute('aria-invalid')) === 'true',
+        'the field with the reason',
+      );
+      expect(await dialog.locator('textarea').inputValue()).toBe('Read it.');
+      expect(await page.getByText(/in at least 10 characters/).count()).toBeGreaterThan(0);
       await dialog.locator('textarea').fill('Read the change myself.');
       await dialog.getByRole('button', { name: 'Cancel' }).click();
       await dialog.waitFor({ state: 'hidden' });
@@ -1262,7 +1271,33 @@ describe('the UI of ECF in a browser', () => {
     await dialog.waitFor({ state: 'hidden' });
     // The list is read again: the new run is there without a press on "Go".
     await until(async () => (await rows()) === 2, 'the started run in the list');
+
     await context.close();
+
+    // So it is when a person comes back to a list they saw before: what happened meanwhile is
+    // in it.
+    const newest = (
+      await GET(
+        `${RUNS}/Runs?$filter=workItem eq '${item}'&$orderby=startedAt desc&$top=1`,
+        as('viewer'),
+      )
+    ).data.value[0] as Run;
+    const back = await signedIn('viewer');
+    await back.page.goto(`${base}/ui/#/Runs`);
+    const stopped = () =>
+      back.page
+        .locator('tr')
+        .filter({ hasText: 'Tax of an order' })
+        .filter({ hasText: 'Stopped' })
+        .count();
+    await until(async () => (await stopped()) === 1, 'the list with one stopped run');
+    await back.page.locator('.ecfEntries').getByText('Requirements').click();
+    await back.page.waitForURL(/#\/?Requirements/);
+    await back.page.getByText('Tax of an order').filter({ visible: true }).first().waitFor();
+    await POST(`${RUNS}/Runs(${newest.ID})/cancel`, {}, as('developer'));
+    await back.page.locator('.ecfEntries').getByText('Runs', { exact: true }).click();
+    await until(async () => (await stopped()) === 2, 'the run that was stopped meanwhile');
+    await back.context.close();
   });
 
   it('says on the page of a feature that its check is outdated, and has it checked again with one press', async () => {
@@ -1348,6 +1383,31 @@ describe('the UI of ECF in a browser', () => {
     await page.getByText('A check of the feature is under way.').waitFor();
     await until(async () => !(await again.isVisible()), 'the button to go');
     expect(await runsOfFeature()).toBe(2);
+    await context.close();
+  });
+
+  it('shows the code of a feature as the branch holds it when a person comes back to the page', async () => {
+    const { workItem } = (await GET(`${RUNS}/Runs(${approval.ID})?$select=workItem`, as('viewer')))
+      .data as { workItem: string };
+    const feature = `${workItem.slice(0, 20)}ffff${workItem.slice(24)}`;
+    const { context, page } = await signedIn('viewer');
+    await page.goto(`${base}/ui/#/Features('${feature}')`);
+    const code = page.locator('.monaco-diff-editor .modified-in-monaco-diff-editor');
+    await code.getByText('zcl_tax').first().waitFor();
+    expect(await code.getByText('gross').count()).toBe(0);
+    await page.locator('.ecfEntries').getByText('Features').click();
+    await page.waitForURL(/#\/?Features($|\?)/);
+    // A pull request was merged meanwhile.
+    const merged = '7'.repeat(40);
+    git.revisions.set(merged, { [CLASS]: AFTER.replace('METHODS net.', 'METHODS gross.') });
+    git.branches.set('main', merged);
+    try {
+      await page.locator('tr').filter({ hasText: 'Net amounts' }).getByText('Net amounts').click();
+      await page.waitForURL(/Features\(/);
+      await code.getByText('gross').first().waitFor();
+    } finally {
+      git.branches.delete('main');
+    }
     await context.close();
   });
 

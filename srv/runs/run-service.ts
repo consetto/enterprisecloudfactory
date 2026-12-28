@@ -243,9 +243,13 @@ export class RunService extends cds.ApplicationService {
       });
     });
 
+    // The actions below take what a person typed or chose. Every refusal names that parameter:
+    // the dialog of the UI then stays open with what was typed, and shows the reason at the
+    // field. A refusal that names none closes it, and the text is lost.
     this.on('attachPullRequest', 'Runs', async (req) => {
       const provider = gitProvider();
-      if (!provider) return req.reject(503, 'No connection to a git provider is configured.');
+      if (!provider)
+        return req.reject(503, 'No connection to a git provider is configured.', 'number');
       const [{ ID }] = req.params as [{ ID: string }];
       try {
         await attachPullRequest(provider, ID, (req.data as { number: number }).number, {
@@ -254,7 +258,7 @@ export class RunService extends cds.ApplicationService {
         });
         return answer(ID);
       } catch (error) {
-        if (error instanceof GitError) return req.reject(error.status, error.message);
+        if (error instanceof GitError) return req.reject(error.status, error.message, 'number');
         throw error;
       }
     });
@@ -284,15 +288,15 @@ export class RunService extends cds.ApplicationService {
       const request = data.request.trim().toUpperCase();
       const role = (data.role ?? '').trim() || 'development';
       if (!/^[A-Z0-9]{3}K\d{6}$/.test(request)) {
-        return req.reject(400, 'A transport request is named like A4HK900123.');
+        return req.reject(400, 'A transport request is named like A4HK900123.', 'request');
       }
       if (role !== 'development' && role !== 'sandbox') {
-        return req.reject(400, 'The role of a system is "development" or "sandbox".');
+        return req.reject(400, 'The role of a system is "development" or "sandbox".', 'role');
       }
       // The system is asked before the name is kept, and outside the transaction: a request
       // it does not have, or one that is released, would fail a deployment of the run later.
       const unusable = await namedTransportProblem(ID, role, request);
-      if (unusable) return req.reject(unusable.status, unusable.message);
+      if (unusable) return req.reject(unusable.status, unusable.message, 'request');
       const done = await cds.tx(async () => {
         const { SELECT, UPSERT } = cds.ql;
         const run = (await SELECT.one.from('ecf.Runs').where({ ID })) as RunRow | undefined;
@@ -322,7 +326,8 @@ export class RunService extends cds.ApplicationService {
         });
         return undefined;
       });
-      if (done !== undefined) return req.reject(done === 'There is no such run.' ? 404 : 409, done);
+      if (done !== undefined)
+        return req.reject(done === 'There is no such run.' ? 404 : 409, done, 'request');
       // Said to who named it: a deployment into the request of a feature that was checked
       // makes that check outdated. The name is kept all the same.
       const covered = await namedTransportWarning(ID, role, request);
@@ -336,7 +341,7 @@ export class RunService extends cds.ApplicationService {
         await raiseCostLimit(ID, Number((req.data as { limit: unknown }).limit), req.user.id);
         return answer(ID);
       } catch (error) {
-        if (error instanceof CostError) return req.reject(error.status, error.message);
+        if (error instanceof CostError) return req.reject(error.status, error.message, 'limit');
         throw error;
       }
     });
@@ -348,19 +353,20 @@ export class RunService extends cds.ApplicationService {
     this.on('continueWithoutReview', 'Runs', async (req) => {
       const [{ ID }] = req.params as [{ ID: string }];
       const found = await reviewToContinue(ID);
-      if (!found) return req.reject(404, 'There is no such run.');
+      if (!found) return req.reject(404, 'There is no such run.', 'note');
       if (!isRole(found.role) || !req.user.is(found.role)) {
         return req.reject(
           403,
           `Continuing without the AI review in the stage "${found.stage}" needs the role ${found.role}.`,
+          'note',
         );
       }
-      if ('refused' in found) return req.reject(409, found.refused);
+      if ('refused' in found) return req.reject(409, found.refused, 'note');
       const note = String((req.data as { note?: unknown }).note ?? '').trim();
       const problem = noteProblem(note);
-      if (problem !== undefined) return req.reject(400, problem);
+      if (problem !== undefined) return req.reject(400, problem, 'note');
       const done = await continueWithoutReview(found.review, req.user.id, note);
-      if ('refused' in done) return req.reject(done.elsewhere ? 502 : 409, done.refused);
+      if ('refused' in done) return req.reject(done.elsewhere ? 502 : 409, done.refused, 'note');
       return answer(ID);
     });
 
@@ -370,11 +376,11 @@ export class RunService extends cds.ApplicationService {
       const run = (await cds.tx(() => cds.ql.SELECT.one.from('ecf.Runs').where({ ID }))) as
         | RunRow
         | undefined;
-      if (!run) return req.reject(404, 'There is no such run.');
+      if (!run) return req.reject(404, 'There is no such run.', 'feature');
       const state = JSON.parse(run.state) as RunState;
-      if (state.end) return req.reject(409, 'The run has ended.');
+      if (state.end) return req.reject(409, 'The run has ended.', 'feature');
       const refused = await nameFeatureOfRun(run, named, req.user.id);
-      if (refused !== undefined) return req.reject(409, refused);
+      if (refused !== undefined) return req.reject(409, refused, 'feature');
       // A step that failed because it could not choose runs now.
       if (state.failure?.reason.startsWith(SEVERAL_FEATURES)) {
         await applyRunEvent(ID, { type: 'retry' }, { kind: 'person', id: req.user.id });

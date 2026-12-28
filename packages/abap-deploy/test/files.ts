@@ -197,6 +197,20 @@ export function planOf(base: Files, head: Files): Plan {
  * The same plan, with what the change started from: the base, and further revisions the branch
  * took in since. With it the deployment looks before it writes over an object.
  */
+/** The plan for a revision people approved, as a later one of the target branch holds it. */
+export function planOnTop(base: Files, approved: Files, later: Files): Plan {
+  const before = repository(base);
+  const after = repository(later);
+  const planned = planDeployment(
+    changesBetween(before, after),
+    after,
+    [before],
+    repository(approved),
+  );
+  if ('problems' in planned) throw new Error(planned.problems.join('\n'));
+  return planned.plan;
+}
+
 export function planFrom(base: Files, head: Files, also: Files[] = []): Plan {
   const headRepository = repository(head);
   const baseRepository = repository(base);

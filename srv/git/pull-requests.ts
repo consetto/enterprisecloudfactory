@@ -26,6 +26,7 @@ import { recordAuditEvent } from '../audit/audit-store.ts';
 import { type Actor, applyRunEvent, ENGINE, inTransaction, type RunRow } from '../runs/store.ts';
 import { lacksPullRequest } from '../systems/system-check.ts';
 import { templateOfRevision } from '../templates/templates.ts';
+import { behindNote, reportBehind, saysBehind } from './behind.ts';
 import { baseOf } from './own-changes.ts';
 import { asksToWait, GitError, mappedAccounts } from './repositories.ts';
 
@@ -116,6 +117,8 @@ interface LinkRow {
   number: number;
   reviewedCommit: string | null;
   reviewStage: string | null;
+  /** What the last reading noted. */
+  note: string | null;
 }
 
 /**
@@ -426,7 +429,7 @@ export async function readPullRequests(
   const result: PullRequestsRead = { read: 0, decided: 0, returned: 0, failed: 0 };
   const links = (await cds.tx(() =>
     SELECT.from(LINKS)
-      .columns('run_ID', 'repository', 'number', 'reviewedCommit', 'reviewStage')
+      .columns('run_ID', 'repository', 'number', 'reviewedCommit', 'reviewStage', 'note')
       // Only of runs that live: what is read here every minute must not grow with the runs
       // that ever were.
       .where({
@@ -535,7 +538,11 @@ export async function readPullRequests(
         }
       }
       if (verdict.outcome === 'waiting') {
-        await note(verdict.reason, verdict.awaits ?? null);
+        const behind = pull.state === 'open' ? await behindNote(repository, pull) : undefined;
+        if (behind !== undefined && !saysBehind(link.note)) {
+          await reportBehind(repository, pull, behind);
+        }
+        await note([verdict.reason, behind].filter(Boolean).join(' '), verdict.awaits ?? null);
         continue;
       }
       if (verdict.outcome === 'rejected') {

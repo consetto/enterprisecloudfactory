@@ -568,6 +568,63 @@ describe('a gate that a pull request decides', () => {
     ]);
   });
 
+  it('says while the pull request is open that its target changed in the same objects, once in the pull request', async () => {
+    const { run } = await runAtGate();
+    pull(31);
+    const START = 'c'.repeat(40);
+    const compared = (files: string[], behind = 2) => ({
+      json: {
+        merge_base_commit: { sha: START },
+        ahead_by: 1,
+        behind_by: behind,
+        files: files.map((filename) => ({ filename, status: 'modified' })),
+      },
+    });
+    const mine = ['src/zcl_a.clas.testclasses.abap', 'docs/a.md', 'src/zcl_b.clas.abap'];
+    let behind = 2;
+    let theirs = ['src/zcl_a.clas.abap', 'src/zcl_c.clas.abap'];
+    routes[`GET ${ROOT}/compare/main...${HEAD}`] = () => compared(mine, behind);
+    routes[`GET ${ROOT}/compare/${START}...main`] = () => compared(theirs);
+    const shown: Record<string, unknown>[] = [];
+    routes[`POST ${ROOT}/check-runs`] = (request) => {
+      shown.push(request.body as Record<string, unknown>);
+      return { status: 201, json: { id: shown.length } };
+    };
+    await attach(run, 31);
+    const note = async () =>
+      (await rows(`SELECT note FROM ecf_RunPullRequests WHERE run_ID = '${run.ID}'`))[0]?.note;
+    const WAITS =
+      'The pull request is open; 0 of 1 approvals for the commit b1e2d3c come from accounts mapped to a person with the role Reviewer.';
+    const SAID =
+      'main got another version of CLAS ZCL_A since this branch started. Update the branch before the merge, so that the review and the checks see both changes.';
+
+    // Other parts of the same class, in both.
+    await readPullRequests(github);
+    expect(await note()).toBe(`${WAITS} ${SAID}`);
+    await readPullRequests(github);
+    expect(shown).toHaveLength(1);
+    expect(shown[0]).toMatchObject({
+      name: 'ECF target branch',
+      head_sha: HEAD,
+      conclusion: 'neutral',
+      output: { summary: SAID },
+    });
+
+    // Other objects only, or a branch that is up to date: nothing to say.
+    theirs = ['src/zcl_c.clas.abap'];
+    await readPullRequests(github);
+    expect(await note()).toBe(WAITS);
+    theirs = ['docs/a.md'];
+    behind = 0;
+    await readPullRequests(github);
+    expect(await note()).toBe(WAITS);
+    // A comparison GitHub does not answer keeps the gate from nothing.
+    delete routes[`GET ${ROOT}/compare/main...${HEAD}`];
+    expect(await readPullRequests(github)).toMatchObject({ failed: 0 });
+    expect(await note()).toBe(WAITS);
+    expect(shown).toHaveLength(1);
+  });
+
   it('does not count an approval that was given for an earlier commit', async () => {
     const { run, item } = await runAtGate();
     pull(13);

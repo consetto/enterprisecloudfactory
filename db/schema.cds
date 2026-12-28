@@ -831,6 +831,11 @@ entity Deployments {
       /** The commit that was deployed, and the one the deployment worked against. */
       commit     : String(64)  not null;
       base       : String(64)  not null;
+      /**
+       * The commit people approved, where the one that was deployed is a later one of the target
+       * branch: it holds the approved change together with another that was deployed before.
+       */
+      approvedCommit : String(64);
       rootPackage : String(40) not null;
       /** `deployed`, `unchanged`, `refused` or `failed`. */
       outcome    : String(12)  not null;

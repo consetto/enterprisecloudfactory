@@ -1080,6 +1080,140 @@ describe('a system check in the development system', () => {
     expect(port.features.get(feature)?.status).toBe('IN_REALIZATION');
   });
 
+  /** Approves the pull request of a run at the commit it has, and merges it. */
+  const approveAndMerge = async (number: number, commit: string, mergeCommit: string) => {
+    await POST(
+      `${ADMIN}/mapGitAccount`,
+      { accountId: '101', login: 'reviewer', person: 'reviewer', roles: ['Reviewer'] },
+      as('system-admin'),
+    );
+    git.reviews.set(number, [
+      {
+        id: `r${number}`,
+        by: { id: '101', login: 'reviewer', kind: 'person' },
+        state: 'approved',
+        commit,
+        at: '2026-12-08T12:00:00Z',
+      },
+    ]);
+    git.pulls.set(number, {
+      ...(git.pulls.get(number) as NonNullable<ReturnType<typeof git.pulls.get>>),
+      state: 'merged',
+      mergedAt: '2026-12-08T12:05:00Z',
+      mergeCommit,
+    });
+    expect(await readPullRequests(git)).toMatchObject({ decided: 1 });
+  };
+  const OLD = '  " as it was';
+  const deployed = async (id: string) =>
+    await rows(
+      `SELECT commit, base, approvedCommit, outcome FROM ecf_Deployments WHERE run_ID = '${id}' AND system = 'DEV' ORDER BY endedAt`,
+    );
+
+  it('deploys a merged change as the target branch holds it, when another change to the object was deployed since', async () => {
+    const development = await systemWith('ZORDERS');
+    setDeploymentTarget('DEV', { role: 'development', system: portOf('DEV', development) });
+    const merged = commitOf(8);
+    git.revisions.set(merged, changed(`  " mine\n${OLD}\n  " theirs`));
+    const at = await run(changed(`  " mine\n${OLD}`), 'awaiting-decision', {
+      template: 'deliver-after-approval',
+    });
+    // The other change was deployed after the branch of this one started.
+    development.objects.get('CLAS ZCL_ORDER')?.active?.set('main', source(`${OLD}\n  " theirs`));
+    await approveAndMerge(at.number, commitOf(1), merged);
+    await runOf(at.item, 'completed');
+
+    // Nobody's change is lost, and the record says what was approved and what was deployed.
+    expect(development.objects.get('CLAS ZCL_ORDER')?.active?.get('main')).toBe(
+      source(`  " mine\n${OLD}\n  " theirs`),
+    );
+    const record = (await kept(at.run.ID)).at(-1);
+    expect(record).toMatchObject({
+      commit: commitOf(1),
+      deployedCommit: merged,
+      base: BASE,
+      deployment: 'deployed',
+      outcome: 'passed',
+    });
+    expect(record.notes).toEqual([
+      `Another change to the same objects was deployed since the branch of this one started. ECF deployed them as commit ${merged.slice(0, 10)} of main holds them, with both changes. It brings nothing into the system but the approved change.`,
+    ]);
+    expect(await deployed(at.run.ID)).toEqual([
+      { commit: merged, base: BASE, approvedcommit: commitOf(1), outcome: 'deployed' },
+    ]);
+    expect(
+      await rows(
+        `SELECT commit FROM ecf_DeployedObjects WHERE run_ID = '${at.run.ID}' AND system = 'DEV'`,
+      ),
+    ).toEqual([{ commit: merged }]);
+    // The check stands on the commit of the pull request, where people look for it.
+    expect(
+      git.checks.filter((check) => check.name === SYSTEM_CHECK_NAME).map((check) => check.commit),
+    ).toEqual([commitOf(1)]);
+  });
+
+  it('does not take the other change out again when the step is repeated', async () => {
+    const development = await systemWith('ZORDERS');
+    setDeploymentTarget('DEV', { role: 'development', system: portOf('DEV', development) });
+    const merged = commitOf(8);
+    const both = source(`  " mine\n${OLD}\n  " theirs`);
+    git.revisions.set(merged, { ...baseFiles, [CLASS]: both });
+    const at = await run(changed(`  " mine\n${OLD}`), 'awaiting-decision', {
+      template: 'deliver-after-approval',
+    });
+    development.objects.get('CLAS ZCL_ORDER')?.active?.set('main', source(`${OLD}\n  " theirs`));
+    // The deployment is made and kept, and the report to the git provider fails: the step
+    // fails with the system changed already.
+    git.checkFailure = new Error('The provider did not answer.');
+    await approveAndMerge(at.number, commitOf(1), merged);
+    await runOf(at.item, 'failed');
+    expect(development.objects.get('CLAS ZCL_ORDER')?.active?.get('main')).toBe(both);
+
+    await POST(`${RUNS}/Runs(${at.run.ID})/retry`, {}, as('developer'));
+    await runOf(at.item, 'completed');
+    expect(development.objects.get('CLAS ZCL_ORDER')?.active?.get('main')).toBe(both);
+    expect(await deployed(at.run.ID)).toEqual([
+      { commit: merged, base: BASE, approvedcommit: commitOf(1), outcome: 'deployed' },
+      { commit: merged, base: BASE, approvedcommit: commitOf(1), outcome: 'unchanged' },
+    ]);
+  });
+
+  it('waits for the other change when that is merged and not deployed, and goes on after it', async () => {
+    const development = await systemWith('ZORDERS');
+    setDeploymentTarget('DEV', { role: 'development', system: portOf('DEV', development) });
+    const merged = commitOf(8);
+    git.revisions.set(merged, changed(`  " mine\n${OLD}\n  " theirs\n  " unapproved`));
+    const at = await run(changed(`  " mine\n${OLD}`), 'awaiting-decision', {
+      template: 'deliver-after-approval',
+    });
+    const before = source(`${OLD}\n  " theirs`);
+    development.objects.get('CLAS ZCL_ORDER')?.active?.set('main', before);
+    await approveAndMerge(at.number, commitOf(1), merged);
+    await runOf(at.item, 'failed');
+    // Not written: the branch holds a line that neither the system has nor anybody approved
+    // for this run.
+    expect(await reasonOf(at.run.ID)).toBe(
+      'The deployment to DEV was refused before anything was written: The system holds CLAS ZCL_ORDER in a version that is neither the one this change started from nor the one it brings, and the deployment would write over it. The pull request is merged, and main holds no version of these objects that would bring this change alone into the system. If another merged change to them waits for its deployment, let that one be deployed first. If an object was changed in the system directly, bring that version to main. Then run the step again.',
+    );
+    expect(development.objects.get('CLAS ZCL_ORDER')?.active?.get('main')).toBe(before);
+
+    // The change with that line is deployed by its own run: now this one goes in. The branch
+    // tells, also when the commit of the merge does not fit.
+    const head = commitOf(9);
+    git.revisions.set(head, changed(`  " mine\n${OLD}\n  " theirs\n  " unapproved\n  " later`));
+    git.branches.set('main', head);
+    try {
+      development.objects
+        .get('CLAS ZCL_ORDER')
+        ?.active?.set('main', source(`${OLD}\n  " theirs\n  " unapproved\n  " later`));
+      await POST(`${RUNS}/Runs(${at.run.ID})/retry`, {}, as('developer'));
+      await runOf(at.item, 'completed');
+    } finally {
+      git.branches.delete('main');
+    }
+    expect((await deployed(at.run.ID)).at(-1)).toMatchObject({ commit: head, outcome: 'deployed' });
+  });
+
   it('takes the request a developer names when the template leaves its creation to Cloud ALM', async () => {
     const development = await systemWith('ZORDERS');
     development.recording.add('ZORDERS');

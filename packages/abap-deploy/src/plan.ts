@@ -37,6 +37,12 @@ export interface Plan {
    * a sandbox that is brought back to a revision whatever it holds.
    */
   readonly earlier?: readonly DeployObject[];
+  /**
+   * The objects that are written, as people approved them, for a plan that writes a later
+   * revision than the approved one. With it the deployment is refused where it would bring
+   * anything into the system that is not part of the approved change.
+   */
+  readonly approved?: readonly DeployObject[];
 }
 
 export type Planned = { readonly plan: Plan } | { readonly problems: readonly string[] };
@@ -218,11 +224,14 @@ export function definitionOf(
  * @param earlier The revisions the change started from: the base, and where the branch took
  *   in its target since, that revision as well. Given, the deployment refuses to write over a
  *   version of an object that none of them holds (see `Plan.earlier`).
+ * @param approved The revision people approved, where `head` is a later one that holds the
+ *   approved change together with others (see `Plan.approved`).
  */
 export function planDeployment(
   changes: ChangeSet,
   head: Repository,
   earlier?: readonly Repository[],
+  approved?: Repository,
 ): Planned {
   const problems: string[] = head.problems.map((problem) => `${problem.path}: ${problem.message}`);
   for (const change of changes.unsupported) {
@@ -253,6 +262,7 @@ export function planDeployment(
       })),
       notes,
       ...(earlier === undefined ? {} : { earlier: earlierOf(changes, earlier) }),
+      ...(approved === undefined ? {} : { approved: earlierOf(changes, [approved]) }),
     },
   };
 }

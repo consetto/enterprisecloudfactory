@@ -126,6 +126,10 @@ const held: {
   editor?: Monaco.editor.IStandaloneDiffEditor;
   feature?: string;
   path?: string;
+  /** The commit of the branch the file shown was read at. */
+  head?: string | null;
+  /** The pull requests of the feature and their states, as the page read them last. */
+  pulls?: string;
   /** The source of the file shown, by version. */
   sources: Map<string, VersionView>;
   /** How the person wants a Markdown file shown: as a page, until they choose its source. */
@@ -189,7 +193,7 @@ export default class FeatureController extends PageController {
    * address, as it is then. Another visit of the same feature keeps the file that was shown.
    */
   private readonly onAddress = (): void => {
-    if (idOfAddress()) void this.show(idOfAddress() === held.feature);
+    if (idOfAddress()) void this.show(idOfAddress() === held.feature, true);
   };
 
   onInit(): void {
@@ -322,8 +326,10 @@ export default class FeatureController extends PageController {
    *
    * @param quiet The same feature is shown already: what the person reads stays, the file
    *   and the versions compared, and a read that fails changes nothing.
+   * @param returned The person came back to the page: the branch may hold another version of
+   *   the file by now.
    */
-  private async show(quiet = false): Promise<void> {
+  private async show(quiet = false, returned = false): Promise<void> {
     const id = idOfAddress();
     if (!id) return;
     const model = this.model();
@@ -594,7 +600,55 @@ export default class FeatureController extends PageController {
       },
     });
     // The file shown stays while the page only follows; a file that is gone gives way.
+    const pulls = page.pullRequests.map((pull) => `${pull.number} ${pull.state}`).join();
+    const merged = pulls !== held.pulls;
+    held.pulls = pulls;
     if (keep && !(follows && keep === held.path)) await this.open(keep);
+    // What the branch holds of it may have changed: since the person was here last, or because
+    // a pull request of the feature was merged while they are.
+    else if (keep && (returned || merged)) await this.openAgain(keep);
+  }
+
+  /**
+   * Reads the file that is shown once more, and shows it when the branch holds another version
+   * by now. The version the person chose, and the one they compare with, stay chosen.
+   */
+  private async openAgain(path: string): Promise<void> {
+    const id = held.feature;
+    if (!id) return;
+    let file: FileView;
+    try {
+      file = await this.read<FileView>(`Features(${quoted(id)})/file(path=${quoted(path)})`);
+    } catch {
+      // What is shown stays; the next visit asks again.
+      return;
+    }
+    if (held.path !== path || held.feature !== id || file.head === held.head) return;
+    const before = held.sources.get(HEAD);
+    this.take(file);
+    // Drawn again only for another text: the person may be in the middle of it.
+    if (before?.content !== file.content || before?.note !== file.note) this.render();
+  }
+
+  /** Keeps a file as it was read, and offers its versions. */
+  private take(file: FileView): void {
+    const model = this.model();
+    held.head = file.head;
+    held.sources.set(HEAD, { content: file.content, note: file.note });
+    const versions = file.versions.map((version) => ({
+      key: version.commit,
+      text:
+        version.pullRequest !== null
+          ? version.message
+          : [this.when(version.at), version.message, version.author, version.commit.slice(0, 7)]
+              .filter((part) => part !== '')
+              .join(' · '),
+    }));
+    model.setProperty('/versions', [
+      { key: HEAD, text: this.text('featHead', file.branch) },
+      ...versions,
+    ]);
+    model.setProperty('/others', [{ key: '', text: this.text('featNothing') }, ...versions]);
   }
 
   /** Another file was chosen in the list. */
@@ -609,6 +663,7 @@ export default class FeatureController extends PageController {
     const id = held.feature;
     if (!id) return;
     held.path = path;
+    held.head = undefined;
     held.sources = new Map();
     const model = this.model();
     let file: FileView | undefined;
@@ -624,21 +679,7 @@ export default class FeatureController extends PageController {
       model.setProperty('/versions', [{ key: HEAD, text: this.text('featHead', '') }]);
       model.setProperty('/others', [{ key: '', text: this.text('featNothing') }]);
     } else {
-      held.sources.set(HEAD, { content: file.content, note: file.note });
-      const versions = file.versions.map((version) => ({
-        key: version.commit,
-        text:
-          version.pullRequest !== null
-            ? version.message
-            : [this.when(version.at), version.message, version.author, version.commit.slice(0, 7)]
-                .filter((part) => part !== '')
-                .join(' · '),
-      }));
-      model.setProperty('/versions', [
-        { key: HEAD, text: this.text('featHead', file.branch) },
-        ...versions,
-      ]);
-      model.setProperty('/others', [{ key: '', text: this.text('featNothing') }, ...versions]);
+      this.take(file);
     }
     model.setProperty('/shownKey', HEAD);
     model.setProperty('/otherKey', '');

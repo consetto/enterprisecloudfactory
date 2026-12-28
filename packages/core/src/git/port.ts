@@ -124,6 +124,11 @@ export interface PullRequest {
   readonly fromFork: boolean;
   /** When it was merged, as the provider wrote it; nothing unless it is merged. */
   readonly mergedAt: string | null;
+  /**
+   * The commit that brought it into its target, where it is merged and the provider says: the
+   * target as it was, with the change.
+   */
+  readonly mergeCommit?: string;
   /** The address of the pull request for people. */
   readonly url: string;
 }

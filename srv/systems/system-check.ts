@@ -23,8 +23,10 @@ import {
   type DeployOptions,
   deploy,
   type Finding,
+  type Plan,
   planDeployment,
   type CheckReport as SystemCheckReport,
+  UPDATE_THE_BRANCH,
 } from '@ecf/abap-deploy';
 import {
   changesBetween,
@@ -103,6 +105,11 @@ export interface SystemCheckRecord {
   readonly rootPackage: string;
   readonly commit: string;
   readonly base: string;
+  /**
+   * The commit of the target branch that was deployed in place of `commit`, the approved one:
+   * it holds the approved change together with another that the system had already.
+   */
+  readonly deployedCommit?: string;
   readonly transport: string | null;
   readonly outcome: ReviewOutcome;
   readonly blocking: readonly Severity[];
@@ -317,6 +324,33 @@ export function renderSystemCheck(record: SystemCheckRecord, runUrl?: string): s
   }
   if (runUrl !== undefined) out.push('', `Run in ECF: ${runUrl}`);
   return out.join('\n');
+}
+
+/**
+ * The plan for an approved change as a later commit of the target branch holds it: the objects
+ * the change is about and no others. The deployer refuses it where it would bring more into the
+ * system than the approved change.
+ *
+ * @returns Nothing when the later commit does not hold the change, or cannot be deployed.
+ */
+function planOnTarget(
+  mine: ReturnType<typeof changesBetween>,
+  base: Repository,
+  approved: Repository,
+  target: Repository,
+): Plan | undefined {
+  const keyOf = (change: { type: string; name: string }) => `${change.type} ${change.name}`;
+  const all = changesBetween(base, target);
+  const only = <T extends { type: string; name: string }>(from: readonly T[], of: readonly T[]) => {
+    const wanted = new Set(of.map(keyOf));
+    const found = from.filter((change) => wanted.has(keyOf(change)));
+    return found.length === of.length ? found : undefined;
+  };
+  const writes = only(all.writes, mine.writes);
+  const deletions = only(all.deletions, mine.deletions);
+  if (!writes || !deletions) return undefined;
+  const planned = planDeployment({ writes, deletions, unsupported: [] }, target, [base], approved);
+  return 'plan' in planned ? planned.plan : undefined;
 }
 
 export interface SystemCheckSettings {
@@ -588,18 +622,23 @@ export class SystemCheckExecutor implements StepExecutor {
     const before = (await cds.tx(() =>
       SELECT.one
         .from(DEPLOYMENTS)
-        .columns('commit', 'base')
+        .columns('commit', 'base', 'approvedCommit')
         .where({
           run_ID: request.run.id,
           system: systemName,
           outcome: { in: ['deployed', 'unchanged'] },
         })
         .orderBy('endedAt desc'),
-    )) as { commit: string; base: string | null } | undefined;
+    )) as { commit: string; base: string | null; approvedCommit: string | null } | undefined;
     // The same commit again: the step is repeated, after it failed or its instance died. The
     // commit is compared with what it was compared with before, so that its objects are checked
     // and judged again. Against itself it would hold nothing, and nothing would be checked.
-    let base = before?.commit === commit ? (before.base ?? undefined) : before?.commit;
+    // So is a later commit that was deployed for it, which holds changes of others as well:
+    // against that one, the approved commit would take their changes out of the system again.
+    let base =
+      before !== undefined && (before.approvedCommit ?? before.commit) === commit
+        ? (before.base ?? undefined)
+        : before?.commit;
     /** Whether the base is where the review of this very commit found the branch to start. */
     let reviewedBase = false;
     if (base === undefined) {
@@ -655,6 +694,8 @@ export class SystemCheckExecutor implements StepExecutor {
     }
     const planned = planDeployment(changesBetween(baseRepository, head), head, earlier);
 
+    /** The later commit that is deployed in place of the approved one, once that is so. */
+    let later: { commit: string; files: Repository } | undefined;
     const startedAt = new Date().toISOString();
     const keep = async (
       report: DeploymentReport,
@@ -663,13 +704,15 @@ export class SystemCheckExecutor implements StepExecutor {
       /** What ECF has to say of the deployment beside what the deployer noted. */
       also: readonly string[] = [],
     ): Promise<SystemCheckRecord> => {
-      const judged = judgeDeployment(report, head, blocking);
+      const judged = judgeDeployment(report, later?.files ?? head, blocking);
+      const instead = later?.commit;
       const record: SystemCheckRecord = {
         system: systemName,
         role,
         rootPackage,
         commit,
         base: base as string,
+        ...(instead === undefined ? {} : { deployedCommit: instead }),
         transport,
         outcome: judged.outcome,
         blocking,
@@ -685,7 +728,19 @@ export class SystemCheckExecutor implements StepExecutor {
           status: check.status,
           ...(check.reason === undefined ? {} : { reason: check.reason }),
         })),
-        findings: judged.findings,
+        // A line of the later commit is not the same line in the approved one, which the pull
+        // request and the page of the change show: the message names it instead.
+        findings:
+          instead === undefined
+            ? judged.findings
+            : judged.findings.map((finding) => ({
+                ...finding,
+                line: null,
+                message:
+                  finding.line === null
+                    ? finding.message
+                    : `${finding.message} (line ${finding.line} at commit ${instead.slice(0, 10)})`,
+              })),
         notes: [...report.notes, ...also],
         ...(restore ? { restore: restore.record } : {}),
       };
@@ -697,8 +752,9 @@ export class SystemCheckExecutor implements StepExecutor {
           ...at,
           system: systemName,
           role,
-          commit,
+          commit: instead ?? commit,
           base,
+          approvedCommit: instead === undefined ? null : commit,
           rootPackage,
           outcome: report.outcome,
           checks: judged.outcome,
@@ -823,12 +879,13 @@ export class SystemCheckExecutor implements StepExecutor {
       );
     }
     const { plan } = planned;
-    const touched = [...plan.writes, ...plan.deletions];
+    const touchedBy = (of: Plan) => [...of.writes, ...of.deletions];
+    const touched = touchedBy(plan);
 
     // No other open run has deployed another version of one of these objects here (RUN-13).
-    const fingerprints = new Map(
-      head.objects.map((object) => [`${object.type} ${object.name}`, object.fingerprint]),
-    );
+    const fingerprintsOf = (files: Repository) =>
+      new Map(files.objects.map((object) => [`${object.type} ${object.name}`, object.fingerprint]));
+    let fingerprints = fingerprintsOf(head);
     if (touched.length > 0) {
       const others = (await cds.tx(() =>
         SELECT.from(DEPLOYED)
@@ -910,12 +967,43 @@ export class SystemCheckExecutor implements StepExecutor {
       transport = settled.request;
       // The deployment is given the signal of the step and stops where the system stays in
       // order. The session is not ended by it: what was written is taken back on it.
-      report = await deploy(plan, session, {
+      const deployOptions: DeployOptions = {
         ...(transport ? { transport } : {}),
         ...(newPackages ? { newPackages } : {}),
         checks,
         signal: request.signal,
-      });
+      };
+      report = await deploy(plan, session, deployOptions);
+      // Another change to the same objects was deployed since the branch of this one started,
+      // and the pull request is merged: its commit cannot take the other change in any more. The
+      // target branch holds both. It is deployed where that brings the approved change into the
+      // system and nothing else, so that nobody's change is lost and none comes in unapproved.
+      if (approved !== undefined && report.outcome === 'refused' && report.unexpected?.length) {
+        const target = await repository.branchHead(pull.base.branch);
+        const mine = changesBetween(baseRepository, head);
+        for (const candidate of new Set([pull.mergeCommit, target])) {
+          if (!candidate || candidate === commit) continue;
+          const files = readRepository((await repository.files(candidate)).files, {
+            ...options,
+            ownPackagesOnly: true,
+          });
+          const onTarget = planOnTarget(mine, baseRepository, head, files);
+          if (onTarget === undefined) continue;
+          const tried = await deploy(onTarget, session, deployOptions);
+          // Refused for what this commit holds: another may fit. Refused for anything else,
+          // such as a lock, is the answer.
+          if (
+            tried.outcome === 'refused' &&
+            (tried.unexpected?.length || tried.notApproved?.length)
+          ) {
+            continue;
+          }
+          later = { commit: candidate, files };
+          fingerprints = fingerprintsOf(files);
+          report = tried;
+          break;
+        }
+      }
       if (transport !== undefined && report.outcome === 'deployed') {
         onRequest = true;
       } else if (transport !== undefined && report.outcome === 'unchanged') {
@@ -1028,7 +1116,15 @@ export class SystemCheckExecutor implements StepExecutor {
           )
         : [];
 
-    const record = await keep(report, transport ?? null, restored, outdated);
+    const said = [
+      ...(later === undefined
+        ? []
+        : [
+            `Another change to the same objects was deployed since the branch of this one started. ECF deployed them as commit ${later.commit.slice(0, 10)} of ${pull.base.branch} holds them, with both changes. It brings nothing into the system but the approved change.`,
+          ]),
+      ...outdated,
+    ];
+    const record = await keep(report, transport ?? null, restored, said);
     // What the system holds of this run from now on. A deployment that failed after its
     // activation left objects active or deleted all the same, because nothing is taken back
     // then: those are noted as well, so that no other run deploys over them unseen (RUN-13)
@@ -1074,7 +1170,7 @@ export class SystemCheckExecutor implements StepExecutor {
           ...mine,
           type: object.type,
           name: object.name,
-          commit,
+          commit: later?.commit ?? commit,
           fingerprint: fingerprints.get(key) ?? '',
           change: deleted ? 'deleted' : (was ?? (baseKeys.has(key) ? 'changed' : 'created')),
           deployedAt: now,
@@ -1095,12 +1191,16 @@ export class SystemCheckExecutor implements StepExecutor {
     if (report.outcome === 'refused') {
       // The advice of the deployer, to bring the branch up to date, does not help a commit
       // that is merged: it is the commit people approved, and ECF deploys no other (D34).
-      const merged =
-        approved !== undefined && (report.unexpected ?? []).length > 0
-          ? ' The pull request of this run is merged, so its commit cannot be brought up to date any more: cancel the run, and bring the change into the system with a new run that starts from the target branch as it is now.'
-          : '';
+      const merged = approved !== undefined && (report.unexpected ?? []).length > 0;
+      const problems = report.problems.map((problem) =>
+        merged ? problem.replace(UPDATE_THE_BRANCH, '').trim() : problem,
+      );
       return failed(
-        `The deployment to ${systemName} was refused before anything was written: ${report.problems.join(' ')}${merged}`,
+        `The deployment to ${systemName} was refused before anything was written: ${problems.join(' ')}${
+          merged
+            ? ` The pull request is merged, and ${pull.base.branch} holds no version of these objects that would bring this change alone into the system. If another merged change to them waits for its deployment, let that one be deployed first. If an object was changed in the system directly, bring that version to ${pull.base.branch}. Then run the step again.`
+            : ''
+        }`,
       );
     }
     // Code of the run is on a transport request: its feature is in implementation from now on.
@@ -1113,7 +1213,7 @@ export class SystemCheckExecutor implements StepExecutor {
         cds.ql.DELETE.from(DEPLOYED).where({ system: systemName, run_ID: request.run.id }),
       );
     }
-    const result = await finish(record, outdated);
+    const result = await finish(record, said);
     if (restored?.record.outcome === 'failed') {
       // The result of the check is kept and shown. The step fails all the same: the sandbox
       // still holds objects of the change, which stay reserved for this run until a person

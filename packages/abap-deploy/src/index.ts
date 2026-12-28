@@ -11,6 +11,7 @@ export {
   objectsOfRequest,
   sameRewritten,
   sameValues,
+  UPDATE_THE_BRANCH,
 } from './deploy.ts';
 export { definitionOf, type Plan, type Planned, planDeployment } from './plan.ts';
 export type {
@@ -38,4 +39,4 @@ export type {
   ValueDefinition,
   WriteOptions,
 } from './port.ts';
-export { containsChangesOf } from './taken-over.ts';
+export { bringsOnly, containsChangesOf } from './taken-over.ts';

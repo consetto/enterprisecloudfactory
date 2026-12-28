@@ -75,9 +75,10 @@ service AdminService {
   entity Settings      as projection on ecf.Settings;
 
   /**
-   * The kill switch (requirement AI-11): from now on no agent step starts. Steps that run finish.
-   * A step that was refused fails, and whoever steers its run retries it when agents are allowed
-   * again.
+   * The kill switch (requirement AI-11): from now on no agent step starts, and the jobs
+   * in which agents work in the pipeline are ended. A call of a model that is under way
+   * finishes. A step that was refused fails; when agents are allowed again, ECF starts it again
+   * by itself, unless its run is paused.
    */
   action stopAgents()  returns Boolean;
 
