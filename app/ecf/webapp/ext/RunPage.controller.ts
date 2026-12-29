@@ -1,6 +1,8 @@
 import type ExtensionAPI from 'sap/fe/templates/ObjectPage/ExtensionAPI';
 import ControllerExtension from 'sap/ui/core/mvc/ControllerExtension';
 import type Context from 'sap/ui/model/odata/v4/Context';
+import type ObjectPageLayout from 'sap/uxap/ObjectPageLayout';
+import arrival from '../arrival';
 import call from '../call';
 import idle from '../idle';
 
@@ -10,6 +12,8 @@ const EVERY_MS = 15_000;
 const ENDED = ['completed', 'stopped'];
 
 let timer: number | undefined;
+/** Stops listening for a person who opens the page. */
+let left: (() => void) | undefined;
 /** The run the page watches, and how many lines its history had when the page last read it. */
 let watched: { run: string; events: number | undefined } | undefined;
 
@@ -39,7 +43,19 @@ async function eventsOf(run: string): Promise<number | undefined> {
  */
 export default class RunPage extends ControllerExtension {
   static overrides = {
+    onInit(this: RunPage) {
+      const layout = this.getView().byId('fe::ObjectPage') as ObjectPageLayout | undefined;
+      if (!layout?.isA('sap.uxap.ObjectPageLayout')) return;
+      left = arrival.watch(
+        () => /^#?\/?Runs\([^)]*\)(\?|$)/.test(window.location.hash),
+        () => layout.getDomRef(),
+        // Without a section it shows its first one, from the top.
+        () => layout.setSelectedSection(null as unknown as string),
+      );
+    },
     onExit() {
+      left?.();
+      left = undefined;
       window.clearInterval(timer);
       timer = undefined;
       watched = undefined;

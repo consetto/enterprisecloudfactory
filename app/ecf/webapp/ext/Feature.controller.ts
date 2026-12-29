@@ -5,11 +5,13 @@ import type Button from 'sap/m/Button';
 import type Link from 'sap/m/Link';
 import type ListBase from 'sap/m/ListBase';
 import MessageBox from 'sap/m/MessageBox';
+import type Page from 'sap/m/Page';
 import type Event from 'sap/ui/base/Event';
 import DateFormat from 'sap/ui/core/format/DateFormat';
 import type HTML from 'sap/ui/core/HTML';
 import JSONModel from 'sap/ui/model/json/JSONModel';
 import type ResourceModel from 'sap/ui/model/resource/ResourceModel';
+import arrival from '../arrival';
 import call from '../call';
 import idle from '../idle';
 import nav from '../nav';
@@ -196,8 +198,17 @@ export default class FeatureController extends PageController {
     if (idOfAddress()) void this.show(idOfAddress() === held.feature, true);
   };
 
+  /** Stops listening for a person who opens the page. */
+  private left: () => void = () => {};
+
   onInit(): void {
     super.onInit();
+    const shown = this.byId('feature') as Page;
+    this.left = arrival.watch(
+      () => idOfAddress() !== null,
+      () => shown.getDomRef(),
+      () => shown.scrollTo(0, 0),
+    );
     this.model().setProperty('/state', this.text('featLoading'));
     void this.show();
     window.addEventListener('hashchange', this.onAddress);
@@ -211,6 +222,7 @@ export default class FeatureController extends PageController {
 
   onExit(): void {
     window.removeEventListener('hashchange', this.onAddress);
+    this.left();
     window.clearInterval(this.timer);
     const shown = held.editor?.getModel();
     held.editor?.dispose();

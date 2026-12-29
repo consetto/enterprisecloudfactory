@@ -655,6 +655,7 @@ describe('the Claude agent', () => {
       expect(error).toMatchObject({
         kind: 'declined',
         message: 'The model declined the task (cyber), and so did every model it was passed on to.',
+        category: 'cyber',
         usage: { inputTokens: 5000, outputTokens: 10 },
         model: 'claude-opus-5-5',
       });

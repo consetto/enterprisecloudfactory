@@ -259,6 +259,20 @@ describe('the activity entry of a requirement review', () => {
     );
   });
 
+  it('names the category the model gave for declining, as text, and judges nothing by it', () => {
+    const at = { agent: { product: 'Claude' }, runId: '1a2b', stage: 'review' };
+    const said =
+      'The AI model (Claude) declined to review this requirement (category given by the model: cyber). This is no judgement of the requirement.';
+    expect(renderDeclinedEntry({ ...at, category: 'cyber' })).toContain(said);
+    expect(
+      renderPersonEntry({ ...at, category: 'cyber', by: 'rita', note: 'Reviewed it myself.' }),
+    ).toContain(said);
+    // It comes from outside: no markup, and no identifier with underscores in a sentence.
+    const odd = renderDeclinedEntry({ ...at, category: '<b>a_b</b>' });
+    expect(odd).toContain('&lt;b&gt;a b&lt;/b&gt;');
+    expect(renderDeclinedEntry(at)).toContain('this requirement and gave no reason. This');
+  });
+
   it('says in the entry of a person who reviewed in place of the agent that no AI reviewed, who did, and what they wrote', () => {
     const html = renderPersonEntry({
       agent: { product: 'Claude' },

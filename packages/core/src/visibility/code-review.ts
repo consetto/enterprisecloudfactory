@@ -15,6 +15,7 @@ import {
 } from '../agents/code-review.ts';
 import type { CheckFinding } from '../git/port.ts';
 import type { Severity } from '../templates/model.ts';
+import { givenAs } from './requirement-review.ts';
 
 const MAX_FINDINGS = 30;
 const MAX_ENTRIES = 12;
@@ -233,6 +234,8 @@ export const REVIEW_BY_PERSON_TITLE = 'Not reviewed by AI: a person continued th
  */
 export function renderReviewByPerson(context: {
   readonly agent: { readonly product: string };
+  /** The category the model gave for declining, where it gave one. */
+  readonly category?: string;
   /** The commit the pull request pointed to when the person continued. */
   readonly commit: string;
   readonly by: string;
@@ -248,7 +251,7 @@ export function renderReviewByPerson(context: {
   return [
     `**AI code review of commit \`${short}\`: not made. Not reviewed by AI; reviewed by ${by}**`,
     '',
-    `The AI model (${plainMarkdown(context.agent.product)}) declined to review this change and gave no reason. This is no judgement of the change. ${by} continued the run in ECF without the AI review. No AI reviewed commit \`${short}\`, and this is no approval: people decide in the pull request.`,
+    `The AI model (${plainMarkdown(context.agent.product)}) declined to review this change ${plainMarkdown(givenAs(context.category))}. This is no judgement of the change. ${by} continued the run in ECF without the AI review. No AI reviewed commit \`${short}\`, and this is no approval: people decide in the pull request.`,
     '',
     `What ${by} reviewed and found:`,
     '',

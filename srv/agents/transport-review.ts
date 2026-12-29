@@ -581,6 +581,7 @@ export class TransportReviewExecutor implements StepExecutor {
           invocation(error.kind, {
             requests: null,
             reason: error.message.slice(0, 1000),
+            declinedAs: error.category ?? null,
             answeredBy: error.model ?? null,
             inputTokens: error.usage?.inputTokens ?? null,
             outputTokens: error.usage?.outputTokens ?? null,

@@ -643,6 +643,7 @@ describe('a requirement review that goes wrong', () => {
       usage: { inputTokens: 5000, outputTokens: 10 },
       cost: 0.0202,
       model: 'claude-opus-5-5',
+      category: 'cyber',
     });
     const item = await ready(id);
     const failed = await runIn(item, 'failed');
@@ -680,6 +681,7 @@ describe('a requirement review that goes wrong', () => {
       usage: { inputTokens: 5000, outputTokens: 10 },
       cost: 0.0202,
       model: 'claude-opus-5-5',
+      category: 'cyber',
     });
     const item = await ready(id);
     const failed = await runIn(item, 'failed');
@@ -695,9 +697,10 @@ describe('a requirement review that goes wrong', () => {
     expect(entries()).toHaveLength(1);
     const [entry] = entries();
     expect(entry?.text).toContain('<strong>Requirement review by ECF</strong> · not made');
-    expect(entry?.text).toContain('declined to review this requirement and gave no reason');
+    expect(entry?.text).toContain(
+      'declined to review this requirement (category given by the model: cyber). This is no judgement of the requirement.',
+    );
     expect(entry?.text).toContain(next);
-    expect(entry?.text).not.toContain('cyber');
     expect(entry?.text).toContain(`ECF run ${failed.ID}, stage`);
 
     // Declined again: the same entry, not a second one.
@@ -1251,6 +1254,7 @@ describe('a person in place of a requirement review every model declined (COD-08
       usage: { inputTokens: 5000, outputTokens: 10 },
       cost: 0.0202,
       model: 'claude-opus-5-5',
+      category: 'cyber',
     });
     const item = await ready(id);
     return { item, run: await runIn(item, 'failed') };
@@ -1315,6 +1319,8 @@ describe('a person in place of a requirement review every model declined (COD-08
       '<blockquote>Read it against the process guide: complete.<br>One open point on &lt;b&gt;tax&lt;/b&gt;.</blockquote>',
     );
     expect(entry?.text).not.toContain('<b>tax</b>');
+    // The category was kept with the call that was declined, and the entry still names it.
+    expect(entry?.text).toContain('(category given by the model: cyber)');
     expect(entry?.text).not.toMatch(/written by an AI agent|Verdict:|not made/);
     expect(entry?.text).toContain(`ECF run ${run.ID}, stage requirement-review.`);
 
@@ -1361,7 +1367,7 @@ describe('a person in place of a requirement review every model declined (COD-08
       reviewedByAi: false,
       by: 'requirement-engineer',
       note: NOTE,
-      declined: { attempt: 1, product: 'Claude', model: 'claude-opus-5-5' },
+      declined: { attempt: 1, product: 'Claude', model: 'claude-opus-5-5', category: 'cyber' },
     });
     // The audit record: who, at which step, and what they wrote.
     const [audit] = await rows(

@@ -119,13 +119,14 @@ export async function reviewToContinue(runId: string): Promise<Continuation | un
   // The last call of the agent for this step, and it must be of the attempt that failed: after
   // a retry that failed for another reason, the review was not declined any more.
   const [last] = (await SELECT.from(INVOCATIONS)
-    .columns('ID', 'attempt', 'outcome', 'product', 'model')
+    .columns('ID', 'attempt', 'outcome', 'declinedAs', 'product', 'model')
     .where({ run_ID: runId, stage, round, step: step.id })
     .orderBy('endedAt desc', 'startedAt desc')
     .limit(1)) as {
     ID: string;
     attempt: number;
     outcome: string;
+    declinedAs: string | null;
     product: string;
     model: string;
   }[];
@@ -145,6 +146,7 @@ export async function reviewToContinue(runId: string): Promise<Continuation | un
         attempt: state.attempt,
         product: last.product,
         model: last.model,
+        ...(last.declinedAs === null ? {} : { category: last.declinedAs }),
       },
     },
   };
@@ -199,6 +201,7 @@ async function stateOnRequirement(
       port,
       renderPersonEntry({
         agent: { product: review.declined.product },
+        ...(review.declined.category === undefined ? {} : { category: review.declined.category }),
         runId: review.run.ID,
         stage: review.stage,
         by,
@@ -258,6 +261,7 @@ async function stateInPullRequest(
     const commit = pull.head.commit;
     const body = renderReviewByPerson({
       agent: { product: review.declined.product },
+      ...(review.declined.category === undefined ? {} : { category: review.declined.category }),
       commit,
       by,
       note,

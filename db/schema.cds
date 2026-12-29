@@ -646,6 +646,8 @@ entity AgentInvocations {
       /** `answered`, or why there was no answer: `declined`, `over-budget`, `no-answer`, `overdue`, `unavailable`, `invalid`. */
       outcome          : String(20)  not null;
       reason           : String(1000);
+      /** The category the model gave for declining, where it gave one: `cyber` for example. */
+      declinedAs       : String(60);
       inputTokens      : Integer;
       outputTokens     : Integer;
       /** ECF's estimate in US dollars, from the tokens and the configured prices. Not an invoice. */

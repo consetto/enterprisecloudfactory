@@ -6,6 +6,7 @@ import { deliveryHandler } from './git/deliveries.ts';
 import { readinessHandler } from './readiness.ts';
 import { fillListColumns } from './reading/reader.ts';
 import { releaseStepsAtWork } from './runs/steps.ts';
+import { searchEveryWord } from './search.ts';
 import { install, schedule } from './start-up.ts';
 import {
   isDevelopmentSignIn,
@@ -63,6 +64,7 @@ cds.on('bootstrap', (app) => {
 
 // What the work needs is in place before any of it is scheduled (start-up.ts).
 cds.once('served', async () => {
+  searchEveryWord();
   install();
   await schedule();
 });

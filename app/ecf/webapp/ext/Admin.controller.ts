@@ -14,6 +14,7 @@ import MessageStrip from 'sap/m/MessageStrip';
 import MessageToast from 'sap/m/MessageToast';
 import MultiComboBox from 'sap/m/MultiComboBox';
 import ObjectStatus from 'sap/m/ObjectStatus';
+import type Page from 'sap/m/Page';
 import Select from 'sap/m/Select';
 import Table from 'sap/m/Table';
 import Text from 'sap/m/Text';
@@ -26,6 +27,7 @@ import Item from 'sap/ui/core/Item';
 import ListItem from 'sap/ui/core/ListItem';
 import JSONModel from 'sap/ui/model/json/JSONModel';
 import type ResourceModel from 'sap/ui/model/resource/ResourceModel';
+import arrival from '../arrival';
 import call, { CallError } from '../call';
 import nav from '../nav';
 import person from '../person';
@@ -190,8 +192,17 @@ export default class AdminController extends PageController {
     if (/^#\/?Administration/.test(window.location.hash)) void this.load();
   };
 
+  /** Stops listening for a person who opens the page. */
+  private left: () => void = () => {};
+
   onInit(): void {
     super.onInit();
+    const shown = this.byId('admin') as Page;
+    this.left = arrival.watch(
+      () => /^#\/?Administration/.test(window.location.hash),
+      () => shown.getDomRef(),
+      () => shown.scrollTo(0, 0),
+    );
     const model = new JSONModel({ allowed: false, state: '', isAdmin: false, isOwner: false });
     // Every project and every account is listed, not the first hundred.
     model.setSizeLimit(MOST_ENTRIES);
@@ -202,6 +213,7 @@ export default class AdminController extends PageController {
 
   onExit(): void {
     window.removeEventListener('hashchange', this.onAddress);
+    this.left();
   }
 
   onBack(): void {

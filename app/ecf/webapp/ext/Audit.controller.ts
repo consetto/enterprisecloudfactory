@@ -4,6 +4,7 @@ import Button from 'sap/m/Button';
 import Dialog from 'sap/m/Dialog';
 import MessageBox from 'sap/m/MessageBox';
 import MessageToast from 'sap/m/MessageToast';
+import type Page from 'sap/m/Page';
 import Text from 'sap/m/Text';
 import VBox from 'sap/m/VBox';
 import type Event from 'sap/ui/base/Event';
@@ -12,6 +13,7 @@ import DateFormat from 'sap/ui/core/format/DateFormat';
 import File from 'sap/ui/core/util/File';
 import JSONModel from 'sap/ui/model/json/JSONModel';
 import type ResourceModel from 'sap/ui/model/resource/ResourceModel';
+import arrival from '../arrival';
 import call from '../call';
 import csvCell from '../csv';
 import nav from '../nav';
@@ -89,8 +91,17 @@ export default class AuditController extends PageController {
     void this.load();
   };
 
+  /** Stops listening for a person who opens the page. */
+  private left: () => void = () => {};
+
   onInit(): void {
     super.onInit();
+    const shown = this.byId('audit') as Page;
+    this.left = arrival.watch(
+      () => /^#\/?Audit/.test(window.location.hash),
+      () => shown.getDomRef(),
+      () => shown.scrollTo(0, 0),
+    );
     const model = new JSONModel({
       allowed: false,
       state: '',
@@ -107,6 +118,7 @@ export default class AuditController extends PageController {
 
   onExit(): void {
     window.removeEventListener('hashchange', this.onAddress);
+    this.left();
   }
 
   onBack(): void {

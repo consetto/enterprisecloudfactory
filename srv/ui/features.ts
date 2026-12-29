@@ -580,19 +580,24 @@ export async function featurePage(
       service,
       SELECT.one
         .from('RunService.Features')
-        .columns('ID', 'statusText', 'priorityText')
+        .columns('ID', 'statusText', 'priorityText', 'run', 'runStatus', 'ecfState')
         .where({ ID: id }),
     )) ?? {};
   const word = (name: string) =>
     typeof listed[name] === 'string' ? (listed[name] as string) : null;
 
   const runs = await runsOf(id);
+  // The latest thing ECF did for the feature, by the view the list reads: a run that works for
+  // it, or its check. The page says of it what the list says.
+  const latest = word('run');
   const shown = new Map<string, Record<string, unknown>>();
   let requirements: FeaturePage['requirements'] = [];
-  if (runs.length > 0) {
+  if (latest !== null || runs.length > 0) {
     const rows = await readApart<Record<string, unknown>[]>(
       service,
-      SELECT.from('RunService.Runs').where({ ID: { in: runs.map((run) => run.ID) } }),
+      SELECT.from('RunService.Runs').where({
+        ID: { in: [...runs.map((run) => run.ID), ...(latest === null ? [] : [latest])] },
+      }),
     );
     for (const row of rows) shown.set(row.ID as string, row);
     const tasks = [
@@ -617,21 +622,22 @@ export async function featurePage(
     }
   }
 
-  const [latest] = runs;
-  const row = latest ? (shown.get(latest.ID) ?? {}) : {};
+  const row = (latest === null ? undefined : shown.get(latest)) ?? {};
   const optional = (name: string) => (typeof row[name] === 'string' ? (row[name] as string) : null);
-  const standing: FeaturePage['standing'] = latest
-    ? {
-        run: latest.ID,
-        statusText: optional('statusText') ?? latest.status,
-        asked: optional('asked'),
-        askedOf: optional('askedOf'),
-        detail: optional('detail'),
-        since: optional('since'),
-        forMe: row.forMe === true,
-        ended: ENDED.includes(latest.status),
-      }
-    : null;
+  const runStatus = word('runStatus') ?? '';
+  const standing: FeaturePage['standing'] =
+    latest === null
+      ? null
+      : {
+          run: latest,
+          statusText: word('ecfState') ?? runStatus,
+          asked: optional('asked'),
+          askedOf: optional('askedOf'),
+          detail: optional('detail'),
+          since: optional('since'),
+          forMe: row.forMe === true,
+          ended: ENDED.includes(runStatus),
+        };
 
   // The runs for the feature itself are not among those that work for it: its check is one.
   const checking =

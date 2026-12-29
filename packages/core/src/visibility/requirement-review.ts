@@ -153,6 +153,15 @@ export function afterDeclined(what: string, role?: string): string {
     : `${again} Otherwise a person with the role ${role} reviews ${what} and continues the run without the AI review, with a note of what they found: nothing then says that an AI reviewed it. Or the run is cancelled.`;
 }
 
+/**
+ * What the model said of why it declined: the category it gave, or that it gave no reason. The
+ * category is an identifier of the provider, such as `cyber`; its underscores read as blanks.
+ */
+export const givenAs = (category?: string): string =>
+  category === undefined
+    ? 'and gave no reason'
+    : `(category given by the model: ${category.replaceAll('_', ' ')})`;
+
 /** The text of a person as HTML: escaped, with its line breaks kept. */
 const quoted = (text: string) =>
   `<blockquote>${escapeHtml(text.replace(/\r\n?/g, '\n').trim()).replaceAll('\n', '<br>')}</blockquote>`;
@@ -160,12 +169,14 @@ const quoted = (text: string) =>
 /**
  * The entry for a requirement no model would review. It is written where the review would be,
  * so that who asked for the review learns that there is none, and a review that follows takes
- * its place. It names no reason: the model gives none beyond a category, which is no judgement
- * of the requirement and would read as one.
+ * its place. It names the category the model gave, where it gave one, and says that this is no
+ * judgement of the requirement.
  */
 export function renderDeclinedEntry(
   context: Pick<ReviewEntryContext, 'runId' | 'stage' | 'runUrl'> & {
     readonly agent: { readonly product: string };
+    /** The category the model gave for declining, where it gave one. */
+    readonly category?: string;
     /**
      * Whether the entry takes the place of a review this stage wrote before, for the
      * requirement as it was then. The reader is told that there was one and where it is.
@@ -183,7 +194,7 @@ export function renderDeclinedEntry(
     '<p><strong>Requirement review by ECF</strong> · not made</p>',
     paragraph(
       'No review:',
-      `The AI model (${context.agent.product}) declined to review this requirement and gave no reason. This is no judgement of the requirement.`,
+      `The AI model (${context.agent.product}) declined to review this requirement ${givenAs(context.category)}. This is no judgement of the requirement.`,
     ),
     context.replacesReview
       ? paragraph(
@@ -212,6 +223,8 @@ export function renderDeclinedEntry(
 export function renderPersonEntry(
   context: Pick<ReviewEntryContext, 'runId' | 'stage' | 'runUrl'> & {
     readonly agent: { readonly product: string };
+    /** The category the model gave for declining, where it gave one. */
+    readonly category?: string;
     /** Who continued the run, and what they reviewed and found, in their words. */
     readonly by: string;
     readonly note: string;
@@ -223,7 +236,7 @@ export function renderPersonEntry(
     `<p><strong>Requirement review by ECF</strong> · ${NOT_REVIEWED_BY_AI}; reviewed by ${escapeHtml(context.by)}</p>`,
     paragraph(
       'No AI review:',
-      `The AI model (${context.agent.product}) declined to review this requirement and gave no reason. This is no judgement of the requirement. ${context.by} reviewed it instead and continued the run in ECF without the AI review.`,
+      `The AI model (${context.agent.product}) declined to review this requirement ${givenAs(context.category)}. This is no judgement of the requirement. ${context.by} reviewed it instead and continued the run in ECF without the AI review.`,
     ),
     `<p><strong>${escapeHtml(`What ${context.by} reviewed and found:`)}</strong></p>`,
     quoted(context.note),

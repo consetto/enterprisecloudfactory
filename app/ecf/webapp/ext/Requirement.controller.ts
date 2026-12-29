@@ -4,10 +4,12 @@ import type Button from 'sap/m/Button';
 import type Link from 'sap/m/Link';
 import MessageBox from 'sap/m/MessageBox';
 import MessageToast from 'sap/m/MessageToast';
+import type Page from 'sap/m/Page';
 import type Event from 'sap/ui/base/Event';
 import DateFormat from 'sap/ui/core/format/DateFormat';
 import JSONModel from 'sap/ui/model/json/JSONModel';
 import type ResourceModel from 'sap/ui/model/resource/ResourceModel';
+import arrival from '../arrival';
 import call from '../call';
 import idle from '../idle';
 import nav from '../nav';
@@ -121,8 +123,17 @@ export default class RequirementController extends PageController {
     if (idOfAddress()) void this.show();
   };
 
+  /** Stops listening for a person who opens the page. */
+  private left: () => void = () => {};
+
   onInit(): void {
     super.onInit();
+    const shown = this.byId('requirement') as Page;
+    this.left = arrival.watch(
+      () => idOfAddress() !== null,
+      () => shown.getDomRef(),
+      () => shown.scrollTo(0, 0),
+    );
     this.model().setProperty('/state', this.text('reqLoading'));
     void this.show();
     window.addEventListener('hashchange', this.onAddress);
@@ -138,6 +149,7 @@ export default class RequirementController extends PageController {
 
   onExit(): void {
     window.removeEventListener('hashchange', this.onAddress);
+    this.left();
     window.clearInterval(this.timer);
   }
 

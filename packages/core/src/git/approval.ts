@@ -27,6 +27,8 @@ export type PullRequestVerdict =
       readonly by: string;
       readonly revision: string;
       readonly reason: string;
+      /** No person is named who rejected: the reason alone says what happened. */
+      readonly unnamed?: true;
       /**
        * A reviewer asked for changes, and the pull request is open: what was reviewed can be
        * reworked. A pull request that was closed, or merged elsewhere, has ended the matter.
@@ -89,6 +91,7 @@ export function judgePullRequest(input: {
           by: MERGED_ELSEWHERE,
           revision: head,
           reason: `The pull request was merged ${where}.`,
+          unnamed: true,
         }
       : { outcome: 'waiting', reason: `The pull request goes ${where}.` };
   }
@@ -167,6 +170,7 @@ export function judgePullRequest(input: {
       by: CLOSED_WITHOUT_MERGE,
       revision: head,
       reason: 'The pull request was closed without a merge.',
+      unnamed: true,
     };
   }
   if (objection) {

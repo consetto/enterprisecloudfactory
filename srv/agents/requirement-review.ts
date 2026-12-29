@@ -353,6 +353,7 @@ export class RequirementReviewExecutor implements StepExecutor {
     request: StepRequest,
     port: WorkItemPort,
     continuedBy: string | undefined,
+    category: string | undefined,
   ): Promise<void> {
     const url =
       this.settings.publicUrl === undefined
@@ -371,6 +372,7 @@ export class RequirementReviewExecutor implements StepExecutor {
       port,
       renderDeclinedEntry({
         agent: { product: this.agent.product },
+        ...(category === undefined ? {} : { category }),
         runId: request.run.id,
         stage: request.stage,
         ...(url === undefined ? {} : { runUrl: url }),
@@ -620,6 +622,7 @@ export class RequirementReviewExecutor implements StepExecutor {
         await record(error.kind, {
           ...lookedUp(),
           reason: error.message.slice(0, 1000),
+          declinedAs: error.category ?? null,
           answeredBy: error.model ?? null,
           inputTokens: error.usage?.inputTokens ?? null,
           outputTokens: error.usage?.outputTokens ?? null,
@@ -630,7 +633,7 @@ export class RequirementReviewExecutor implements StepExecutor {
         // says that there is no review. The step has failed whether or not that could be written.
         const role = await continuedByRole(request);
         if (step.publish) {
-          await this.publishDeclined(request, port, role).catch((failure) =>
+          await this.publishDeclined(request, port, role, error.category).catch((failure) =>
             LOG.warn('the entry for a declined review could not be written', {
               run: request.run.id,
               reason: failure instanceof Error ? failure.message : String(failure),

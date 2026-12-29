@@ -15,6 +15,14 @@ let proxy: RouterProxy | undefined;
 /** The steps asked for, one after the other: each starts when the one before has finished. */
 let steps: Promise<unknown> = Promise.resolve();
 let lastAt = 0;
+/** The address a person opens now, without what follows a question mark. */
+let opening: string | undefined;
+/** Without the marks before an address, and without the state of a list behind it. */
+const bare = (text: string): string => text.replace(/^#?\/?/, '').split('?')[0] ?? '';
+// Left again, by whatever way: a way back to it later opens nothing.
+window.addEventListener('hashchange', () => {
+  if (bare(window.location.hash) !== opening) opening = undefined;
+});
 /**
  * The least time between two steps. A page of ECF's own that is shown again needs a moment
  * before the framework counts it as shown; a step away from it within that moment leaves the
@@ -68,15 +76,22 @@ export default {
       return;
     }
     step(async (router) => {
+      opening = bare(hash);
       await within(router.navToHash(hash), STEP_MS);
       // The address says whether the step was taken; if not, the browser takes it.
-      const bare = (text: string) => text.replace(/^#?\/?/, '');
-      if (bare(window.location.hash).split('?')[0] !== bare(hash).split('?')[0]) {
-        window.location.hash = hash;
-      }
+      if (bare(window.location.hash) !== bare(hash)) window.location.hash = hash;
     });
   },
+  /**
+   * Whether a person opens this address with a step inside the application. The framework goes
+   * back in the history of the browser when the address is in it, so that the direction there
+   * says nothing about a person who followed a link.
+   */
+  opens(address: string): boolean {
+    return opening === bare(address);
+  },
   back(): void {
+    opening = undefined;
     if (proxy) step((router) => within(router.navBack(), STEP_MS));
     else window.history.back();
   },

@@ -27,6 +27,7 @@ import {
   DECIDED_IN_CLOUD_ALM,
   ENGINE,
   inTransaction,
+  REJECTED_IN_CLOUD_ALM,
   type RunRow,
   runKey,
 } from './store.ts';
@@ -152,6 +153,7 @@ async function handleOne(port: WorkItemPort, id: string): Promise<TransitionOutc
         round: state.rounds[state.stage] ?? 0,
         outcome,
         by: DECIDED_IN_CLOUD_ALM,
+        ...(outcome === 'rejected' ? { why: REJECTED_IN_CLOUD_ALM } : {}),
         channel: 'cloud-alm',
       },
       actor: ENGINE,

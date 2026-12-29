@@ -595,6 +595,7 @@ export async function readPullRequests(
             outcome: verdict.outcome,
             ...(verdict.outcome === 'rejected' && verdict.asks ? { asks: verdict.asks } : {}),
             by: verdict.outcome === 'approved' ? verdict.by.join(', ') : verdict.by,
+            ...(verdict.outcome === 'rejected' && verdict.unnamed ? { why: verdict.reason } : {}),
             channel: 'pull-request',
           },
           ENGINE,

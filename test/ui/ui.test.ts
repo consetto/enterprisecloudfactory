@@ -1341,6 +1341,8 @@ describe('the UI of ECF in a browser', () => {
     await viewer.page
       .getByText('Outdated, was: Failed: the checks of the system', { exact: true })
       .waitFor();
+    // Where the feature stands, at the top, is what the list says as well.
+    await viewer.page.locator('[id$="--inEcf"]').getByText('Check outdated').waitFor();
     expect(
       await viewer.page
         .getByRole('link', { name: 'See the run that wrote', exact: true })
@@ -1408,6 +1410,63 @@ describe('the UI of ECF in a browser', () => {
     } finally {
       git.branches.delete('main');
     }
+    await context.close();
+  });
+
+  it('shows a page that is opened again from its top, and one a person goes back to where they left it', async () => {
+    const { context, page } = await signedIn('viewer');
+    await page.setViewportSize({ width: 1300, height: 500 });
+    await page.goto(`${base}/ui/`);
+    await page.locator('.ecfEntries').getByText('Features').click();
+    const shown = page.locator('[id$="--feature-cont"]');
+    const position = () => shown.evaluate((element) => Math.round(element.scrollTop));
+    const row = page.locator('tr').filter({ hasText: 'Net amounts' }).getByText('Net amounts');
+    const scrollDown = async () => {
+      await page.locator('[id$="--openRun"]').waitFor({ state: 'attached' });
+      await until(async () => {
+        await shown.evaluate((element) => element.scrollTo(0, 300));
+        return (await position()) === 300;
+      }, 'the page to be scrolled');
+      // The framework notes where the page was left when the scrolling has ended.
+      await page.waitForTimeout(400);
+    };
+
+    await row.click();
+    await scrollDown();
+    await page.locator('.ecfEntries').getByText('Features').click();
+    await page.waitForURL(/#\/?Features($|\?)/);
+    await row.click();
+    await page.waitForURL(/Features\(/);
+    await shown.waitFor();
+    await until(async () => (await position()) === 0, 'the page to begin at its top');
+
+    // Back and forward with the browser: where the person was. The framework keeps one entry of
+    // the history for all pages below the home page, so the way back leads there.
+    await scrollDown();
+    await page.goBack();
+    await page.waitForURL(/\/ui\/(#\/?)?$/);
+    await shown.waitFor({ state: 'hidden' });
+    await page.goForward();
+    await page.waitForURL(/Features\(/);
+    await shown.waitFor();
+    await page.waitForTimeout(1000);
+    expect(await position()).toBe(300);
+
+    // The page of a run, which the framework builds, does the same.
+    const runs = page.locator('[id$="--fe::ObjectPage-opwrapper"]');
+    await page.locator('[id$="--openRun"]').click();
+    await runs.waitFor();
+    const at = () => runs.evaluate((element) => Math.round(element.scrollTop));
+    await until(async () => {
+      await runs.evaluate((element) => element.scrollTo(0, 400));
+      return (await at()) > 200;
+    }, 'the page of the run to be scrolled');
+    await page.waitForTimeout(400);
+    await page.locator('.ecfEntries').getByText('Features').click();
+    await row.click();
+    await page.locator('[id$="--openRun"]').click();
+    await runs.waitFor();
+    await until(async () => (await at()) < 50, 'the page of the run to begin at its top');
     await context.close();
   });
 

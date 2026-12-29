@@ -106,17 +106,20 @@ export class AgentFailure extends Error {
   readonly usage?: TokenUsage;
   readonly cost?: number;
   readonly model?: string;
+  /** For a declined task: the category the model gave for it, where it gave one. */
+  readonly category?: string;
 
   constructor(
     kind: AgentFailureKind,
     message: string,
-    spent: { usage?: TokenUsage; cost?: number; model?: string } = {},
+    spent: { usage?: TokenUsage; cost?: number; model?: string; category?: string } = {},
   ) {
     super(message);
     this.kind = kind;
     if (spent.usage) this.usage = spent.usage;
     if (spent.cost !== undefined) this.cost = spent.cost;
     if (spent.model !== undefined) this.model = spent.model;
+    if (spent.category !== undefined) this.category = spent.category;
   }
 }
 

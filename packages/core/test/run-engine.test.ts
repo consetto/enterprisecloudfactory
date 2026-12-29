@@ -216,13 +216,34 @@ describe('a run', () => {
 
   it('stops when the stage is rejected and its gate says stop', () => {
     const run = atFirstGate();
-    run.decision('rejected', 'decided in Cloud ALM');
+    run.decision('rejected', 'ben');
     expect(run.status).toBe('stopped');
     expect(run.state.end).toEqual({
       reason: 'rejected',
-      detail: 'Rejected by decided in Cloud ALM.',
+      detail: 'Rejected by ben.',
     });
     expect(run.whats().slice(-3)).toEqual(['gate.decided', 'stage.rejected', 'run.ended']);
+  });
+
+  it('says what happened in the words of the decision, where that names no person', () => {
+    const run = atFirstGate();
+    run.send({
+      type: 'decision',
+      stage: run.state.stage,
+      round: 1,
+      outcome: 'rejected',
+      by: 'closed without a merge',
+      why: 'The pull request was closed without a merge.',
+      channel: 'test',
+    });
+    expect(run.state.end).toEqual({
+      reason: 'rejected',
+      detail: 'The pull request was closed without a merge.',
+    });
+    expect(run.history.find((entry) => entry.what === 'stage.rejected')?.details).toEqual({
+      why: 'The pull request was closed without a merge.',
+      next: 'stop',
+    });
   });
 
   describe('and the accountable person (RUN-11, GOV-04)', () => {
@@ -440,11 +461,11 @@ describe('a run', () => {
 
     it('still stops for a rejection that ends the matter', () => {
       const run = atDesignGate(reworking);
-      run.decision('rejected', 'closed without a merge');
+      run.decision('rejected', 'ben');
       expect(run.status).toBe('stopped');
       expect(run.state.end).toEqual({
         reason: 'rejected',
-        detail: 'Rejected by closed without a merge.',
+        detail: 'Rejected by ben.',
       });
     });
 

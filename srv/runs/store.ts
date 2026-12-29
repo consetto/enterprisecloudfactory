@@ -46,6 +46,8 @@ const TRANSITIONS = 'ecf.WorkItemTransitions';
 
 /** How a decision is attributed when it was read from Cloud ALM, which names no person (GOV-11). */
 export const DECIDED_IN_CLOUD_ALM = 'decided in Cloud ALM';
+/** What a run that was rejected there says: the sentence, without a person. */
+export const REJECTED_IN_CLOUD_ALM = 'Rejected in Cloud ALM.';
 
 /** Who made something happen in a run. */
 export interface Actor {
@@ -247,6 +249,7 @@ async function decisionAlreadyTaken(
       round,
       outcome,
       by: DECIDED_IN_CLOUD_ALM,
+      ...(outcome === 'rejected' ? { why: REJECTED_IN_CLOUD_ALM } : {}),
       channel: 'cloud-alm',
     },
     actor: ENGINE,

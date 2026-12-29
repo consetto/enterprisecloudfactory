@@ -338,6 +338,20 @@ describe('a person in place of the AI review, as it is shown in the pull request
     expect(REVIEW_BY_PERSON_TITLE).toBe('Not reviewed by AI: a person continued the run');
   });
 
+  it('names the category the model gave for declining, where it gave one', () => {
+    expect(
+      renderReviewByPerson({
+        agent: { product: 'Claude' },
+        category: 'cyber',
+        commit: 'c0ffee1234567890',
+        by: 'rita',
+        note: 'Read all three classes.',
+      }),
+    ).toContain(
+      'declined to review this change (category given by the model: cyber). This is no judgement of the change.',
+    );
+  });
+
   it('quotes the note as plain text: no markup, no mention, no link, and no way out of the quote', () => {
     const hostile = renderReviewByPerson({
       agent: { product: 'Claude' },

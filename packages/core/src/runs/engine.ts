@@ -173,6 +173,11 @@ export type RunEvent =
        */
       readonly asks?: 'changes';
       readonly by: string;
+      /**
+       * What happened, as a sentence, where the channel names no person who rejected: a pull
+       * request that was closed, a status in Cloud ALM.
+       */
+      readonly why?: string;
       readonly channel: string;
     } & AtStage)
   | ({ readonly type: 'gate-overdue' } & AtStage)
@@ -669,7 +674,7 @@ export function decide(template: Template, state: RunState, event: RunEvent): De
       move.state = { ...move.state, waiting: null, overdue: false };
       if (event.outcome === 'approved') move.state = { ...move.state, phase: 'leave' };
       else if (asked) move.reject(`${event.by} asked for changes.`, 'changes');
-      else move.reject(`Rejected by ${event.by}.`);
+      else move.reject(event.why ?? `Rejected by ${event.by}.`);
       move.advance();
       return done();
     }

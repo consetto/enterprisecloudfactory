@@ -428,7 +428,7 @@ describe('an approval in Cloud ALM (D35, CALM-13)', () => {
     const run = await runIn(item, 'stopped');
     expect(run).toMatchObject({
       endReason: 'rejected',
-      endDetail: 'Rejected by decided in Cloud ALM.',
+      endDetail: 'Rejected in Cloud ALM.',
     });
   });
 

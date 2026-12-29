@@ -493,8 +493,15 @@ export class ClaudeAgent implements AgentPort {
       total.cost += spent.cost;
       total.model = reply.model;
     };
-    const failure = (kind: ConstructorParameters<typeof AgentFailure>[0], message: string) =>
-      new AgentFailure(kind, message, total.usage.inputTokens > 0 ? total : {});
+    const failure = (
+      kind: ConstructorParameters<typeof AgentFailure>[0],
+      message: string,
+      category?: string,
+    ) =>
+      new AgentFailure(kind, message, {
+        ...(total.usage.inputTokens > 0 ? total : {}),
+        ...(category === undefined ? {} : { category }),
+      });
     // The least that stays for the final answer while the model looks things up.
     const reserve = Math.min(
       this.maxAnswerTokens,
@@ -625,10 +632,11 @@ export class ClaudeAgent implements AgentPort {
       add(reply);
 
       if (reply.stop_reason === 'refusal') {
-        const category = reply.stop_details?.category;
+        const category = reply.stop_details?.category?.slice(0, 60) || undefined;
         throw failure(
           'declined',
           `The model declined the task${category ? ` (${category})` : ''}${this.fallbacks.length > 0 ? ', and so did every model it was passed on to' : ''}.`,
+          category,
         );
       }
 

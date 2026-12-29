@@ -32,6 +32,8 @@ export interface ReviewByPersonRecord {
     readonly attempt: number;
     readonly product: string;
     readonly model: string;
+    /** The category the model gave for declining, where it gave one. */
+    readonly category?: string;
   };
   /** For a code review: the pull request, and the commit it pointed to when the run went on. */
   readonly repository?: string;

@@ -258,6 +258,14 @@ describe('a run as the views read it', () => {
       second.item.displayId,
     ]);
     expect(await rows(`$search="${firstTitle}"`)).toContain(first.item.displayId);
+    // Every word is looked for, in any order and in any column; a phrase as it is written.
+    const find = (text: string) => rows(`$search=${encodeURIComponent(text)}`);
+    const [firstId, secondId] = [first.item.displayId, second.item.displayId];
+    expect(await find('amount')).toEqual(expect.arrayContaining([firstId, secondId]));
+    expect(await find('amount nowhere')).toEqual([]);
+    expect(await find(`AMOUNT ${firstId} net`)).toEqual([firstId]);
+    expect(await find(`${firstId} ${secondId}`)).toEqual([]);
+    expect(await find('"amount net"')).toEqual([]);
     const mine = `ID eq ${first.run.ID} or ID eq ${second.run.ID}`;
     const sorted = async (direction: string) => rows(`$filter=${mine}&$orderby=title ${direction}`);
     expect(await sorted('asc')).toEqual(
@@ -746,11 +754,13 @@ describe('features and pull requests as the UI shows them', () => {
         await GET(`${RUNS}/Features?$select=ID&$filter=ecfActivity eq true`, inProject)
       ).data.value as { ID: string }[];
       expect(found.map((row) => row.ID)).toEqual([id]);
-      // The page of the feature keeps to the runs that work for it: the check has its own place.
+      // The page of the feature says of it what the list says, and leads to the same run.
       const page = JSON.parse(
         (await GET(`${RUNS}/Features('${id}')/page()`, as('viewer'))).data.value,
       );
-      expect(page.standing?.run ?? null).toBeNull();
+      expect(page.standing).toMatchObject({ run: check, statusText: 'Done', ended: true });
+      // Its check is no run that works for the feature.
+      expect(page.runs).toEqual([]);
     } finally {
       await sql(`DELETE FROM ecf_Runs WHERE ID = '${check}'`);
     }

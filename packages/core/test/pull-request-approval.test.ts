@@ -185,6 +185,7 @@ describe('a pull request at a gate', () => {
       by: 'merged into another branch',
       revision: HEAD,
       reason: 'The pull request was merged into scratch, not into main, the branch of the project.',
+      unnamed: true,
     });
     expect(judgePullRequest({ ...input, pull: pull('merged'), target: 'main' }).outcome).toBe(
       'approved',
@@ -370,6 +371,7 @@ describe('a pull request at a gate', () => {
       by: CLOSED_WITHOUT_MERGE,
       revision: HEAD,
       reason: 'The pull request was closed without a merge.',
+      unnamed: true,
     });
     // Closed after changes were asked for: the matter is ended, nothing is reworked.
     expect(judge('closed', [review('2', 'changes-requested')])).toEqual({
@@ -377,6 +379,7 @@ describe('a pull request at a gate', () => {
       by: CLOSED_WITHOUT_MERGE,
       revision: HEAD,
       reason: 'The pull request was closed without a merge.',
+      unnamed: true,
     });
   });
 });
