@@ -52,8 +52,8 @@
       "cacheControl": "no-cache, no-store, must-revalidate"
     },
     {
-      "source": "^/ui/index\\.html$",
-      "target": "/ecfui/index.html",
+      "source": "^/ui/(?:index\\.html)?(\\?.*)?$",
+      "target": "/ecfui/index.html$1",
       "service": "html5-apps-repo-rt",
       "authenticationType": "xsuaa",
       "cacheControl": "no-cache, no-store, must-revalidate"

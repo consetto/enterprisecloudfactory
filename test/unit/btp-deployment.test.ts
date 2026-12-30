@@ -112,7 +112,7 @@ describe('the application router on BTP (architecture, sections 5.1 and 8.1)', (
     // The page a browser kept is shown without a sign-in, and then has nothing to show.
     const none = 'no-cache, no-store, must-revalidate';
     expect(routeFor('/ui/index.html')).toMatchObject({
-      target: '/ecfui/index.html',
+      target: '/ecfui/index.html$1',
       authenticationType: 'xsuaa',
       cacheControl: none,
     });
@@ -138,11 +138,22 @@ describe('the application router on BTP (architecture, sections 5.1 and 8.1)', (
       target: `/${name}/$1`,
       authenticationType: 'xsuaa',
     });
-    expect(routeFor('/ui/index.html')).toMatchObject({
-      service: 'html5-apps-repo-rt',
-      target: `/${name}/index.html`,
-      authenticationType: 'xsuaa',
-    });
+    // The repository knows files only: the address without a file has to name the page. The router
+    // rewrites an address, with its parameters, in this way.
+    const fileFor = (address: string) => {
+      const route = routeFor(address);
+      expect(route, address).toMatchObject({
+        service: 'html5-apps-repo-rt',
+        authenticationType: 'xsuaa',
+      });
+      return address.replace(new RegExp(route?.source ?? ''), route?.target ?? '');
+    };
+    expect(fileFor('/ui/')).toBe(`/${name}/index.html`);
+    expect(fileFor('/ui/index.html')).toBe(`/${name}/index.html`);
+    expect(fileFor('/ui/?sap-language=EN')).toBe(`/${name}/index.html?sap-language=EN`);
+    expect(fileFor('/ui/index.html?a=1')).toBe(`/${name}/index.html?a=1`);
+    expect(fileFor('/ui/css/style.css')).toBe(`/${name}/css/style.css`);
+    expect(fileFor('/ui/ext/index.html.js')).toBe(`/${name}/ext/index.html.js`);
     // Nothing else reaches the backend: not its health check, not what it serves in development.
     for (const address of ['/health', '/ready', '/', '/odata']) {
       expect(routeFor(address)?.destination, address).toBeUndefined();
