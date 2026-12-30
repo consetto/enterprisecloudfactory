@@ -482,8 +482,8 @@ export async function runStep(executionId: string): Promise<void> {
 }
 
 /**
- * Starts again the steps that failed because a system admin had stopped all agent steps, once
- * agent steps are allowed again. Each run is retried in a transaction of its own, and looked at
+ * Starts again the steps that failed because a system admin had stopped all agent steps, also
+ * those whose agent was at work then, once agent steps are allowed again. Each run is retried in a transaction of its own, and looked at
  * again under its lock: a run a person has retried or cancelled meanwhile is left alone. A run
  * that is paused is not retried; it shows the failure when it is resumed.
  *

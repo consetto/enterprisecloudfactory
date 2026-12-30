@@ -63,6 +63,7 @@ interface Run {
   status: string;
   detail: string | null;
   costSpent: number | null;
+  costText: string | null;
   costLimitNow: number | null;
   canRaiseCost: boolean | null;
 }
@@ -82,10 +83,10 @@ const refused = async (request: Promise<unknown>) => {
 };
 
 /** Notes that a call of an agent cost something, as an executor does after its call. */
-const spend = (run: string, step: string, cost: number) =>
+const spend = (run: string, step: string, cost: number, outcome = 'answered') =>
   sql(
     `INSERT INTO ecf_AgentInvocations (ID, run_ID, stage, round, step, attempt, product, model, endpoint, instructionsHash, inputsHash, inputs, outcome, cost, costLimit, startedAt, endedAt)
-     VALUES (gen_random_uuid(), '${run}', 'review', 1, '${step}', 1, 'Claude', 'claude-opus-5-5', 'https://api.anthropic.com', 'x', 'x', 'sections', 'answered', ${cost}, 2, now(), now())`,
+     VALUES (gen_random_uuid(), '${run}', 'review', 1, '${step}', 1, 'Claude', 'claude-opus-5-5', 'https://api.anthropic.com', 'x', 'x', 'sections', '${outcome}', ${cost}, 2, now(), now())`,
   );
 
 let counter = 0;
@@ -148,8 +149,24 @@ describe('what a whole run may cost', () => {
     expect(shown.detail).toBe(
       'The run has cost 1.50 US dollars and may cost 3.00. Step "second" may cost 2.00 more, which does not fit. A process admin can raise the limit of this run; the step can be retried then.',
     );
-    expect(shown).toMatchObject({ costSpent: 1.5, costLimitNow: 3, canRaiseCost: false });
+    expect(shown).toMatchObject({
+      costSpent: 1.5,
+      costText: '1.50',
+      costLimitNow: 3,
+      canRaiseCost: false,
+    });
     expect((await read(run.ID, 'process-admin')).canRaiseCost).toBe(true);
+    // A job that did not say what it cost counts with its limit, and the run says "at most".
+    await spend(run.ID, 'first', 2, 'no-answer');
+    expect(await read(run.ID, 'viewer')).toMatchObject({
+      costSpent: 3.5,
+      costText: 'at most 3.50 (1.50 reported)',
+    });
+    const reckoned = await refused(POST(`${RUNS}/Runs(${run.ID})/retry`, {}, as('developer')));
+    expect(reckoned.message).toContain('The run has cost at most 3.50 US dollars');
+    await sql(
+      `DELETE FROM ecf_AgentInvocations WHERE run_ID = '${run.ID}' AND outcome = 'no-answer'`,
+    );
     // Retrying alone changes nothing: the retry is refused with the same reason, uses up no
     // attempt, and no agent ran.
     expect(await refused(POST(`${RUNS}/Runs(${run.ID})/retry`, {}, as('developer')))).toEqual({

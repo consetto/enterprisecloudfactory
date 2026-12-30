@@ -6,7 +6,7 @@
  */
 import { ROLE_NAMES } from '@ecf/core';
 import cds from '@sap/cds';
-import { costLimitOf, costOfRuns } from '../runs/cost.ts';
+import { costLimitOf, costOfRuns, costText } from '../runs/cost.ts';
 import { reviewToContinue } from '../runs/without-review.ts';
 import { templateOfRevision } from '../templates/templates.ts';
 import { inProject, inProjects, projectScope, refuseFiltersBy, type Token } from './settings.ts';
@@ -30,6 +30,7 @@ const FILLED = [
   'canName',
   'hasChange',
   'costSpent',
+  'costText',
   'costLimitNow',
   'canRaiseCost',
   'canContinueWithoutReview',
@@ -409,7 +410,9 @@ export function registerRunViews(service: cds.ApplicationService): void {
         // A run whose template version cannot be read is shown without a limit.
         limit = undefined;
       }
-      one.costSpent = (await costOfRuns([one.ID as string])).get(one.ID as string) ?? 0;
+      const spent = (await costOfRuns([one.ID as string])).get(one.ID as string);
+      one.costSpent = spent?.cost ?? 0;
+      one.costText = costText(spent ?? { cost: 0, assumed: 0 });
       one.costLimitNow = limit ?? null;
       one.canRaiseCost =
         req.user.is('ProcessAdmin') && limit !== undefined && !ENDED.includes(one.status ?? '');

@@ -46,16 +46,49 @@ export function costLimitOf(
   return template.limits?.cost ?? installationCostLimit();
 }
 
+/** What a run has cost so far, in US dollars. */
+export interface Spent {
+  /** All of it, as it counts against the limit of the run. */
+  readonly cost: number;
+  /**
+   * What of it is not known but reckoned: a job of an agent that ended without a result does
+   * not say what it cost, and counts with its limit.
+   */
+  readonly assumed: number;
+}
+const NOTHING: Spent = { cost: 0, assumed: 0 };
+
 /** What the calls of agents of some runs have cost so far, by run. */
-export async function costOfRuns(runs: readonly string[]): Promise<Map<string, number>> {
-  const spent = new Map<string, number>(runs.map((run) => [run, 0]));
+export async function costOfRuns(runs: readonly string[]): Promise<Map<string, Spent>> {
+  const spent = new Map<string, Spent>(runs.map((run) => [run, NOTHING]));
   if (runs.length === 0) return spent;
   const rows = (await cds.ql.SELECT.from(INVOCATIONS)
-    .columns('run_ID', 'sum(cost) as cost')
+    .columns(
+      'run_ID',
+      'sum(cost) as cost',
+      `sum(case when outcome = 'no-answer' and inputTokens is null then cost else 0 end) as assumed`,
+    )
     .where({ run_ID: { in: [...runs] } })
-    .groupBy('run_ID')) as { run_ID: string; cost: number | string | null }[];
-  for (const row of rows) spent.set(row.run_ID, Number(row.cost ?? 0));
+    .groupBy('run_ID')) as {
+    run_ID: string;
+    cost: number | string | null;
+    assumed: number | string | null;
+  }[];
+  for (const row of rows) {
+    spent.set(row.run_ID, { cost: Number(row.cost ?? 0), assumed: Number(row.assumed ?? 0) });
+  }
   return spent;
+}
+
+/** What a run has cost, in words: `0.90`, or `at most 5.90` where a part of it is reckoned. */
+const amountOf = ({ cost, assumed }: Spent) =>
+  assumed > 0 ? `at most ${dollars(cost)}` : dollars(cost);
+
+/** The same as the page of a run says it, with what the agents reported themselves. */
+export function costText(spent: Spent): string {
+  return spent.assumed > 0
+    ? `${amountOf(spent)} (${dollars(spent.cost - spent.assumed)} reported)`
+    : amountOf(spent);
 }
 
 const dollars = (amount: number) => amount.toFixed(2);
@@ -71,11 +104,11 @@ export async function refusedForCost(
   if (step.type !== 'agent') return undefined;
   const limit = costLimitOf(run.costLimit, template);
   if (limit === undefined) return undefined;
-  const spent = (await cds.tx(() => costOfRuns([run.ID]))).get(run.ID) ?? 0;
+  const spent = (await cds.tx(() => costOfRuns([run.ID]))).get(run.ID) ?? NOTHING;
   const next = step.limits?.cost ?? 0;
   // A hundredth of a cent of room: sums of decimals are not compared to the last digit.
-  if (spent + next <= limit + 0.0001) return undefined;
-  return `The run has cost ${dollars(spent)} US dollars and may cost ${dollars(limit)}. Step "${step.id}" may cost ${dollars(next)} more, which does not fit. A process admin can raise the limit of this run; the step can be retried then.`;
+  if (spent.cost + next <= limit + 0.0001) return undefined;
+  return `The run has cost ${amountOf(spent)} US dollars and may cost ${dollars(limit)}. Step "${step.id}" may cost ${dollars(next)} more, which does not fit. A process admin can raise the limit of this run; the step can be retried then.`;
 }
 
 /** A request that cannot be carried out as asked; `status` is the HTTP status it deserves. */
@@ -120,7 +153,7 @@ export async function raiseCostLimit(runId: string, limit: number, by: string): 
         `The run may cost ${dollars(before)} US dollars already. A limit is raised, not lowered.`,
       );
     }
-    const spent = (await costOfRuns([runId])).get(runId) ?? 0;
+    const spent = (await costOfRuns([runId])).get(runId)?.cost ?? 0;
     await UPDATE.entity(RUNS)
       .set({ costLimit: Math.round(limit * 100) / 100 })
       .where({ ID: runId });

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { WorkItem } from '@ecf/core';
 import { decodeTask, RESULT_SCHEMA } from '@ecf/step-runner';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { AGENT_ENDED_REASON } from '../../srv/agents/settings.ts';
 import { CheckSteps } from '../../srv/checks/checks.ts';
 import { OfflineCheckExecutor } from '../../srv/checks/offline-check.ts';
 import { readPullRequests } from '../../srv/git/pull-requests.ts';
@@ -1154,8 +1155,65 @@ describe('what a job costs that returns nothing ECF takes', () => {
     // The run shows it as spent, so that retries do not pass its limit unseen.
     const shown = (await GET(`${RUNS}/Runs(${run.ID})`, as('viewer'))).data as {
       costSpent: number;
+      costText: string;
     };
     expect(Number(shown.costSpent)).toBe(2);
+    // And says that this is the most it can have cost, not what it cost.
+    expect(shown.costText).toBe('at most 2.00 (0.00 reported)');
+  });
+
+  describe('when a system admin stops all agents while it works (AI-11)', () => {
+    const attemptsOf = (id: string) =>
+      rows(
+        `SELECT attempt, state, reason FROM ecf_StepExecutions WHERE run_ID = '${id}' AND step = 'generate' ORDER BY attempt`,
+      );
+    const jobsOf = (id: string) =>
+      rows(`SELECT attempt, state FROM ecf_RunnerJobs WHERE run_ID = '${id}' ORDER BY attempt`);
+    const twoJobs = (id: string) =>
+      until(async () => {
+        const all = await jobsOf(id);
+        return all.length === 2 && all[1]?.state === 'started' && all;
+      }, 'a second job of the agent');
+
+    it('says so, and starts the step again by itself when agents are allowed', async () => {
+      const { run, job, item } = await started();
+      try {
+        await POST(`${ADMIN}/stopAgents`, {}, as('system-admin'));
+        expect(git.cancelled).toContain(job.pipelinerun);
+        expect(await readRunnerJobs(git)).toMatchObject({ failed: 1 });
+        await runOf(item, 'failed');
+        const [ended] = await attemptsOf(run.ID);
+        expect(ended?.state).toBe('failed');
+        expect(ended?.reason).toContain(AGENT_ENDED_REASON);
+        expect(ended?.reason).toContain(' See ');
+        // Nothing starts while the switch is set.
+        expect(await jobsOf(run.ID)).toHaveLength(1);
+      } finally {
+        await POST(`${ADMIN}/allowAgents`, {}, as('system-admin'));
+      }
+      expect(await twoJobs(run.ID)).toMatchObject([{ state: 'failed' }, { state: 'started' }]);
+    });
+
+    it('starts it again also when agents were allowed before the end of the job was read', async () => {
+      const { run } = await started();
+      await POST(`${ADMIN}/stopAgents`, {}, as('system-admin'));
+      await POST(`${ADMIN}/allowAgents`, {}, as('system-admin'));
+      expect(await jobsOf(run.ID)).toHaveLength(1);
+      expect(await readRunnerJobs(git)).toMatchObject({ failed: 1 });
+      await twoJobs(run.ID);
+    });
+
+    it('takes the result of an agent that had finished before', async () => {
+      const { run, job } = await started();
+      git.finish(job.pipelinerun as string, { 'result.json': resultOf(job.pipelinerun as string) });
+      try {
+        await POST(`${ADMIN}/stopAgents`, {}, as('system-admin'));
+        expect(await readRunnerJobs(git)).toMatchObject({ taken: 1 });
+        expect(await attemptsOf(run.ID)).toMatchObject([{ state: 'succeeded' }]);
+      } finally {
+        await POST(`${ADMIN}/allowAgents`, {}, as('system-admin'));
+      }
+    });
   });
 
   it('has the job of a cancelled run ended at the provider, and reckons it at its limit', async () => {

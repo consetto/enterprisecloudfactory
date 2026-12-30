@@ -813,6 +813,8 @@ entity RunnerJobs {
       model       : String(100) not null;
       costLimit   : Decimal(12, 6) not null;
       note        : String(1000);
+      /** When ECF asked the provider to end the job because a system admin stopped all agents. */
+      stoppedAt   : Timestamp;
 }
 
 /**

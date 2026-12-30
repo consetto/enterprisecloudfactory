@@ -66,6 +66,7 @@ import { type DocumentRead, knowledgeDocuments } from '../agents/knowledge.ts';
 import { cutText, KeptUnreadable, parseKept } from '../agents/material.ts';
 import { changeRequestOf, type RemarkLimits, remarksOf, remarksText } from '../agents/remarks.ts';
 import { reviewedByPerson } from '../agents/review-by-person.ts';
+import { AGENT_ENDED_REASON, agentsStopped } from '../agents/settings.ts';
 import { recordAuditEvent } from '../audit/audit-store.ts';
 import {
   OFFLINE_CHECK,
@@ -77,7 +78,7 @@ import { mappedFolders } from '../git/folders.ts';
 import { commitOnBranch, ownBranch, pullRequestOfRun } from '../git/own-changes.ts';
 import { asksToWait } from '../git/repositories.ts';
 import { gitProvider, workItemPort } from '../ports.ts';
-import { reportStepResult, stepWaits } from '../runs/steps.ts';
+import { reportStepResult, retryStoppedSteps, stepWaits } from '../runs/steps.ts';
 import { renderSystemCheck, type SystemCheckRecord } from '../systems/system-check.ts';
 import { templateOfRevision } from '../templates/templates.ts';
 import { linkToFeatureOfRun } from '../workitems/feature.ts';
@@ -844,6 +845,15 @@ export async function readRunnerJobs(
   return result;
 }
 
+/** Whether ECF asked for the end of a job because a system admin stopped all agents. */
+async function endedByTheSwitch(stepKey: string): Promise<boolean> {
+  // Read anew: the switch may have been set while the job was being read.
+  const row = (await cds.tx(() =>
+    cds.ql.SELECT.one.from(JOBS).columns('stoppedAt').where({ stepKey }),
+  )) as { stoppedAt: string | null } | undefined;
+  return row?.stoppedAt != null;
+}
+
 async function takeJob(
   provider: GitProviderPort,
   settings: RunnerSettings,
@@ -1038,6 +1048,13 @@ async function takeJob(
   }
   const bytes = files?.get(RESULT_FILE);
   if (!bytes) {
+    if (run.conclusion === 'cancelled' && (await endedByTheSwitch(job.stepKey))) {
+      const outcome = await unread(`${AGENT_ENDED_REASON}${where}`);
+      // Agents may be allowed again before the end of the job is read: the steps that waited
+      // were started then, and nobody would start this one.
+      if (outcome === 'failed' && !(await agentsStopped())) await retryStoppedSteps();
+      return outcome;
+    }
     return unread(
       `The job ended as ${run.conclusion ?? 'unknown'} without a result: ${job.kind === 'unit-tests' ? 'the tests were not started' : 'the agent was not started'}, or the job broke off.${where}`,
     );
@@ -1382,9 +1399,9 @@ async function runWords(runId: string): Promise<{
 /**
  * Asks the git provider to end the jobs in which agents are at work now: for the switch that
  * stops all agents (AI-11). A job that works on would spend up to its limit while the switch
- * says that nothing runs. The reading of the jobs finds each one ended and fails its step,
- * which whoever steers the run retries when agents are allowed again. Jobs of the unit tests
- * hold no agent and run on.
+ * says that nothing runs. The reading of the jobs finds each one ended and fails its step with
+ * the switch as its reason, and ECF starts the step again when agents are allowed. Jobs of the
+ * unit tests hold no agent and run on.
  *
  * @returns How many jobs the provider was asked to end, and for how many that failed.
  */
@@ -1401,6 +1418,12 @@ export async function cancelAgentJobs(
   for (const job of open) {
     if (job.pipelineRun === null) continue;
     try {
+      // Noted before the provider is asked: the job may be read as ended a moment after.
+      await cds.tx(() =>
+        cds.ql.UPDATE.entity(JOBS)
+          .set({ stoppedAt: new Date().toISOString() })
+          .where({ stepKey: job.stepKey }),
+      );
       if (await provider.repository(job.repository).cancelPipelineRun(job.pipelineRun)) asked += 1;
     } catch (error) {
       failed += 1;

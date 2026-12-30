@@ -17,7 +17,13 @@ const STOPPED = 'A system admin has stopped all agent steps.';
  */
 export const AGENTS_STOPPED_REASON = `${STOPPED} The step starts again by itself when a system admin allows agent steps.`;
 
-/** Whether a step failed because the switch was set, also one that failed before the reason said more. */
+/** The same for a step whose agent was at work in a job when the switch was set. */
+export const AGENT_ENDED_REASON = `${STOPPED} The job the agent worked in was ended without a result. The step starts again by itself when a system admin allows agent steps.`;
+
+/**
+ * Whether a step failed because the switch was set: one that was kept from starting, or one
+ * whose job was ended.
+ */
 export function stoppedForAgents(reason: string | undefined): boolean {
   return reason?.startsWith(STOPPED) === true;
 }
@@ -31,7 +37,8 @@ export async function agentsStopped(): Promise<boolean> {
 }
 
 /**
- * Stops or allows agent steps, and records who did it. Running steps finish; no new one starts.
+ * Stops or allows agent steps, and records who did it. No new step starts; the jobs in which
+ * agents work are ended by `cancelAgentJobs` in `srv/runner/generation.ts`.
  *
  * @returns Whether the setting changed.
  */

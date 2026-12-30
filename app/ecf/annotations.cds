@@ -67,7 +67,8 @@ annotate RunService.Runs with {
   canAttach   @UI.Hidden;
   canName     @UI.Hidden;
   hasChange   @UI.Hidden;
-  costSpent    @title: 'Cost of its agents so far, in US dollars';
+  costSpent    @UI.Hidden;
+  costText     @title: 'Cost of its agents so far, in US dollars';
   costLimitNow @title: 'Most the run may cost, in US dollars';
   costLimit    @UI.Hidden;
   canRaiseCost @UI.Hidden;
@@ -89,6 +90,7 @@ annotate RunService.Runs with @(
     canName,
     hasChange,
     costSpent,
+    costText,
     costLimitNow,
     canRaiseCost,
     canContinueWithoutReview
@@ -107,6 +109,7 @@ annotate RunService.Runs with @(
     canName,
     hasChange,
     costSpent,
+    costText,
     costLimitNow,
     canRaiseCost,
     canContinueWithoutReview
@@ -306,7 +309,7 @@ annotate RunService.Runs with @(
     {Value: startedBy},
     {Value: endedAt},
     {Value: endReason},
-    {Value: costSpent},
+    {Value: costText},
     {Value: costLimitNow}
   ]},
   UI.FieldGroup #Links             : {Data: [
@@ -804,6 +807,7 @@ annotate RunService.RunnerJobs with {
   stateText   @UI.Hidden;
   branch      @title: 'Branch';
   pipelineRun @title: 'Run of the pipeline';
+  stoppedAt   @title: 'Ended by the switch for all agents';
   commit      @title: 'Commit by ECF';
   startedAt   @title: 'Started';
   endedAt     @title: 'Ended';

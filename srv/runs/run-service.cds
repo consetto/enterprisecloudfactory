@@ -107,6 +107,11 @@ service RunService {
       virtual null                      as hasChange   : Boolean,
       /** What the calls of agents of the run have cost so far, in US dollars. Read with one run. */
       virtual null                      as costSpent   : Decimal(12, 2),
+      /**
+       * The same in words, as the page of the run shows it: "at most" where a job of an agent
+       * did not say what it cost and counts with its limit.
+       */
+      virtual null                      as costText    : String(60),
       /** What the run may cost: set for it, or from its template, or from the installation. */
       virtual null                      as costLimitNow : Decimal(12, 2),
       virtual null                      as canRaiseCost : Boolean,
