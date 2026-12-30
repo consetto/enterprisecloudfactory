@@ -1,5 +1,4 @@
 import History from 'sap/ui/core/routing/History';
-import nav from './nav';
 
 /**
  * Whether a person opened a page or went back to it. The framework keeps every page and shows
@@ -29,8 +28,7 @@ export default {
       last = now;
       if (!here()) return;
       const direction = History.getInstance().getDirection() as string;
-      const returned = direction === 'Backwards' || direction === 'Forwards';
-      if (returned && !nav.opens(now)) return;
+      if (direction === 'Backwards' || direction === 'Forwards') return;
       // The address changes before the page is shown, and what is hidden does not scroll.
       const look = (left: number): void => {
         if (shownNow() !== now) return;

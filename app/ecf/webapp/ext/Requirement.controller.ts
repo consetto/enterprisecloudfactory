@@ -154,7 +154,7 @@ export default class RequirementController extends PageController {
   }
 
   onBack(): void {
-    nav.back();
+    nav.back('/Requirements');
   }
 
   /** A link to another page of the application. */

@@ -235,7 +235,7 @@ export default class FeatureController extends PageController {
   }
 
   onBack(): void {
-    nav.back();
+    nav.back('/Features');
   }
 
   /** A link to another page of the application. */

@@ -128,7 +128,8 @@ export default class ChangeController extends PageController {
   }
 
   onBack(): void {
-    nav.back();
+    const run = this.runOfAddress();
+    nav.back(run ? `/Runs(${run.id})` : '/Runs');
   }
 
   /** The run and the place the address names: `#/Runs(<id>)/change?path=…&line=…`. */

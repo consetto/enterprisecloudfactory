@@ -1440,11 +1440,10 @@ describe('the UI of ECF in a browser', () => {
     await shown.waitFor();
     await until(async () => (await position()) === 0, 'the page to begin at its top');
 
-    // Back and forward with the browser: where the person was. The framework keeps one entry of
-    // the history for all pages below the home page, so the way back leads there.
+    // Back and forward with the browser: where the person was.
     await scrollDown();
     await page.goBack();
-    await page.waitForURL(/\/ui\/(#\/?)?$/);
+    await page.waitForURL(/#\/?Features($|\?)/);
     await shown.waitFor({ state: 'hidden' });
     await page.goForward();
     await page.waitForURL(/Features\(/);
@@ -1467,6 +1466,104 @@ describe('the UI of ECF in a browser', () => {
     await page.locator('[id$="--openRun"]').click();
     await runs.waitFor();
     await until(async () => (await at()) < 50, 'the page of the run to begin at its top');
+    await context.close();
+  });
+
+  it('goes back through the pages a person visited, with the browser and with the arrow of a page', async () => {
+    const { context, page } = await signedIn('viewer');
+    const at = (address: RegExp) => page.waitForURL((url) => address.test(url.hash));
+    const menu = (text: string) =>
+      page.locator('.ecfEntries').getByText(text, { exact: true }).click();
+    // A row with something in it: a list the framework left without its data has none.
+    const row = page.locator('tr.sapMListTblRow:visible').filter({ hasText: /\w/ });
+    // Shown, not only in the address: a step back within milliseconds of a step the framework
+    // does not follow, and no person takes it.
+    const runShown = page.locator('[id$="--fe::ObjectPage-opwrapper"]');
+    const openRun = page.locator('[id$="--openRun"]');
+    const arrow = page.locator('.sapMNavBackBtn:visible, button[title="Back"]:visible');
+    const FEATURES = /^#\/?Features($|\?)/;
+    const FEATURE = /^#\/?Features\([^)]*\)/;
+    const RUN = /^#\/?Runs\([^)]*\)/;
+    const RUNS_LIST = /^#\/?Runs($|\?)/;
+    const REQUIREMENTS = /^#\/?Requirements($|\?)/;
+
+    await page.goto(`${base}/ui/`);
+    await menu('Features');
+    await row.getByText('Net amounts').first().click();
+    await at(FEATURE);
+    await openRun.click();
+    await at(RUN);
+    await runShown.waitFor();
+    await menu('Requirements');
+    await at(REQUIREMENTS);
+    await row.first().waitFor();
+    await menu('Runs');
+    await at(RUNS_LIST);
+    await row.first().waitFor();
+
+    // Back the whole way, and every list has its rows.
+    await page.goBack();
+    await at(REQUIREMENTS);
+    await row.first().waitFor();
+    await page.goBack();
+    await at(RUN);
+    await page.goBack();
+    await at(FEATURE);
+    await openRun.waitFor();
+    await page.goBack();
+    await at(FEATURES);
+    await row.first().waitFor();
+    await page.goBack();
+    await at(/^(#\/?)?$/);
+    await page.goForward();
+    await at(FEATURES);
+    await page.goForward();
+    await at(FEATURE);
+
+    // On from there: what was ahead is gone, and the arrow goes where the person came from.
+    await openRun.click();
+    await at(RUN);
+    await runShown.waitFor();
+    await page.goBack();
+    await at(FEATURE);
+    await arrow.first().click();
+    await at(FEATURES);
+    await row.first().waitFor();
+
+    // A filter of a list is no page of its own: one step back leaves the list.
+    await menu('Requirements');
+    await at(REQUIREMENTS);
+    await row.first().waitFor();
+    const search = page.locator('input[type="search"]:visible').first();
+    await search.fill('Net');
+    await search.press('Enter');
+    await row.first().waitFor();
+    await page.waitForTimeout(1000);
+    await page.goBack();
+    await at(FEATURES);
+    await row.first().waitFor();
+    // Also after a reload.
+    await page.reload();
+    await row.first().waitFor();
+    await page.goBack();
+    await at(/^(#\/?)?$/);
+    await context.close();
+  });
+
+  it('leads from a page opened by its address to the list above it', async () => {
+    const { context, page } = await signedIn('viewer');
+    const { workItem } = (await GET(`${RUNS}/Runs(${approval.ID})?$select=workItem`, as('viewer')))
+      .data as { workItem: string };
+    const arrow = page.locator('.sapMNavBackBtn:visible, button[title="Back"]:visible');
+    for (const [address, above] of [
+      [`Requirements('${workItem}')`, /^#\/?Requirements($|\?)/],
+      [`Runs(${approval.ID})/change`, /^#\/?Runs\([^)]*\)($|\?)/],
+    ] as const) {
+      await page.goto('about:blank');
+      await page.goto(`${base}/ui/#/${address}`);
+      await arrow.first().click();
+      await page.waitForURL((url) => above.test(url.hash));
+    }
     await context.close();
   });
 
