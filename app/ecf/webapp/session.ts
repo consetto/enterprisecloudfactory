@@ -7,6 +7,8 @@
  * a 401 loads the page again: that leads through the sign-in and back to the page the person
  * was on. A developer machine has no router; there the backend asks the browser itself.
  */
+import kept from './kept';
+
 const SCRIPT = { 'X-Requested-With': 'XMLHttpRequest' };
 const TOKEN = 'X-CSRF-Token';
 /** When the page was last loaded again for a sign-in, kept for this tab. */
@@ -63,6 +65,7 @@ async function signOut(endpoint: string, service: string): Promise<false | undef
     const next = (await answer.text()).trim();
     // The router names where to go; anything else than an address is not followed.
     if (!/^https:\/\/[^\s"'<>]+$/.test(next)) return false;
+    kept.forget();
     window.location.replace(next);
     return undefined;
   } catch {

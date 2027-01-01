@@ -497,12 +497,18 @@ export interface AccessRow {
 /** Everybody ECF knows of for a project: the team, and whom a system admin decided about. */
 export async function accessOf(projectId: string): Promise<AccessRow[]> {
   const { SELECT } = cds.ql;
-  const [team, overrides] = (await inTransaction(() =>
-    Promise.all([
-      SELECT.from(TEAM).columns('person').where({ project_ID: projectId }),
-      SELECT.from(OVERRIDES).where({ project_ID: projectId }),
-    ]),
-  )) as [{ person: string }[], { person: string; access: Access; setBy: string; setAt: string }[]];
+  // One after the other: a connection takes one query at a time (point 152).
+  const { team, overrides } = await inTransaction(async () => ({
+    team: (await SELECT.from(TEAM).columns('person').where({ project_ID: projectId })) as {
+      person: string;
+    }[],
+    overrides: (await SELECT.from(OVERRIDES).where({ project_ID: projectId })) as {
+      person: string;
+      access: Access;
+      setBy: string;
+      setAt: string;
+    }[],
+  }));
   const inTeam = new Set(team.map((row) => row.person));
   const decided = new Map(overrides.map((row) => [row.person, row]));
   return [...new Set([...inTeam, ...decided.keys()])].sort().map((person) => {

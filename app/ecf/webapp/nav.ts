@@ -12,8 +12,7 @@ import History from 'sap/ui/core/routing/History';
  * pages of different kinds have nothing to do with each other. Each took the place of the one
  * before, and "Back" led from everywhere to the home page. The framework has a switch that keeps
  * the page before (`bPreserveHistory`); it is set for every step here, also for those the
- * framework takes itself, as from a row of a list to its page. A step to the page that is shown,
- * as when a filter of a list goes into the address, still takes the place of its entry.
+ * framework takes itself, as from a row of a list to its page.
  */
 interface RouterProxy {
   navToHash(hash: string, preserveHistory?: boolean, ...more: unknown[]): Promise<boolean>;

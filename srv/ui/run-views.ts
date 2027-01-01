@@ -332,26 +332,26 @@ export function registerRunViews(service: cds.ApplicationService): void {
     if (rows.length === 0) return;
     const { SELECT } = cds.ql;
     const ids = rows.map((row) => row.ID as string);
-    const [failed, stages, links, past] = (await Promise.all([
-      SELECT.from(STEPS)
-        .columns('run_ID', 'step', 'reason')
-        .where({ run_ID: { in: ids }, state: 'failed' })
-        .orderBy('dispatchedAt desc'),
-      SELECT.from(STAGES)
-        .columns('run_ID', 'stage', 'round', 'gateDueAt')
-        .where({ run_ID: { in: ids } }),
-      SELECT.from(LINKS)
-        .columns('run_ID', 'number', 'note')
-        .where({ run_ID: { in: ids } }),
-      SELECT.from(PAST)
-        .columns('run_ID')
-        .where({ run_ID: { in: ids } }),
-    ])) as [
-      { run_ID: string; step: string; reason: string | null }[],
-      { run_ID: string; stage: string; round: number; gateDueAt: string | null }[],
-      { run_ID: string; number: number; note: string | null }[],
-      { run_ID: string }[],
-    ];
+    // One after the other: they share the connection of the transaction, which takes one query at
+    // a time (point 152).
+    const failed = (await SELECT.from(STEPS)
+      .columns('run_ID', 'step', 'reason')
+      .where({ run_ID: { in: ids }, state: 'failed' })
+      .orderBy('dispatchedAt desc')) as { run_ID: string; step: string; reason: string | null }[];
+    const stages = (await SELECT.from(STAGES)
+      .columns('run_ID', 'stage', 'round', 'gateDueAt')
+      .where({ run_ID: { in: ids } })) as {
+      run_ID: string;
+      stage: string;
+      round: number;
+      gateDueAt: string | null;
+    }[];
+    const links = (await SELECT.from(LINKS)
+      .columns('run_ID', 'number', 'note')
+      .where({ run_ID: { in: ids } })) as { run_ID: string; number: number; note: string | null }[];
+    const past = (await SELECT.from(PAST)
+      .columns('run_ID')
+      .where({ run_ID: { in: ids } })) as { run_ID: string }[];
     const reasons = first(failed, (step) => step.run_ID);
     const linked = first(links, (link) => link.run_ID);
     const earlier = new Set(past.map((link) => link.run_ID));

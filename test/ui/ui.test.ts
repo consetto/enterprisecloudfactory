@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import type { WorkItem } from '@ecf/core';
 import { type Browser, type BrowserContext, chromium, type Page } from 'playwright-core';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { forgetOpenPullRequests } from '../../srv/git/pull-requests.ts';
 import {
   setGitProvider,
@@ -1547,6 +1547,83 @@ describe('the UI of ECF in a browser', () => {
     await row.first().waitFor();
     await page.goBack();
     await at(/^(#\/?)?$/);
+    await context.close();
+  });
+
+  it('keeps the search, a filter and the tab of a list when the page is loaded again', async () => {
+    const { context, page } = await signedIn('viewer');
+    const row = page.locator('tr.sapMListTblRow:visible').filter({ hasText: /\w/ });
+    const empty = page.locator('.sapMIllustratedMessage:visible, .sapMListNoData:visible').first();
+    const search = page.locator('input[type="search"]:visible').first();
+    const status = page.locator('[id*="FilterField::statusText"] input:visible').first();
+    const tab = page.locator('[role="tab"]:visible').filter({ hasText: /^All/ }).first();
+    const chosen = () => tab.getAttribute('aria-selected');
+    const keptNow = (text: string) =>
+      vi.waitFor(
+        async () =>
+          expect(await page.evaluate("window.sessionStorage.getItem('ecf.lists')")).toContain(text),
+        { timeout: 10_000 },
+      );
+
+    const failed: string[] = [];
+    page.on('console', (message) => {
+      if (message.text().includes('did not get back')) failed.push(message.text());
+    });
+
+    await page.goto(`${base}/ui/#/Requirements`);
+    await row.first().waitFor();
+    await tab.click();
+    await search.fill('zzz nothing is called so');
+    await search.press('Enter');
+    await empty.waitFor();
+    await keptNow('zzz nothing');
+    await page.reload();
+    await search.waitFor();
+    await vi.waitFor(
+      async () => expect(await search.inputValue()).toBe('zzz nothing is called so'),
+      { timeout: 10_000 },
+    );
+    await empty.waitFor();
+    expect(await chosen()).toBe('true');
+    await tab.filter({ hasText: 'All (0)' }).waitFor();
+
+    // A search that was taken back stays so, and a filter of the bar comes back as well.
+    await search.fill('');
+    await search.press('Enter');
+    await row.first().waitFor();
+    await status.fill('No such status');
+    await status.press('Enter');
+    await empty.waitFor();
+    await keptNow('No such status');
+    await page.reload();
+    const bar = page.locator('[id*="FilterField::statusText"]:visible').first();
+    await bar.filter({ hasText: 'No such status' }).waitFor();
+    await empty.waitFor();
+    expect(await search.inputValue()).toBe('');
+
+    // Another list, and another tab of the browser, know nothing of it.
+    await page.locator('.ecfEntries').getByText('Features', { exact: true }).click();
+    await page.waitForURL(/#\/?Features($|\?)/);
+    await row.first().waitFor();
+    const other = await context.newPage();
+    await other.goto(`${base}/ui/#/Requirements`);
+    await other.locator('tr.sapMListTblRow:visible').filter({ hasText: /\w/ }).first().waitFor();
+
+    // Also where a list has tabs and no filters.
+    const second = page.locator('[role="tab"][aria-controls*="::Work--"]').last();
+    await page.locator('.ecfEntries').getByText('My work', { exact: true }).click();
+    await page.waitForURL(/#\/?Work($|\?)/);
+    await second.click();
+    await keptNow('"Work"');
+    await page.reload();
+    await vi.waitFor(
+      async () => {
+        expect(await second.getAttribute('aria-selected')).toBe('true');
+        expect(await second.textContent()).toMatch(/\(\d+\)/);
+      },
+      { timeout: 10_000 },
+    );
+    expect(failed).toEqual([]);
     await context.close();
   });
 

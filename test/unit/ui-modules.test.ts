@@ -101,6 +101,10 @@ beforeEach(() => {
       if (!page.keeps) throw new Error('The browser keeps nothing.');
       page.kept.set(name, value);
     },
+    removeItem(name: string) {
+      if (!page.keeps) throw new Error('The browser keeps nothing.');
+      page.kept.delete(name);
+    },
   };
   vi.stubGlobal('window', {
     sessionStorage: storage,
@@ -122,6 +126,50 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+describe('what a person set in the lists', () => {
+  interface KeptLists {
+    default: {
+      keep(person: string, list: string, state: Record<string, unknown>): void;
+      of(person: string, list: string): Record<string, unknown> | undefined;
+      forget(): void;
+    };
+  }
+  const FILTER = { 'fe::FilterBar::Runs::FilterBar': { innerState: { filter: 'net' } } };
+  const TAB = { 'fe::TabMultipleMode::Control': { selectedKey: 'all' }, '#additionalStates': {} };
+
+  it('is kept for each list: the search, the filters and the tab, and nothing else', async () => {
+    const { default: kept } = await load<KeptLists>('kept.ts');
+    kept.keep('anna', 'Runs', { ...FILTER, 'fe::table::Table': { columns: [] } });
+    kept.keep('anna', 'Features', TAB);
+    expect(kept.of('anna', 'Runs')).toEqual(FILTER);
+    expect(kept.of('anna', 'Features')).toEqual(TAB);
+    expect(kept.of('anna', 'Requirements')).toBeUndefined();
+    kept.forget();
+    expect(kept.of('anna', 'Runs')).toBeUndefined();
+  });
+
+  it('is not shown to another person who signs in in the same tab, and is gone then', async () => {
+    const { default: kept } = await load<KeptLists>('kept.ts');
+    kept.keep('anna', 'Runs', FILTER);
+    expect(kept.of('ben', 'Runs')).toBeUndefined();
+    kept.keep('ben', 'Features', TAB);
+    expect(page.kept.get('ecf.lists')).not.toContain('net');
+    expect(kept.of('anna', 'Runs')).toBeUndefined();
+  });
+
+  it('is nothing in a browser that keeps nothing, and when what is kept cannot be read', async () => {
+    const { default: kept } = await load<KeptLists>('kept.ts');
+    for (const text of ['no JSON', '7', '{"person":"anna"}']) {
+      page.kept.set('ecf.lists', text);
+      expect(kept.of('anna', 'Runs'), text).toBeUndefined();
+    }
+    page.keeps = false;
+    expect(() => kept.keep('anna', 'Runs', FILTER)).not.toThrow();
+    expect(kept.of('anna', 'Runs')).toBeUndefined();
+    expect(() => kept.forget()).not.toThrow();
+  });
 });
 
 describe('a call of the UI that changes something', () => {
@@ -333,7 +381,9 @@ describe('the session of a person with ECF', () => {
         : new Response(' https://ids.example.com/logout?x=1\n', { status: 200 }),
     );
     const { default: session } = await load<Session>('session.ts');
+    page.kept.set('ecf.lists', 'what the person searched for');
     expect(await session.signOut('/my/logout', '/odata/v4/run/')).toBeUndefined();
+    expect(page.kept.has('ecf.lists')).toBe(false);
     expect(sent.map((each) => [each.method, each.address, each.headers['x-csrf-token']])).toEqual([
       ['HEAD', '/odata/v4/run/', 'Fetch'],
       ['POST', '/my/logout', 'token-1'],

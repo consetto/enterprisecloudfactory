@@ -12,7 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import cds from '@sap/cds';
 import pg from 'pg';
-import { afterAll, beforeAll } from 'vitest';
+import { afterAll, beforeAll, expect } from 'vitest';
 import { deployDatabase } from '../../db/deploy.ts';
 import { CONNECTS } from '../environment.ts';
 import { dropLeftOverSchemas, schemaName } from '../schemas.ts';
@@ -57,6 +57,53 @@ export type RunSql = (sql: string) => Promise<pg.QueryResult>;
 
 /** The schemas of the integration tests: one for every file. */
 const SCHEMA = 'ecf_test_';
+
+/** What CAP itself sends side by side, which ECF cannot change. */
+const OF_CAP = [
+  // When a transaction begins: the variables of the session, the schema, the collation.
+  /^(SELECT set_config\(|SET search_path |SELECT collname FROM pg_collation )/,
+  // When the tables and views are made.
+  /^(CREATE|DROP|ALTER) (TABLE|VIEW|INDEX) /,
+  // The children of an entry, written together with it, and large values sent as a stream.
+  /^INSERT INTO ecf_AgentToolCalls /,
+  /\$\$PARAMETER_BUFFER\$\$/,
+];
+
+/**
+ * Writes down every query that is sent while the connection still works on another one. The
+ * driver puts it in a queue today and says that its next major version will not (architecture,
+ * point 152).
+ *
+ * @param own The connection of the test itself, which is none of the backend's.
+ * @returns The queries written down so far, and what ends the watch.
+ */
+function watchConnections(own: pg.Client): { overlapping: string[]; end: () => void } {
+  const overlapping: string[] = [];
+  const open = new WeakMap<object, number>();
+  const client = pg.Client.prototype as unknown as { query(...all: unknown[]): unknown };
+  const query = client.query;
+  client.query = function (this: object, ...all: unknown[]) {
+    if (this === own) return query.apply(this, all);
+    const first = all[0] as string | { text?: string } | undefined;
+    const text = (typeof first === 'string' ? first : first?.text) ?? '';
+    const before = open.get(this) ?? 0;
+    if (before > 0 && !OF_CAP.some((each) => each.test(text.trim())))
+      overlapping.push(text.slice(0, 200));
+    const result = query.apply(this, all);
+    if (result instanceof Promise) {
+      open.set(this, before + 1);
+      const done = () => open.set(this, (open.get(this) ?? 1) - 1);
+      result.then(done, done);
+    }
+    return result;
+  };
+  return {
+    overlapping,
+    end: () => {
+      client.query = query;
+    },
+  };
+}
 
 export function backend(options: BackendOptions = {}) {
   const env = cds.env as unknown as {
@@ -106,6 +153,7 @@ export function backend(options: BackendOptions = {}) {
   // is dropped after the server has stopped. The same holds for the environment: start-up reads
   // it when the server starts.
   let restore = () => {};
+  let connections: ReturnType<typeof watchConnections> | undefined;
   beforeAll(async () => {
     restore = withoutConnections();
     try {
@@ -120,11 +168,15 @@ export function backend(options: BackendOptions = {}) {
     await admin.query(`CREATE SCHEMA "${schema}"`);
     await deployDatabase({ silent: true });
     await admin.query(`SET search_path TO "${schema}"`);
+    // From here on, not before: CAP creates the tables with queries side by side.
+    connections = watchConnections(admin);
   });
   afterAll(async () => {
     restore();
+    connections?.end();
     await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
     await admin.end();
+    expect(connections?.overlapping ?? [], 'queries sent while another one ran').toEqual([]);
   });
 
   const test = cds.test(root);
