@@ -2319,8 +2319,7 @@ tested feature (section 7.19) is a template beside the chain, for a feature.
 
 M1 object types for ABAP: classes, interfaces, CDS views, access controls, metadata extensions,
 behaviour definitions, service definitions and bindings, tables, data elements, domains and message
-classes. Enhancement implementations, which carry BAdI implementations, follow directly after M1:
-ARC-1 can write them, and the translation from abapGit's file is the part to build.
+classes. The further types of version 0.9.0 (requirements D85) are at the end of section 10.3.
 
 ### 10.3 The abapGit translator
 
@@ -2332,7 +2331,9 @@ therefore owns the translation, as a part of the deployment:
 | Source-based: classes, interfaces, CDS, behaviour and service definitions | Source file plus a small metadata file | Source, description, package | Read description and attributes from the metadata file; pass the source unchanged |
 | Tables | Metadata file only | Source in the table definition language | Generate the definition from the metadata; the lossy direction to watch |
 | Data elements, domains, message classes | Metadata file only | Structured parameters | Map fields |
-| Service bindings, enhancement implementations | Metadata file | Structured parameters or JSON | Map fields; after M1 for enhancements |
+| Service bindings, enhancement implementations, table types, lock objects | Metadata file | Structured parameters | Map fields |
+| Programs, function groups | Source files, and a metadata file with attributes and text elements | Source of each part, text elements | Pass the source unchanged; map attributes and texts |
+| Types in the ABAP file format, such as job catalog entries | One JSON file | The same JSON | Pass the content; the description comes from its header |
 
 **Result of spike SP-2 (2026-11-28, A4H).** A prototype of the translator read abapGit-format files
 of a small package and wrote them through ARC-1:
@@ -2472,6 +2473,47 @@ target, which A4H can release (2026-12-04). The first revision was deployed ther
 the deployment created, and the request was released. The changes of the second revision, with a
 second request, were then recorded partly as parts of the objects (section 12.4), and the
 deployment found each of them in the request afterwards. A compile error was taken back as before.
+
+**The further object types (2027-01-01, requirements D85).** Each type was created, deployed again
+without a change, changed and deleted on A4H through ARC-1 1.11.0, from files as abapGit writes
+them (`packages/adapter-arc1/contract/objects.contract.test.ts` and `deployment.contract.test.ts`),
+and one of each group in a package that records changes:
+
+| Type | What is written | Proved on A4H |
+| --- | --- | --- |
+| PROG | Reports, includes and module pools without screens; title, text symbols and selection texts | Yes |
+| FUGR | Group, includes, function modules with their processing type, text elements | Yes |
+| CLAS | In addition to the first milestone: text symbols | Yes |
+| TTYP, ENQU | Standard table types with the default key; lock objects with modes, parameters and the flag for remote calls | Yes |
+| ENHO | BAdI implementations with their filters | Yes |
+| SKTD | Knowledge transfer documents of an object and its nodes, not of classes | Yes |
+| DRTY, DSFD, DTSC, DTDC, DESD | CDS simple types, scalar functions, static and dynamic caches, external schemas | Yes |
+| SAJC, SAJT, APLO, COTA, RONT, NONT | Job catalog entries and templates, application log objects, communication targets, SAP object types and node types | Yes |
+| EVTB, SMBC | Event bindings, business configuration maintenance objects | Stored; the system refused to activate the samples for reasons of their own |
+| UIAD | App descriptor items of the launchpad | No: A4H does not allow the kind of app |
+
+What the system does on its own decides how some of them are written:
+
+- **Written and activated one by one after everything else:** a job catalog entry needs its class
+  active, a template needs its catalog entry active, and the nodes of a document exist only for an
+  active object. When one of these fails, only that object is taken back; the rest is active.
+- **The class of a communication target** is made and deleted by the system with the target. ECF
+  leaves it out and says so.
+- **The parameters of a lock object:** the system adds missing key fields as wanted when it saves.
+  The deployment switches them off again with a second write.
+- **Where nothing tells who uses an object:** for application log objects the system has no list of
+  uses. The report says that this could not be checked before a deletion.
+
+**The checks without a system and the new types.** abaplint does not know some of them and called
+each of their files an error; ECF reports them as not checked. The transpiler of the unit tests
+stops at types it does not know, which would have left every class of the repository untested:
+their files are not given to it.
+
+**The limits of ARC-1 for requests.** ARC-1 takes 600 requests in a minute from one address as it
+is delivered, and can limit the calls of a user as well. A refused request was not carried out, so
+ECF waits and makes it again, for three minutes at most. Found when two test suites ran at the
+same time: without waiting, a deployment would have ended half way, and taking back what it wrote
+would have been refused as well.
 
 These cases are kept as tests: against a stand-in for the system that behaves as A4H was seen to,
 and, where a system is configured, as contract tests against it (eleven cases with five classes, 45
@@ -2788,6 +2830,7 @@ Settled while building the deployment step:
 | 151 | **"Back" goes back** (found on 2026-12-29 while point 149 was built; ordered by the product owner on 2026-12-30, built on the same day; requirements D82). From every page below the home page the browser's "Back" led to the home page. Fiori elements keeps a page in the history only when it takes it for the parent of the next one, by the names in the address: to it a list and a page of it are the same (`/Features` and `/Features(…)`), and pages of different kinds are strangers, so each took the place of the one before. | Its navigation has a switch that keeps the page before (`bPreserveHistory`). `nav.ts` sets it for every step, also for those the framework takes itself from a row of a list. A filter makes no entry: Fiori elements writes the filters of a list into the address only inside a launchpad of SAP, which ECF does not have. The switch is not part of the public interface of SAPUI5; ECF is fixed to one version, and a test in the browser goes back and forward through five pages and fails when a new version does otherwise. Set aside: addresses in which a list is the parent of its pages, because links in Cloud ALM and at the git provider would break. Known limit: "Back" within milliseconds of a step, before the framework shows the new page, can leave the wrong page on the screen; pressing it several times quickly does not. |
 | 152 | **One query at a time on a connection** (found on BTP on 2027-01-01 in the log; ordered by the product owner and built on the same day). The driver of PostgreSQL warned that a query was sent while another one ran: it queues it today and announces that its next major version, 9, will not. | The list of runs read four things side by side in one transaction, and the page about the access to a project two; both read them one after the other now. Every integration test watches the connections of the backend and fails when ECF sends a query while another one runs. What remains is CAP's own: the tables made at a deployment, the children of an entry written with it, large values, and the begin of a transaction where a schema is set. So the warning can still appear, and ECF stays on version 8 of the driver until CAP supports 9. |
 | 153 | **A list keeps its search after a reload** (found on BTP on 2027-01-01; ordered by the product owner and built on the same day; requirements D83). Fiori elements keeps the state of a list only inside a launchpad of SAP. | The extension of the list pages (`ext/ListTitle`) asks the framework for the state after each search and each change of the tab, and gives it back when the list is made, with the public functions for it (`retrieveViewState`, `applyViewState`). Kept are the filters with the search and the tab, not the columns. They are in the session storage of the browser tab, under the id of the person: a person who signs in there afterwards does not get them, and signing out deletes them. A state the framework cannot use is left out and logged. Set aside: the filters in the address, which would make a filtered list a link to share, and would put what a person searched for into the history of the browser. |
+| 154 | **The object types of 0.9.0, and the way to ARC-1** (2027-01-01; decided by the product owner; requirements D85 to D87). | Written are the types section 10.3 lists at its end. ECF goes on calling ARC-1's server; a converter of ECF's own and ARC-1 as a library are looked at again after 0.9.0. What an object is, ABAP Cloud or classic, the guidelines of the project say; each delivered template has a place for that rule. |
 
 Chosen while building the generating step, within these points and for the product owner to
 see: the change travels from the job as the changed files with their whole content, and ECF

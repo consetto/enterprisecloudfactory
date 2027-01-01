@@ -12,6 +12,7 @@
  * the call failed and reads the state of the objects afterwards; the sentences are passed on as
  * what the system said.
  */
+import { createHash } from 'node:crypto';
 import type {
   AbapSession,
   AbapSystemPort,
@@ -35,6 +36,16 @@ import type {
   ValueDefinition,
   WriteOptions,
 } from '@ecf/abap-deploy';
+import {
+  isGeneratedInclude,
+  type LockObject,
+  readFilter,
+  STRUCTURED_TYPES,
+  showFilter,
+  sizeOf,
+  type TextElements,
+  tidyTexts,
+} from '@ecf/abapgit';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import {
   type Arc1Connection,
@@ -46,7 +57,10 @@ import {
   refusalOf,
   saysNoAnswer,
   saysNotFound,
+  whenTaken,
 } from './connection.ts';
+import { readDocument, writeDocument } from './documents.ts';
+import { comparable, DEFINITION_TYPES, partArguments } from './parts.ts';
 
 /**
  * The tools of ARC-1 a deployment uses. Packages are created with `SAPManage`. `SAPTransport`
@@ -76,13 +90,23 @@ const MESSAGE_LENGTH = 2_000;
 const PARTS: readonly Part[] = ['main', 'definitions', 'implementations', 'macros', 'testclasses'];
 
 /** Objects that are written as source, and whose stored source ARC-1 gives a hash of. */
-const SOURCE_TYPES = new Set(['CLAS', 'INTF', 'DDLS', 'DCLS', 'DDLX', 'BDEF', 'SRVD', 'TABL']);
+const SOURCE_TYPES = new Set([
+  'CLAS',
+  'INTF',
+  'PROG',
+  'DDLS',
+  'DCLS',
+  'DDLX',
+  'BDEF',
+  'SRVD',
+  'TABL',
+]);
 
 /**
  * The types ARC-1's syntax check of several objects takes. Its description of the tool lists
  * more; the server refuses them (seen with ARC-1 1.11.0).
  */
-const SYNTAX_TYPES = new Set(['CLAS', 'INTF', 'DDLS']);
+const SYNTAX_TYPES = new Set(['CLAS', 'INTF', 'PROG', 'DDLS']);
 const SYNTAX_BATCH = 20;
 
 type Json = Readonly<Record<string, unknown>>;
@@ -94,7 +118,17 @@ const number = (row: Json | undefined, name: string): number =>
 const flag = (row: Json | undefined, name: string): boolean =>
   row?.[name] === true || row?.[name] === 'true';
 const list = (value: unknown): Json[] => (Array.isArray(value) ? (value as Json[]) : []);
-const mainType = (type: string) => (type.split('/')[0] ?? type).toUpperCase();
+/** The type of an object as abapGit and the transport requests name it: an include is a `PROG`. */
+const mainType = (type: string) => {
+  const main = (type.split('/')[0] ?? type).toUpperCase();
+  return main === 'INCL' ? 'PROG' : main;
+};
+
+/** The name of the function group an address of the system lies in, or nothing. */
+const groupOf = (uri: string): string | undefined => {
+  const name = /\/functions\/groups\/([^/#?]+)/.exec(uri)?.[1];
+  return name === undefined ? undefined : decodeURIComponent(name).toUpperCase();
+};
 
 /**
  * What ARC-1 answered, as JSON.
@@ -202,6 +236,78 @@ function valuesOf(ref: ObjectRef, row: Json): ValueDefinition {
       },
     };
   }
+  if (ref.type === 'TTYP') {
+    const rowType = text(row, 'rowType');
+    const builtIn = text(row, 'rowTypeKind') === 'predefinedAbapType';
+    return {
+      kind: 'tableType',
+      value: {
+        name: ref.name,
+        description,
+        rowType,
+        builtIn,
+        ...(builtIn
+          ? sizeOf(rowType, number(row, 'rowTypeLength'), number(row, 'rowTypeDecimals'))
+          : { length: 0, decimals: 0 }),
+        plain: flag(row, 'plainStandardTable'),
+      },
+    };
+  }
+  if (ref.type === 'ENQU') {
+    const primary = row.primaryTable as Json | undefined;
+    return {
+      kind: 'lockObject',
+      value: {
+        name: ref.name,
+        description,
+        remote: flag(row, 'allowRFC'),
+        tables: [...(primary ? [primary] : []), ...list(row.secondaryTables)].map((table) => ({
+          table: text(table, 'tableName'),
+          mode: text(table, 'lockMode'),
+        })),
+        parameters: list(row.lockParameters)
+          .filter((parameter) => flag(parameter, 'parameterWanted'))
+          .map((parameter) => ({
+            name: text(parameter, 'parameterName'),
+            table: text(parameter, 'tableName'),
+            field: text(parameter, 'fieldName'),
+          })),
+      },
+    };
+  }
+  if (ref.type === 'ENHO') {
+    const implementations = list(row.badiImplementations);
+    return {
+      kind: 'enhancement',
+      value: {
+        name: ref.name,
+        description,
+        spot: text(implementations[0], 'enhancementSpot'),
+        implementations: implementations.map((entry) => ({
+          name: text(entry, 'name'),
+          text: text(entry, 'shortText'),
+          badi: text(entry, 'badiDefinition'),
+          class: text(entry, 'implementingClass'),
+          active: flag(entry, 'active'),
+          isDefault: flag(entry, 'default'),
+          filter: readFilter(text(entry, 'filter')),
+        })),
+      },
+    };
+  }
+  if (STRUCTURED_TYPES.includes(ref.type)) {
+    // A maintenance object is given as its content alone, the others with their properties.
+    const content = (ref.type === 'SMBC' ? row : (row.source as Json | undefined)) ?? {};
+    return {
+      kind: 'structured',
+      value: {
+        type: ref.type,
+        name: ref.name,
+        description: text(content.header as Json | undefined, 'description') || description,
+        content,
+      },
+    };
+  }
   return {
     kind: 'serviceBinding',
     value: {
@@ -216,6 +322,72 @@ function valuesOf(ref: ObjectRef, row: Json): ValueDefinition {
       published: flag(row, 'published'),
     },
   };
+}
+
+/** The parts of the text elements as ARC-1 names them, each written as a whole. */
+const TEXT_PARTS = ['symbols', 'selections', 'headings'] as const;
+type TextPart = (typeof TEXT_PARTS)[number];
+
+/** The system lists four headings for columns, also where nobody wrote one. */
+const COLUMN_HEADINGS = 4;
+
+/** One part of the text elements in the form the development interface takes. */
+export function textPartSource(texts: TextElements, part: TextPart): string {
+  if (part === 'symbols') {
+    return texts.symbols
+      .map((symbol) => `@MaxLength:${symbol.length}\n${symbol.key}=${symbol.text}\n`)
+      .join('\n');
+  }
+  if (part === 'selections') {
+    return texts.selections
+      .map((selection) =>
+        selection.fromDictionary
+          ? `@DDICReference\n${selection.name}=\n`
+          : `${selection.name}=${selection.text}\n`,
+      )
+      .join('\n');
+  }
+  const columns = Math.max(COLUMN_HEADINGS, texts.headings.length - 1);
+  return `listHeader=${texts.headings[0] ?? ''}\n\n${Array.from(
+    { length: columns },
+    (_, index) => `columnHeader_${index + 1}=${texts.headings[index + 1] ?? ''}\n`,
+  ).join('')}`;
+}
+
+/** Reads one part of the text elements from the form the development interface gives. */
+export function readTextPart(part: TextPart, source: string): Partial<TextElements> {
+  const symbols: TextElements['symbols'][number][] = [];
+  const selections: TextElements['selections'][number][] = [];
+  const headings: string[] = [];
+  let marks: string[] = [];
+  for (const line of source.replace(/\r\n?/g, '\n').split('\n')) {
+    if (line.startsWith('@')) {
+      marks.push(line);
+      continue;
+    }
+    const at = line.indexOf('=');
+    if (at < 0) continue;
+    const key = line.slice(0, at).trim().toUpperCase();
+    const text = line.slice(at + 1).trimEnd();
+    if (part === 'symbols') {
+      const length = marks.map((mark) => /^@MaxLength:\s*(\d+)/i.exec(mark)?.[1]).find(Boolean);
+      symbols.push({ key, text, length: Number(length ?? text.length) });
+    } else if (part === 'selections') {
+      const fromDictionary = marks.some((mark) => /^@DDICReference/i.test(mark));
+      // `?...` is what the system shows for a field nobody wrote a label for.
+      if (fromDictionary || !text.startsWith('?...')) {
+        selections.push({ name: key, text: fromDictionary ? '' : text.trim(), fromDictionary });
+      }
+    } else if (key === 'LISTHEADER') headings[0] = text;
+    else {
+      const column = /^COLUMNHEADER_(\d+)$/.exec(key)?.[1];
+      if (column) headings[Number(column)] = text;
+    }
+    marks = [];
+  }
+  if (part === 'symbols') return { symbols };
+  if (part === 'selections') return { selections };
+  return { headings: Array.from(headings, (text) => text ?? '') };
 }
 
 /** The values of an object as `SAPWrite` takes them. */
@@ -282,7 +454,61 @@ function valueArguments(definition: ValueDefinition): Record<string, unknown> {
         version: value.serviceVersion,
       };
     }
+    case 'tableType': {
+      const { value } = definition;
+      return {
+        rowType: value.rowType,
+        rowTypeKind: value.builtIn ? 'builtin' : 'structure',
+        ...(value.length > 0
+          ? { rowTypeLength: value.length, rowTypeDecimals: value.decimals }
+          : {}),
+      };
+    }
+    case 'lockObject':
+      return { source: lockSource(definition.value) };
+    case 'enhancement': {
+      const { value } = definition;
+      return {
+        source: JSON.stringify({
+          enhancementSpot: value.spot,
+          badiImplementations: value.implementations.map((entry) => ({
+            name: entry.name,
+            shortText: entry.text,
+            badiDefinition: entry.badi,
+            implementingClass: entry.class,
+            active: entry.active,
+            default: entry.isDefault,
+            filter: entry.filter === null ? '' : showFilter(entry.filter),
+          })),
+        }),
+      };
+    }
+    case 'document':
+      // Which nodes there are is known when there is a document. `writeValues` gives the texts.
+      return { source: 'To be written.\n' };
+    case 'structured':
+      return { source: JSON.stringify(definition.value.content) };
   }
+}
+
+/** @param left Key fields that are to be no parameter, as the system proposes them. */
+function lockSource(value: LockObject, left: LockObject['parameters'] = []): string {
+  const [primary, ...secondary] = value.tables.map((entry) => ({
+    tableName: entry.table,
+    lockMode: entry.mode,
+  }));
+  const parameter = (parameterWanted: boolean) => (entry: LockObject['parameters'][number]) => ({
+    parameterName: entry.name,
+    tableName: entry.table,
+    fieldName: entry.field,
+    parameterWanted,
+  });
+  return JSON.stringify({
+    primaryTable: primary,
+    secondaryTables: secondary,
+    allowRFC: value.remote,
+    lockParameters: [...value.parameters.map(parameter(true)), ...left.map(parameter(false))],
+  });
 }
 
 /** How a call is made. A call that changes the system is neither ended nor made again. */
@@ -308,6 +534,10 @@ class Arc1Session implements AbapSession {
   private readonly connection: Arc1Connection;
   private readonly offered: ReadonlySet<string>;
   private readonly signal: AbortSignal | undefined;
+  /** Which programs are includes, as far as the system was asked: ARC-1 wants to be told. */
+  private readonly includes = new Map<string, boolean>();
+  /** ARC-1's own hash of the source of a module, by the hash it is compared with. */
+  private readonly stored = new Map<string, string>();
 
   constructor(
     connection: Arc1Connection,
@@ -330,10 +560,15 @@ class Arc1Session implements AbapSession {
   ): Promise<{ failed: boolean; text: string }> {
     const signal = how.stops ? this.signal : undefined;
     const ask = () =>
-      this.client.callTool({ name: tool, arguments: input }, undefined, {
-        timeout,
-        ...(signal ? { signal } : {}),
-      });
+      whenTaken(
+        this.connection,
+        () =>
+          this.client.callTool({ name: tool, arguments: input }, undefined, {
+            timeout,
+            ...(signal ? { signal } : {}),
+          }),
+        signal,
+      );
     let result: Awaited<ReturnType<typeof ask>>;
     try {
       result = await ask();
@@ -363,6 +598,34 @@ class Arc1Session implements AbapSession {
     return answer.text;
   }
 
+  /**
+   * The type of an object as ARC-1 takes it. An include is a program for abapGit and in a
+   * transport request, and a type of its own for ARC-1.
+   */
+  private async typeOf(ref: ObjectRef): Promise<string> {
+    if (ref.type !== 'PROG') return ref.type;
+    if (!this.includes.has(ref.name)) await this.found(ref);
+    return this.includes.get(ref.name) ? 'INCL' : 'PROG';
+  }
+
+  /** The entry of the object in the system's own list of its objects, or nothing. */
+  private async found(ref: ObjectRef): Promise<Json | undefined> {
+    const hits = list(
+      jsonOf(
+        await this.read('SAPSearch', { query: ref.name, objectType: ref.type, maxResults: 50 }),
+      ),
+    );
+    const hit = hits.find(
+      (candidate) =>
+        text(candidate, 'objectName').toUpperCase() === ref.name.toUpperCase() &&
+        mainType(text(candidate, 'objectType')) === ref.type,
+    );
+    if (hit && ref.type === 'PROG') {
+      this.includes.set(ref.name, text(hit, 'objectType').toUpperCase() === 'PROG/I');
+    }
+    return hit;
+  }
+
   /** A call that changes the system. A call that did not return may still have arrived. */
   private async change(tool: string, input: Record<string, unknown>): Promise<Outcome> {
     try {
@@ -374,16 +637,7 @@ class Arc1Session implements AbapSession {
   }
 
   async state(ref: ObjectRef): Promise<ObjectState> {
-    const hits = list(
-      jsonOf(
-        await this.read('SAPSearch', { query: ref.name, objectType: ref.type, maxResults: 50 }),
-      ),
-    );
-    const hit = hits.find(
-      (candidate) =>
-        text(candidate, 'objectName').toUpperCase() === ref.name.toUpperCase() &&
-        mainType(text(candidate, 'objectType')) === ref.type,
-    );
+    const hit = await this.found(ref);
     if (!hit) return { exists: false, package: null, description: null, parts: {}, values: null };
     const found = {
       exists: true,
@@ -391,10 +645,23 @@ class Arc1Session implements AbapSession {
       description: text(hit, 'description'),
     };
     if (ref.type === 'DEVC') return { ...found, parts: {}, values: null };
+    if (ref.type === 'FUGR')
+      return { ...found, parts: await this.groupParts(ref.name), values: null };
 
+    if (DEFINITION_TYPES.has(ref.type)) {
+      const row = jsonOf(await this.read('SAPRead', { type: ref.type, name: ref.name })) as Json;
+      const source = text(row, 'source').replace(/\r\n?/g, '\n');
+      const inactive = createHash('sha256').update(source).digest('hex');
+      const active = text(row, 'version') === 'active' ? inactive : null;
+      return { ...found, parts: { main: { active, inactive } }, values: null };
+    }
     if (SOURCE_TYPES.has(ref.type)) {
       const state = jsonOf(
-        await this.read('SAPDiagnose', { action: 'object_state', type: ref.type, name: ref.name }),
+        await this.read('SAPDiagnose', {
+          action: 'object_state',
+          type: await this.typeOf(ref),
+          name: ref.name,
+        }),
       ) as Json;
       const parts: Partial<Record<Part, PartState>> = {};
       for (const section of list(state.sections)) {
@@ -409,24 +676,84 @@ class Arc1Session implements AbapSession {
       }
       return { ...found, parts, values: null };
     }
-    const row = jsonOf(await this.read('SAPRead', { type: ref.type, name: ref.name })) as Json;
-    const values = valuesOf(ref, row);
+    const values = await this.valuesIn(ref);
+    if (ref.type === 'SKTD') return { ...found, parts: {}, values };
     return {
       ...found,
-      description: text(row, 'description') || found.description,
+      description: ('description' in values.value && values.value.description) || found.description,
       parts: {},
       values,
     };
   }
 
+  /** A document as a developer sees it, with the nodes that can have a text. */
+  private async document(name: string) {
+    return readDocument(
+      name,
+      await this.read('SAPRead', { type: 'SKTD', name, version: 'inactive' }),
+    );
+  }
+
+  /** The values of an object as a developer sees them. */
+  private async valuesIn(ref: ObjectRef): Promise<ValueDefinition> {
+    if (ref.type === 'SKTD') {
+      const { sections } = await this.document(ref.name);
+      const of = { type: '', name: ref.name };
+      return { kind: 'document', value: { name: ref.name, of, sections, withShortText: [] } };
+    }
+    return valuesOf(
+      ref,
+      jsonOf(await this.read('SAPRead', { type: ref.type, name: ref.name })) as Json,
+    );
+  }
+
+  /** The includes and modules of a function group, without what the system writes itself. */
+  private async membersOf(group: string): Promise<Part[]> {
+    const said = await this.read('SAPRead', { type: 'FUGR', name: group });
+    // ARC-1 adds a line of its own about enhancements to what the system holds.
+    const answer = jsonOf(said.split('\n[extensions]')[0] ?? '') as Json;
+    const names = (value: unknown) =>
+      (Array.isArray(value) ? value : []).map((name) => String(name).toUpperCase());
+    return [
+      ...names(answer.includes)
+        .filter((name) => !isGeneratedInclude(name))
+        .map((name): Part => `include ${name}`),
+      ...names(answer.functions).map((name): Part => `module ${name}`),
+    ];
+  }
+
+  private async groupParts(group: string): Promise<Partial<Record<Part, PartState>>> {
+    const drafts = new Set((await this.drafts()).map(({ name }) => name));
+    const parts: Partial<Record<Part, PartState>> = {};
+    for (const part of await this.membersOf(group)) {
+      const { source, hash } = (await this.editable({ type: 'FUGR', name: group }, part)) ?? {};
+      if (source === undefined) continue;
+      // The system gives no hash of a module. Its source is read, and the list of what is not
+      // active says whether that is the active version.
+      const inactive = createHash('sha256').update(source.replace(/\n/g, '\r\n')).digest('hex');
+      if (hash) this.stored.set(`${group} ${part} ${inactive}`, hash);
+      const name = part.slice(part.indexOf(' ') + 1);
+      parts[part] = { active: drafts.has(name) ? null : inactive, inactive };
+    }
+    return parts;
+  }
+
   async source(ref: ObjectRef, part: Part): Promise<string | null> {
+    // A module that is not there is answered as an error of the server, not as one not found.
+    if (ref.type === 'FUGR' && !(await this.membersOf(ref.name)).includes(part)) return null;
+    return (await this.editable(ref, part))?.source ?? null;
+  }
+
+  /** The source a developer sees, in the form it is compared in, with ARC-1's hash of it. */
+  private async editable(
+    ref: ObjectRef,
+    part: Part,
+  ): Promise<{ source: string; hash: string } | null> {
     const answer = await this.call(
       'SAPRead',
       {
-        type: ref.type,
-        name: ref.name,
-        format: 'editable',
-        ...(ref.type === 'CLAS' && part !== 'main' ? { include: part } : {}),
+        ...partArguments(await this.typeOf(ref), ref.name, part),
+        ...(DEFINITION_TYPES.has(ref.type) ? {} : { format: 'editable' }),
       },
       READ_TIMEOUT_MS,
       READS,
@@ -438,18 +765,27 @@ class Arc1Session implements AbapSession {
         `Reading ${ref.type} ${ref.name} (${part}) failed: ${refusalOf(answer.text)}`,
       );
     }
-    const source = (jsonOf(answer.text) as Json).source;
-    return typeof source === 'string' ? source : null;
+    const row = jsonOf(answer.text) as Json;
+    return typeof row.source === 'string'
+      ? { source: comparable(ref.type, part, row.source), hash: text(row, 'sourceHash') }
+      : null;
   }
 
   async inactive(): Promise<readonly ObjectRef[]> {
-    const answer = jsonOf(await this.read('SAPRead', { type: 'INACTIVE_OBJECTS' })) as Json;
     const seen = new Map<string, ObjectRef>();
-    for (const row of list(answer.objects)) {
-      const ref = { type: mainType(text(row, 'type')), name: text(row, 'name').toUpperCase() };
-      seen.set(`${ref.type} ${ref.name}`, ref);
-    }
+    for (const { ref } of await this.drafts()) seen.set(`${ref.type} ${ref.name}`, ref);
     return [...seen.values()];
+  }
+
+  /** What is not active, by the name the system lists it under, with the object it is part of. */
+  private async drafts(): Promise<{ name: string; ref: ObjectRef }[]> {
+    const answer = jsonOf(await this.read('SAPRead', { type: 'INACTIVE_OBJECTS' })) as Json;
+    return list(answer.objects).map((row) => {
+      const name = text(row, 'name').toUpperCase();
+      const type = mainType(text(row, 'type'));
+      const group = type === 'FUGR' ? groupOf(text(row, 'uri')) : undefined;
+      return { name, ref: { type, name: group ?? name } };
+    });
   }
 
   async create(
@@ -483,12 +819,17 @@ class Arc1Session implements AbapSession {
       description: object.description,
       ...transport,
     };
+    if (object.type === 'FUGR') {
+      // The group alone, with the include for its global data. Its parts are written after it.
+      return this.change('SAPWrite', { ...common, type: 'FUGR' });
+    }
     if (definition.kind === 'source') {
       const main = definition.parts.find((part) => part.part === 'main');
       if (!main) return { ok: false, message: 'The object has no main source.' };
+      if (object.type === 'PROG') this.includes.set(object.name, object.include === true);
       return this.change('SAPWrite', {
         ...common,
-        type: object.type === 'TABL' && object.structure ? 'TABL/DS' : object.type,
+        type: object.type === 'TABL' && object.structure ? 'TABL/DS' : await this.typeOf(object),
         source: main.source,
         // The system judges the source. ARC-1's own checks before a write are left out, so that
         // there is one judge.
@@ -496,24 +837,87 @@ class Arc1Session implements AbapSession {
         preflightBeforeWrite: false,
       });
     }
-    return this.change('SAPWrite', { ...common, type: object.type, ...valueArguments(definition) });
+    const created = await this.change('SAPWrite', {
+      ...common,
+      type: object.type,
+      ...valueArguments(definition),
+      ...(definition.kind === 'document'
+        ? { refObjectType: definition.value.of.type, refObjectName: definition.value.of.name }
+        : {}),
+    });
+    if (!created.ok) return created;
+    if (definition.kind === 'document') return this.writeValues(object, options);
+    return this.leaveOut(object, options);
   }
 
-  writePart(
-    object: DeployObject,
-    part: SourcePart,
-    options: WriteOptions & { readonly expected?: string },
-  ): Promise<Outcome> {
+  /**
+   * The system makes every key field of the locked tables a parameter that it was not told about.
+   * Those the files do not have are switched off again.
+   */
+  private async leaveOut(object: DeployObject, options: WriteOptions): Promise<Outcome> {
+    const { definition } = object;
+    if (definition.kind !== 'lockObject') return { ok: true };
+    let left: LockObject['parameters'];
+    try {
+      const held = await this.valuesIn({ type: object.type, name: object.name });
+      const wanted = new Set(definition.value.parameters.map((parameter) => parameter.name));
+      left =
+        held.kind === 'lockObject'
+          ? held.value.parameters.filter((parameter) => !wanted.has(parameter.name))
+          : [];
+    } catch (error) {
+      return { ok: false, message: `The lock parameters could not be read: ${reasonOf(error)}` };
+    }
+    if (left.length === 0) return { ok: true };
     return this.change('SAPWrite', {
       action: 'update',
       type: object.type,
       name: object.name,
+      source: lockSource(definition.value, left),
+      ...(options.transport ? { transport: options.transport } : {}),
+    });
+  }
+
+  async writePart(
+    object: DeployObject,
+    part: SourcePart,
+    options: WriteOptions & { readonly expected?: string },
+  ): Promise<Outcome> {
+    const isNew =
+      object.type === 'FUGR' && !(await this.membersOf(object.name)).includes(part.part);
+    const { module } = part;
+    const expected =
+      options.expected && object.type === 'FUGR'
+        ? this.stored.get(`${object.name} ${part.part} ${options.expected}`)
+        : options.expected;
+    return this.change('SAPWrite', {
+      action: isNew ? 'create' : 'update',
+      ...partArguments(await this.typeOf(object), object.name, part.part),
       source: part.source,
-      ...(object.type === 'CLAS' && part.part !== 'main' ? { include: part.part } : {}),
-      ...(options.expected ? { expectedSourceHash: options.expected } : {}),
+      ...(isNew
+        ? { package: object.package, description: module?.description ?? object.description }
+        : {}),
+      ...(isNew && module && module.processing !== 'normal'
+        ? {
+            processingType: module.processing,
+            ...(module.updateKind ? { updateTaskKind: module.updateKind } : {}),
+          }
+        : {}),
+      // ARC-1 takes the hash for source only.
+      ...(expected && !isNew && !DEFINITION_TYPES.has(object.type)
+        ? { expectedSourceHash: expected }
+        : {}),
       ...(options.transport ? { transport: options.transport } : {}),
       lintBeforeWrite: false,
       preflightBeforeWrite: false,
+    });
+  }
+
+  async deletePart(object: ObjectRef, part: Part, options: WriteOptions): Promise<Outcome> {
+    return this.change('SAPWrite', {
+      action: 'delete',
+      ...partArguments(object.type, object.name, part),
+      ...(options.transport ? { transport: options.transport } : {}),
     });
   }
 
@@ -537,15 +941,43 @@ class Arc1Session implements AbapSession {
         return { ok: false, message: `The messages could not be read: ${reasonOf(error)}` };
       }
     }
-    return this.change('SAPWrite', {
+    let source: { source?: string } = {};
+    try {
+      if (definition.kind === 'tableType') {
+        const held = await this.valuesIn(object);
+        // ARC-1 would write it anew as a plain table, and the keys would be gone.
+        if (held.kind === 'tableType' && !held.value.plain) {
+          return {
+            ok: false,
+            message:
+              'The system holds a sorted or hashed table type, or one with further keys. Writing it would remove them.',
+          };
+        }
+      }
+      if (definition.kind === 'document') {
+        const { sections } = definition.value;
+        const held = await this.document(object.name);
+        const kept = new Set(sections.map((section) => section.node.toUpperCase()));
+        const emptied = held.sections
+          .map((section) => section.node)
+          .filter((node) => !kept.has(node.toUpperCase()));
+        source = { source: writeDocument(sections, held.nodes, emptied) };
+      }
+    } catch (error) {
+      return { ok: false, message: `The object could not be read: ${reasonOf(error)}` };
+    }
+    const written = await this.change('SAPWrite', {
       action: 'update',
       type: object.type,
       name: object.name,
-      description: object.description,
+      // The description of a document is the system's own.
+      ...(definition.kind === 'document' ? {} : { description: object.description }),
       ...valueArguments(definition),
+      ...source,
       ...(removed.length > 0 ? { deleteMessages: removed } : {}),
       ...(options.transport ? { transport: options.transport } : {}),
     });
+    return written.ok ? this.leaveOut(object, options) : written;
   }
 
   async settings(table: ObjectRef): Promise<TableSettings | null> {
@@ -598,15 +1030,68 @@ class Arc1Session implements AbapSession {
     return this.change('SAPActivate', { type: 'TABL/DTT', name: table.name });
   }
 
-  async activate(refs: readonly ObjectRef[]): Promise<ActivationOutcome> {
+  async texts(object: ObjectRef): Promise<TextElements> {
+    const found: { -readonly [name in TextPart]: TextElements[name] } = {
+      symbols: [],
+      selections: [],
+      headings: [],
+    };
+    // A class has numbered texts only.
+    for (const part of object.type === 'CLAS' ? (['symbols'] as const) : TEXT_PARTS) {
+      const answer = await this.read('SAPRead', {
+        type: 'TEXT_ELEMENTS',
+        name: object.name,
+        objectType: object.type,
+        include: part,
+      });
+      Object.assign(found, readTextPart(part, answer));
+    }
+    return tidyTexts(found);
+  }
+
+  async writeTexts(
+    object: ObjectRef,
+    texts: TextElements,
+    current: TextElements,
+    options: WriteOptions,
+  ): Promise<Outcome> {
+    for (const part of TEXT_PARTS) {
+      const source = textPartSource(texts, part);
+      if (source === textPartSource(current, part)) continue;
+      const written = await this.change('SAPWrite', {
+        action: 'edit_text_symbols',
+        type: object.type,
+        name: object.name,
+        textPart: part,
+        source,
+        ...(options.transport ? { transport: options.transport } : {}),
+      });
+      if (!written.ok) return written;
+    }
+    return { ok: true };
+  }
+
+  async activate(given: readonly ObjectRef[]): Promise<ActivationOutcome> {
+    const refs: (ObjectRef & { readonly group?: string })[] = [];
+    const groupOfPart = new Map<string, string>();
+    for (const ref of given) {
+      refs.push({ type: await this.typeOf(ref), name: ref.name });
+      if (ref.type !== 'FUGR') continue;
+      // The group alone would leave its parts as they are: what is not active of them goes along.
+      const drafts = new Set((await this.drafts()).map(({ name }) => name));
+      for (const part of await this.membersOf(ref.name)) {
+        const { type, name } = partArguments('FUGR', ref.name, part) as unknown as ObjectRef;
+        if (!drafts.has(name)) continue;
+        refs.push({ type, name, group: ref.name });
+        groupOfPart.set(name, ref.name);
+      }
+    }
     const [only] = refs;
     let answer: { failed: boolean; text: string };
     try {
       answer = await this.call(
         'SAPActivate',
-        refs.length === 1 && only
-          ? { type: only.type, name: only.name }
-          : { objects: refs.map((ref) => ({ type: ref.type, name: ref.name })) },
+        refs.length === 1 && only ? { type: only.type, name: only.name } : { objects: refs },
         WRITE_TIMEOUT_MS,
       );
     } catch (error) {
@@ -618,9 +1103,11 @@ class Arc1Session implements AbapSession {
     for (const line of answer.text.split('\n')) {
       const match = /^- (\S+) \(([A-Z/]+)\): ([a-z]+)(?: — (.*))?$/.exec(line.trim());
       if (!match) continue;
+      const name = (match[1] as string).toUpperCase();
+      const group = groupOfPart.get(name);
       objects.push({
-        type: mainType(match[2] as string),
-        name: (match[1] as string).toUpperCase(),
+        type: group ? 'FUGR' : mainType(match[2] as string),
+        name: group ?? name,
         error: match[3] === 'error',
         message: (match[4] ?? match[3] ?? '').slice(0, MESSAGE_LENGTH),
       });
@@ -632,16 +1119,41 @@ class Arc1Session implements AbapSession {
     };
   }
 
-  delete(ref: ObjectRef, options: WriteOptions): Promise<Outcome> {
+  async delete(ref: ObjectRef, options: WriteOptions): Promise<Outcome> {
     return this.change('SAPWrite', {
       action: 'delete',
-      type: ref.type,
+      type: await this.typeOf(ref),
       name: ref.name,
       ...(options.transport ? { transport: options.transport } : {}),
     });
   }
 
   async users(ref: ObjectRef): Promise<UsersOutcome> {
+    // The where-used list of an include was seen empty on A4H while a report used it.
+    if ((await this.typeOf(ref)) === 'INCL') return { users: [], complete: true, notKept: true };
+    if (ref.type === 'FUGR') {
+      // The list of the group is empty also where its modules are called: each one is asked for.
+      const all = new Map<string, ObjectRef & { package: string | null }>();
+      let complete = true;
+      for (const part of await this.membersOf(ref.name)) {
+        const [kind, name = ''] = part.split(' ');
+        if (kind !== 'module') continue;
+        const found = await this.users({ type: 'FUNC', name });
+        complete &&= found.complete;
+        for (const user of found.users) {
+          if (user.type !== 'FUGR' || user.name !== ref.name.toUpperCase()) {
+            all.set(`${user.type} ${user.name}`, user);
+          }
+        }
+      }
+      return { users: [...all.values()], complete };
+    }
+    if (ref.type === 'COTA') {
+      // Programs use the class the system generated for the target, and it goes with the target.
+      const found = await this.users({ type: 'CLAS', name: ref.name });
+      const others = found.users.filter((user) => user.type !== 'COTA' || user.name !== ref.name);
+      return { ...found, users: others };
+    }
     const found = jsonOf(
       await this.read('SAPNavigate', {
         action: 'references',
@@ -650,13 +1162,18 @@ class Arc1Session implements AbapSession {
         maxResults: 1000,
       }),
     ) as Json;
+    if (/not supported/i.test(text(found, 'searchedFor'))) {
+      return { users: [], complete: true, notKept: true };
+    }
     const users = new Map<string, ObjectRef & { package: string | null }>();
     for (const usage of list(found.references)) {
       // The list is a tree: packages, the objects in them, and places inside the objects. The
       // objects are the entries directly below a package.
       if (!text(usage, 'parentUri').startsWith('/sap/bc/adt/packages/')) continue;
       const type = mainType(text(usage, 'type'));
-      const name = text(usage, 'name').toUpperCase();
+      const name =
+        (type === 'FUGR' ? groupOf(text(usage, 'uri')) : undefined) ??
+        text(usage, 'name').toUpperCase();
       if (type === '' || type === 'DEVC' || name === '') continue;
       if (type === ref.type && name === ref.name.toUpperCase()) continue;
       users.set(`${type} ${name}`, { type, name, package: text(usage, 'packageName') || null });
@@ -679,7 +1196,11 @@ class Arc1Session implements AbapSession {
   async heldBy(ref: ObjectRef): Promise<{ request: string; owner: string | null } | null> {
     // The action is named `history` in ARC-1 and gives the request that holds the object now.
     const answer = jsonOf(
-      await this.read('SAPTransport', { action: 'history', type: ref.type, name: ref.name }),
+      await this.read('SAPTransport', {
+        action: 'history',
+        type: await this.typeOf(ref),
+        name: ref.name,
+      }),
     ) as Json;
     const request = text(answer, 'lockedTransport');
     if (request === '') return null;
@@ -780,7 +1301,11 @@ class Arc1Session implements AbapSession {
     version: 'active' | 'inactive',
   ): Promise<readonly (CheckResult | undefined)[]> {
     const results = new Map<string, CheckResult>();
-    const checkable = refs.filter((ref) => SYNTAX_TYPES.has(ref.type));
+    // An include is no unit the system checks alone: the program that uses it is.
+    const checkable: ObjectRef[] = [];
+    for (const ref of refs) {
+      if (SYNTAX_TYPES.has(ref.type) && (await this.typeOf(ref)) !== 'INCL') checkable.push(ref);
+    }
     for (let start = 0; start < checkable.length; start += SYNTAX_BATCH) {
       const batch = checkable.slice(start, start + SYNTAX_BATCH);
       const answer = jsonOf(
@@ -819,8 +1344,30 @@ class Arc1Session implements AbapSession {
         );
       }
     }
+    // ARC-1 checks a function group alone, not together with others.
+    for (const ref of refs) {
+      if (ref.type !== 'FUGR') continue;
+      checkable.push(ref);
+      const input = { action: 'syntax', type: ref.type, name: ref.name, version };
+      const answer = jsonOf(await this.read('SAPDiagnose', input, CHECKS)) as Json;
+      const findings: Finding[] = list(answer.messages).map((message) => ({
+        severity: severityOf(message.severity),
+        message: text(message, 'text'),
+        ...(typeof message.line === 'number' ? { line: message.line } : {}),
+      }));
+      results.set(
+        `${ref.type} ${ref.name.toUpperCase()}`,
+        answer.checked === true
+          ? { status: flag(answer, 'hasErrors') ? 'failed' : 'passed', findings }
+          : {
+              status: 'not-run',
+              reason: text(answer, 'statusText') || 'The system did not check the object.',
+              findings,
+            },
+      );
+    }
     return refs.map((ref) =>
-      SYNTAX_TYPES.has(ref.type)
+      checkable.includes(ref)
         ? (results.get(`${ref.type} ${ref.name.toUpperCase()}`) ?? {
             status: 'not-run',
             reason: 'The system returned no result for the object.',
@@ -831,6 +1378,8 @@ class Arc1Session implements AbapSession {
   }
 
   async unitTests(ref: ObjectRef): Promise<UnitTestResult> {
+    // Tests in an include run with the program that uses it.
+    if ((await this.typeOf(ref)) === 'INCL') return { status: 'passed', tests: 0, findings: [] };
     const answer = await this.call(
       'SAPDiagnose',
       { action: 'unittest', type: ref.type, name: ref.name, resultFormat: 'structured' },
@@ -896,7 +1445,7 @@ class Arc1Session implements AbapSession {
       'SAPDiagnose',
       {
         action: 'atc',
-        type: ref.type,
+        type: await this.typeOf(ref),
         name: ref.name,
         resultFormat: 'structured',
         ...(variant ? { variant } : {}),

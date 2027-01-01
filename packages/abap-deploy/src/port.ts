@@ -6,7 +6,20 @@
  * Reading operations throw when the system cannot be asked. Operations that change the system
  * return an outcome instead, because a refusal by the system is an answer the deployment acts on.
  */
-import type { DataElement, Domain, Include, MessageClass, ServiceBinding } from '@ecf/abapgit';
+import type {
+  DataElement,
+  Domain,
+  Enhancement,
+  Include,
+  KnowledgeDocument,
+  LockObject,
+  MessageClass,
+  ModuleProperties,
+  ServiceBinding,
+  StructuredObject,
+  TableType,
+  TextElements,
+} from '@ecf/abapgit';
 
 export interface ObjectRef {
   /** The object type, for example `CLAS`. */
@@ -22,6 +35,8 @@ export interface SourcePart {
   readonly part: Part;
   /** The source with `\n` as line end. */
   readonly source: string;
+  /** For a function module: what the system takes when it creates it. */
+  readonly module?: ModuleProperties;
 }
 
 /** The technical settings of a transparent table. */
@@ -42,7 +57,13 @@ export type ValueDefinition =
   | { readonly kind: 'dataElement'; readonly value: DataElement }
   | { readonly kind: 'domain'; readonly value: Domain }
   | { readonly kind: 'messageClass'; readonly value: MessageClass }
-  | { readonly kind: 'serviceBinding'; readonly value: ServiceBinding };
+  | { readonly kind: 'serviceBinding'; readonly value: ServiceBinding }
+  | { readonly kind: 'tableType'; readonly value: TableType }
+  | { readonly kind: 'lockObject'; readonly value: LockObject }
+  | { readonly kind: 'enhancement'; readonly value: Enhancement }
+  | { readonly kind: 'document'; readonly value: KnowledgeDocument }
+  /** An object in the ABAP file format. */
+  | { readonly kind: 'structured'; readonly value: StructuredObject };
 
 export type Definition =
   | {
@@ -66,6 +87,12 @@ export interface DeployObject extends ObjectRef {
   readonly structure?: boolean;
   /** For a transparent table: its technical settings, which are written apart. */
   readonly settings?: TableSettings;
+  /** For `PROG`: an include instead of a report. */
+  readonly include?: boolean;
+  /** For a program or a class that has or had them: its text elements, which are written apart. */
+  readonly texts?: TextElements;
+  /** For `FUGR`: the includes and modules the change takes out of the group. */
+  readonly removed?: readonly Part[];
 }
 
 /**
@@ -185,6 +212,11 @@ export interface UsersOutcome {
   readonly users: readonly (ObjectRef & { readonly package: string | null })[];
   /** Whether the system returned all of them. */
   readonly complete: boolean;
+  /**
+   * The system keeps no list of users for objects of this kind: an empty answer says nothing.
+   * Seen on A4H for an include, which a report used, and for application log objects.
+   */
+  readonly notKept?: boolean;
 }
 
 /** One connection to the system, for one deployment. */
@@ -224,6 +256,21 @@ export interface AbapSession {
   settings(table: ObjectRef): Promise<TableSettings | null>;
   /** Writes the technical settings of a table and puts them into effect. */
   writeSettings(table: ObjectRef, settings: TableSettings, options: WriteOptions): Promise<Outcome>;
+  /** Deletes an include or a module of a function group. */
+  deletePart(object: ObjectRef, part: Part, options: WriteOptions): Promise<Outcome>;
+  /** The text elements of a program or a class as a developer sees them. */
+  texts(object: ObjectRef): Promise<TextElements>;
+  /**
+   * Writes the text elements of an active object and puts them into effect.
+   *
+   * @param current What the system holds, so that only what differs is written.
+   */
+  writeTexts(
+    object: ObjectRef,
+    texts: TextElements,
+    current: TextElements,
+    options: WriteOptions,
+  ): Promise<Outcome>;
   /** Activates the objects together: all of them, or none. */
   activate(refs: readonly ObjectRef[]): Promise<ActivationOutcome>;
   delete(ref: ObjectRef, options: WriteOptions): Promise<Outcome>;

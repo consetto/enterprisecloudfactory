@@ -7,7 +7,7 @@ import {
   readRepository,
   WRITE_ORDER,
 } from '../src/index.ts';
-import { classXml, packageXml, progXml, promotions, settings } from './fixture.ts';
+import { classXml, packageXml, promotions, settings, tranXml } from './fixture.ts';
 
 const read = (files: Map<string, string>, rootPackage = 'ZPROMO') =>
   readRepository(files, { rootPackage });
@@ -162,10 +162,9 @@ describe('reading a repository', () => {
 
   it('reports objects of types the deployment cannot write', () => {
     const files = promotions();
-    files.set('src/zpromo_report.prog.abap', 'REPORT zpromo_report.');
-    files.set('src/zpromo_report.prog.xml', progXml('ZPROMO_REPORT'));
-    const report = read(files).objects.find((object) => object.type === 'PROG');
-    expect(report).toMatchObject({ name: 'ZPROMO_REPORT', supported: false });
+    files.set('src/zpromo_start.tran.xml', tranXml('ZPROMO_START'));
+    const report = read(files).objects.find((object) => object.type === 'TRAN');
+    expect(report).toMatchObject({ name: 'ZPROMO_START', supported: false });
   });
 
   it('says what is wrong with files that are not in abapGit format', () => {
@@ -346,13 +345,12 @@ describe('what changed between two revisions (DEP-21)', () => {
 
   it('puts changed objects of types it cannot write aside, so nothing is written', () => {
     const head = promotions();
-    head.set('src/zpromo_report.prog.abap', 'REPORT zpromo_report.');
-    head.set('src/zpromo_report.prog.xml', progXml('ZPROMO_REPORT'));
+    head.set('src/zpromo_start.tran.xml', tranXml('ZPROMO_START'));
     const changes = changesBetween(read(promotions()), read(head));
     expect(changes.writes).toEqual([]);
     expect(
       changes.unsupported.map((change) => `${change.kind} ${change.type} ${change.name}`),
-    ).toEqual(['create PROG ZPROMO_REPORT']);
+    ).toEqual(['create TRAN ZPROMO_START']);
   });
 
   it('writes a package before the packages in it, whatever their names are', () => {

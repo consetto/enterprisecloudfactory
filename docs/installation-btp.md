@@ -172,6 +172,10 @@ repository); this step says what ECF needs of it.
 The route of ARC-1 is public, as every route of the shared domain is: it is protected by the keys.
 ARC-1 can also limit the addresses that may call it (`ARC1_ALLOWED_CLIENT_IPS`).
 
+ARC-1 takes 600 requests in a minute from one address unless told otherwise. ECF waits when it
+reaches that limit. Where large deployments or several at a time become slow, raise it with
+`ARC1_MCP_HTTP_RATE_LIMIT`.
+
 ARC-1's deployment creates role collections of its own ("ARC-1 ..."). ECF does not need them: it
 calls ARC-1 with the keys, not as a person.
 

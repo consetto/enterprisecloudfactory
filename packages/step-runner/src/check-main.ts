@@ -44,6 +44,7 @@ import {
   harness,
   listedTests,
   NO_CODE_FROM_TEXT,
+  NOT_TRANSLATED,
   reportedTests,
 } from './unit-tests.ts';
 
@@ -177,6 +178,7 @@ function main(): number {
     JSON.stringify({
       input_folder: join(work, task.folder),
       input_filter: [],
+      exclude_filter: [NOT_TRANSLATED],
       output_folder: output,
       write_unit_tests: true,
       write_source_map: false,

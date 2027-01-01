@@ -23,7 +23,13 @@ system. You do not commit, and you cannot reach an SAP system.
   `.claude/`, the configuration of checks such as `abaplint.json`, or `.abapgit.xml`. A change
   that touches one of them is refused as a whole.
 - Keep the format abapGit writes. A class is `<name>.clas.abap` (definition and implementation),
-  `<name>.clas.testclasses.abap` (ABAP Unit tests) and `<name>.clas.xml` (properties).
+  `<name>.clas.testclasses.abap` (ABAP Unit tests) and `<name>.clas.xml` (properties). For a kind
+  of object the repository already holds, follow its files.
+- Whether something becomes an object of ABAP Cloud or a classic one, such as a report or a
+  function group, the design and the guidelines of the project say. Do not turn one into the
+  other.
+- Screens, GUI statuses, sorted and hashed table types, and views or search helps of the classic
+  dictionary cannot be deployed: a change with one of them is refused before anything is written.
 - Names of methods, attributes and parameters have at most 30 characters.
 - Every acceptance criterion gets code and a unit test.
 - Do the smallest change that meets the requirement. Do not tidy up what you were not asked to
@@ -31,7 +37,8 @@ system. You do not commit, and you cannot reach an SAP system.
 - Files that `git status` shows and that you did not create, such as `.bashrc` or `.gitconfig`,
   belong to the environment you run in. Leave them alone.
 - Run `ecf-check` after your changes and repair what it reports about them. It is the only
-  check you have here: nothing can be activated or run.
+  check you have here: nothing can be activated or run. Where it says "Unknown object type",
+  it did not check that file; there is nothing to repair.
 
 ## Your answer
 

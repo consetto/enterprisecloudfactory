@@ -11,7 +11,8 @@
  * version of the system to a branch of its own and opens a pull request for people to approve;
  * it never merges. ECF writes what it can write faithfully: the source of an object git already
  * has, and the removal of an object the system no longer has. An object git does not have at
- * all needs its metadata file, which ECF cannot write; that blocks, with what to do.
+ * all needs its metadata file, which ECF cannot write; that blocks, with what to do. So do the
+ * modules of a function group, whose interface is in such a file, and text elements.
  */
 
 import { createHash } from 'node:crypto';
@@ -20,9 +21,11 @@ import {
   definitionOf,
   type Part,
   sameRewritten,
+  sameTexts,
   sameValues,
 } from '@ecf/abap-deploy';
 import {
+  filesOfObject,
   type Repository,
   type RepositoryObject,
   readRepository,
@@ -185,6 +188,7 @@ export class TransportGitExecutor implements StepExecutor {
     session: AbapSession,
     ref: { type: string; name: string },
     inGit: RepositoryObject,
+    repository: Repository,
   ): Promise<Compared> {
     const object = `${ref.type} ${ref.name}`;
     const translated = sourceObject(inGit);
@@ -198,25 +202,53 @@ export class TransportGitExecutor implements StepExecutor {
       };
     }
     const git = new Map(translated.value.includes.map((part) => [part.include, part.source]));
-    const main = inGit.sources.find(
-      (source) => source.path.split('/').at(-1) === sourceFileName(ref.type, ref.name, 'main'),
-    );
-    const folder = folderOf(main?.path ?? inGit.xml?.path ?? '');
+    const folder = folderOf(filesOfObject(inGit)[0] ?? '');
     const parts: string[] = [];
     const changes: FileChange[] = [];
-    for (const part of ref.type === 'CLAS' ? CLASS_PARTS : (['main'] as const)) {
+    const notWritten: string[] = [];
+    const held =
+      ref.type === 'CLAS'
+        ? CLASS_PARTS
+        : ref.type === 'FUGR'
+          ? (Object.keys((await session.state(ref)).parts) as Part[])
+          : (['main'] as const);
+    for (const part of new Set<Part>([...held, ...(ref.type === 'FUGR' ? git.keys() : [])])) {
       const system = await session.source(ref, part);
       if (normal(system) === normal(git.get(part))) continue;
       const name = sourceFileName(ref.type, ref.name, part);
       if (name === undefined) continue;
       parts.push(part);
+      // Of a function group only the source of an include both have stands in one file alone.
+      if (
+        ref.type === 'FUGR' &&
+        (part.startsWith('module ') || system === null || !git.has(part))
+      ) {
+        notWritten.push(part);
+        continue;
+      }
       // A part nobody wrote in the system has no file in git.
       changes.push({
         path: `${folder}${name}`,
         content: normal(system) === '' ? null : asFile(system ?? ''),
       });
     }
+    const defined = definitionOf(inGit, repository);
+    const texts = 'object' in defined ? defined.object.texts : undefined;
+    if (texts !== undefined && !sameTexts(await session.texts(ref), texts)) {
+      parts.push('text elements');
+      notWritten.push('text elements');
+    }
     if (parts.length === 0) return { entry: { object, state: 'same' } };
+    if (notWritten.length > 0) {
+      return {
+        entry: {
+          object,
+          state: 'differs',
+          parts,
+          reason: `it writes no files for ${notWritten.join(', ')}; bring it to git with abapGit`,
+        },
+      };
+    }
     return { entry: { object, state: 'differs', parts }, changes };
   }
 
@@ -524,12 +556,14 @@ export class TransportGitExecutor implements StepExecutor {
               ? { entry: { object: entry.object, state: 'same' } }
               : {
                   entry: { object: entry.object, state: 'deleted' },
-                  changes: [
-                    ...(known.xml ? [known.xml.path] : []),
-                    ...known.sources.map((source) => source.path),
-                  ].map((path) => ({ path, content: null })),
+                  changes: filesOfObject(known).map((path) => ({ path, content: null })),
                 },
           );
+          continue;
+        }
+        // The system generates the class of a communication target, with a key of its own in it.
+        if (type === 'CLAS' && gitObjects.has(`COTA ${name}`)) {
+          compared.push({ entry: { object: entry.object, state: 'same' } });
           continue;
         }
         if (known === undefined) {
@@ -546,7 +580,7 @@ export class TransportGitExecutor implements StepExecutor {
         try {
           compared.push(
             SOURCE_TYPES.includes(type)
-              ? await this.compareSource(session, ref, known)
+              ? await this.compareSource(session, ref, known, inGit)
               : await this.compareValues(session, ref, known, inGit),
           );
         } catch (error) {

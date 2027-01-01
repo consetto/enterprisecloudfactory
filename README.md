@@ -215,7 +215,8 @@ ECF stands on the work of others:
 - [ARC-1](https://github.com/arc-mcp/arc-1) connects ECF and its agents to the ABAP system
 - [abaplint](https://abaplint.org) checks ABAP without a system
 - [abapGit](https://abapgit.org) defines the file format the code is kept in
-- [SAP Cloud Application Programming Model](https://cap.cloud.sap) is the framework of the backend
+- [SAP Cloud Application Programming Model](https://cap.cloud.sap) is the base of the app:
+  services, database access, sign-in and event queue
 - [calmcp - CALM MCP](https://github.com/consetto/calmcp) shares its Cloud ALM client with ECF
 
 ## History

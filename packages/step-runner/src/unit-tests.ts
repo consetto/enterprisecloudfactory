@@ -54,6 +54,14 @@ export function listedTests(index: string): ListedTests[] {
 }
 
 /**
+ * The files of types the transpiler does not know, as a pattern for its configuration. It stops
+ * at the first of them, and then no class of the repository is tested. No unit test runs what
+ * they hold: documentation, scalar functions, caches, and types kept as JSON.
+ */
+export const NOT_TRANSLATED =
+  '\\.(?:cota|desd|drty|dsfd|dtdc|dtsc|evtb|nont|ront|sktd|smbc|uiad)\\.[a-z]+$';
+
+/**
  * Whether a source hands the transpiler JavaScript to take as it stands. The transpiler does so
  * for `WRITE '@KERNEL …'`, which the library of the runtime is written with. Any file that
  * holds the word is refused, in whatever case: no source of a customer needs it.

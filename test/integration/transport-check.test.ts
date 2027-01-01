@@ -20,6 +20,13 @@ import {
 import cds from '@sap/cds';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { FakeSystem } from '../../packages/abap-deploy/test/fake-system.ts';
+import {
+  documentFiles,
+  type Files,
+  groupFiles,
+  programFiles,
+  structuredFiles,
+} from '../../packages/abap-deploy/test/files.ts';
 import { classXml, packageXml, settings } from '../../packages/abapgit/test/fixture.ts';
 import { BackendAgents } from '../../srv/agents/backend.ts';
 import { CodeReviewExecutor } from '../../srv/agents/code-review.ts';
@@ -1347,6 +1354,86 @@ describe('the comparison with git of an object that is written from values', () 
     expect(other.inGit?.outcome).toBe('blocked');
     expect(other.run.status).toBe('stopped');
     expect(git.commits).toEqual([]);
+  });
+});
+
+describe('the comparison with git of function groups, text elements and the newer formats', () => {
+  const ONE = [{ id: 'DEVK900001', origin: 'assigned' as const }];
+  /** The objects of these files as the system holds them, as a deployment reads them. */
+  const fromFiles = (files: Files): DeployObject[] => {
+    const repository = readRepository(new Map([['.abapgit.xml', settings()], ...files]), {
+      rootPackage: 'ZORDERS',
+    });
+    return repository.objects.map((object) => {
+      const defined = definitionOf(object, repository);
+      if ('problems' in defined) throw new Error(defined.problems.join(' '));
+      return defined.object;
+    });
+  };
+  const compare = async (inGit: Files, inSystem: Files) => {
+    held(classOf('ZCL_ORDER', '', WITH_TEST), 'DEVK900001');
+    for (const object of fromFiles(inSystem)) held(object, 'DEVK900001');
+    git.revisions.set(BASE, {
+      ...repositoryWith([classOf('ZCL_ORDER', '', WITH_TEST)]),
+      ...Object.fromEntries(inGit),
+    });
+    const { inGit: compared } = await check(ONE, { repository: 'as-is' });
+    return compared?.objects.filter((object) => object.object !== 'CLAS ZCL_ORDER');
+  };
+  const group = (forms: string, read: string, symbol = 'Order') =>
+    groupFiles('ZORDER', {
+      includes: { LZORDERF01: forms },
+      modules: { ZORDER_READ: read },
+      symbols: { '001': symbol },
+    });
+
+  it('brings a changed include of a function group to git', async () => {
+    expect(await compare(group('* old\n', 'x = 1.'), group('* new\n', 'x = 1.'))).toEqual([
+      { object: 'FUGR ZORDER', state: 'differs', parts: ['include LZORDERF01'], written: true },
+    ]);
+    expect(git.commits[0]?.changes).toEqual([
+      { path: 'src/zorder.fugr.lzorderf01.abap', content: '* new\n' },
+    ]);
+  });
+
+  it('blocks for a module and for text elements, which stand in the metadata', async () => {
+    const [found] =
+      (await compare(group('* a\n', 'x = 1.'), group('* b\n', 'x = 2.', 'New'))) ?? [];
+    expect(found?.state).toBe('differs');
+    expect(found?.parts).toEqual(['include LZORDERF01', 'module ZORDER_READ', 'text elements']);
+    expect(found?.reason).toBe(
+      'it writes no files for module ZORDER_READ, text elements; bring it to git with abapGit',
+    );
+    expect(git.commits).toEqual([]);
+  });
+
+  it('sees a changed text of a report whose source is the same', async () => {
+    const report = (title: string) => programFiles('ZORDERS_LIST', { symbols: { '001': title } });
+    const [found] = (await compare(report('Orders'), report('All orders'))) ?? [];
+    expect(found).toMatchObject({ state: 'differs', parts: ['text elements'] });
+  });
+
+  it('compares an object in the ABAP file format and a document, and takes both out of git', async () => {
+    const files: Files = [
+      ...structuredFiles('aplo', 'ZORDER_LOG', { subobjects: [] }),
+      ...documentFiles('ZI_ORDER', { ZI_ORDER: 'Orders' }),
+    ];
+    expect(await compare(files, files)).toEqual([
+      { object: 'APLO ZORDER_LOG', state: 'same' },
+      { object: 'SKTD ZI_ORDER', state: 'same' },
+    ]);
+    system.objects.delete('APLO ZORDER_LOG');
+    await check(ONE, { repository: 'as-is' });
+    expect(git.commits[0]?.changes).toEqual([{ path: 'src/zorder_log.aplo.json', content: null }]);
+  });
+
+  it('does not compare the class the system generated for a communication target', async () => {
+    const target = structuredFiles('cota', 'ZORDER_TARGET', { configuration: {} });
+    held(classOf('ZORDER_TARGET'), 'DEVK900001');
+    expect(await compare(target, target)).toEqual([
+      { object: 'CLAS ZORDER_TARGET', state: 'same' },
+      { object: 'COTA ZORDER_TARGET', state: 'same' },
+    ]);
   });
 });
 

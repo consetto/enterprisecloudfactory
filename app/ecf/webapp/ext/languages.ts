@@ -4,7 +4,7 @@ import type * as Monaco from 'monaco-editor';
 export function languageOf(path: string): string {
   const name = path.toLowerCase();
   if (name.endsWith('.abap')) return 'abap';
-  if (/\.(asddls|asdcls|asbdef|acds)$/.test(name)) return 'cds';
+  if (/\.(asddls|asdcls|asbdef|acds|asdtdc)$/.test(name)) return 'cds';
   if (name.endsWith('.xml')) return 'xml';
   if (/\.ya?ml$/.test(name)) return 'yaml';
   if (/\.(md|markdown)$/.test(name)) return 'markdown';

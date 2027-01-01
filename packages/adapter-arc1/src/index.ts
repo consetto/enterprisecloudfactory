@@ -22,12 +22,14 @@ import {
   reasonOf,
   refusalOf,
   saysNotFound,
+  whenTaken,
 } from './connection.ts';
 
 export type { Arc1Connection } from './connection.ts';
 export { Arc1Deployment, DEPLOYMENT_TOOLS } from './deployment.ts';
 
 import { jsonOf } from './deployment.ts';
+import { comparable, DEFINITION_TYPES, partArguments } from './parts.ts';
 
 /**
  * The tools of ARC-1 that agents of ECF get: search, read source and definitions, navigate to
@@ -56,7 +58,7 @@ export class Arc1System implements SystemPort {
   }
 
   async open(signal?: AbortSignal): Promise<SystemSession> {
-    const { label } = this;
+    const { label, connection } = this;
     const { client, tools: listed } = await connect(this.connection, signal);
     const tools: SystemTool[] = listed
       .filter((tool) => READ_TOOLS.includes(tool.name))
@@ -94,10 +96,15 @@ export class Arc1System implements SystemPort {
       }
       let result: Awaited<ReturnType<Client['callTool']>>;
       try {
-        result = await client.callTool({ name: tool, arguments: { ...input } }, undefined, {
-          timeout: CALL_TIMEOUT_MS,
-          ...(signal ? { signal } : {}),
-        });
+        result = await whenTaken(
+          connection,
+          () =>
+            client.callTool({ name: tool, arguments: { ...input } }, undefined, {
+              timeout: CALL_TIMEOUT_MS,
+              ...(signal ? { signal } : {}),
+            }),
+          signal,
+        );
       } catch (error) {
         // The lookup could not be made. The agent hears it and can go on without it.
         return { text: `The lookup failed: ${reasonOf(error)}`, failed: true };
@@ -121,23 +128,46 @@ export class Arc1System implements SystemPort {
       object: { readonly type: string; readonly name: string },
       part: string,
     ): Promise<string | null> => {
+      const found = await sourceOf(object, part);
+      // An include is a program in git and a type of its own for ARC-1, which does not find it
+      // as a program.
+      return found === null && object.type === 'PROG'
+        ? sourceOf({ type: 'INCL', name: object.name }, part)
+        : found;
+    };
+    /** Whether the system has a module, as far as its search says. Other parts count as there. */
+    const moduleExists = async (part: string): Promise<boolean> => {
+      const name = /^module (.+)$/.exec(part)?.[1];
+      if (name === undefined || !offered.has('SAPSearch')) return true;
+      const found = await call('SAPSearch', { query: name, objectType: 'FUNC', maxResults: 50 });
+      return found.failed || found.text.toUpperCase().includes(`"${name.toUpperCase()}"`);
+    };
+    const sourceOf = async (
+      object: { readonly type: string; readonly name: string },
+      part: string,
+    ): Promise<string | null> => {
       if (!offered.has('SAPRead')) {
         throw new Error(`ARC-1 does not offer ECF the tool that reads source of ${label}.`);
       }
       let result: Awaited<ReturnType<Client['callTool']>>;
       try {
-        result = await client.callTool(
-          {
-            name: 'SAPRead',
-            arguments: {
-              type: object.type,
-              name: object.name,
-              format: 'editable',
-              ...(object.type === 'CLAS' && part !== 'main' ? { include: part } : {}),
-            },
-          },
-          undefined,
-          { timeout: CALL_TIMEOUT_MS, ...(signal ? { signal } : {}) },
+        result = await whenTaken(
+          connection,
+          () =>
+            client.callTool(
+              {
+                name: 'SAPRead',
+                arguments: {
+                  ...partArguments(object.type, object.name, part),
+                  ...(DEFINITION_TYPES.has(object.type)
+                    ? { version: 'active' }
+                    : { format: 'editable' }),
+                },
+              },
+              undefined,
+              { timeout: CALL_TIMEOUT_MS, ...(signal ? { signal } : {}) },
+            ),
+          signal,
         );
       } catch (error) {
         throw new Error(`Reading ${object.type} ${object.name} failed: ${reasonOf(error)}`);
@@ -150,10 +180,12 @@ export class Arc1System implements SystemPort {
       if (result.isError === true) {
         // ARC-1 answers a read of what is not there as an error that says so.
         if (saysNotFound(answer)) return null;
+        // Of a function module that is not there the system says that it failed.
+        if (object.type === 'FUGR' && !(await moduleExists(part))) return null;
         throw new Error(`Reading ${object.type} ${object.name} failed: ${refusalOf(answer)}`);
       }
       const read = (jsonOf(answer) as { source?: unknown } | null)?.source;
-      return typeof read === 'string' ? read : null;
+      return typeof read === 'string' ? comparable(object.type, part, read) : null;
     };
 
     return { tools, call, source, close: () => client.close() };

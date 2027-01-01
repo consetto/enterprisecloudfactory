@@ -3,7 +3,14 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { describe, expect, it } from 'vitest';
-import { adviceOn, reasonOf, refusalOf, saysNoAnswer, saysNotFound } from '../src/connection.ts';
+import {
+  adviceOn,
+  reasonOf,
+  refusalOf,
+  saysNoAnswer,
+  saysNotFound,
+  whenTaken,
+} from '../src/connection.ts';
 import { Arc1Deployment, DEPLOYMENT_TOOLS } from '../src/index.ts';
 
 type Input = Record<string, unknown>;
@@ -15,7 +22,11 @@ type Answer = string | { text: string; isError: true } | Error | typeof LOST;
  * A server in memory that answers as ARC-1 was seen to answer (1.11.0 on A4H), and notes its
  * calls.
  */
-function arc1(answer: (tool: string, input: Input) => Answer, tools = DEPLOYMENT_TOOLS) {
+function arc1(
+  answer: (tool: string, input: Input) => Answer,
+  tools = DEPLOYMENT_TOOLS,
+  pauses: number[] = [],
+) {
   const calls: { tool: string; input: Input }[] = [];
   /** How often a connection was opened. */
   const opened = { count: 0 };
@@ -47,6 +58,7 @@ function arc1(answer: (tool: string, input: Input) => Answer, tools = DEPLOYMENT
     apiKey: 'key-for-tests',
     label: 'A4H',
     transport,
+    pause: async (ms) => void pauses.push(ms),
   });
   return { system, calls, opened };
 }
@@ -1481,5 +1493,301 @@ describe('a deployment session', () => {
     await expect(system.open()).rejects.toThrow(
       "ARC-1 does not offer ECF the tools a deployment to the SAP system A4H needs: SAPWrite, SAPActivate, SAPDiagnose, SAPTransport. Check the profile of ECF's deployment key at ARC-1.",
     );
+  });
+});
+
+describe('programs through ARC-1', () => {
+  const state = JSON.stringify({
+    sections: [{ section: 'main', active: version('aa'), inactive: version('aa') }],
+  });
+  const include: DeployObject = {
+    type: 'PROG',
+    name: 'ZPROMO_FORMS',
+    package: 'ZPROMO',
+    description: 'Forms',
+    include: true,
+    definition: { kind: 'source', layout: 'kept', parts: [{ part: 'main', source: '* x\n' }] },
+  };
+
+  it('names an include as ARC-1 does, whether it was created or found', async () => {
+    const { system, calls } = arc1((tool, input) => {
+      if (tool === 'SAPSearch') return hit('PROG/I', 'ZPROMO_FORMS');
+      if (input.action === 'object_state') return state;
+      return 'Done.';
+    });
+    const session = await system.open();
+    await session.create(include, {});
+    await session.writePart(include, { part: 'main', source: '* y\n' }, {});
+    await session.activate([{ type: 'PROG', name: 'ZPROMO_FORMS' }]);
+    await session.close();
+
+    const other = await system.open();
+    expect((await other.state({ type: 'PROG', name: 'ZPROMO_FORMS' })).exists).toBe(true);
+    expect(await other.users({ type: 'PROG', name: 'ZPROMO_FORMS' })).toEqual({
+      users: [],
+      complete: true,
+      notKept: true,
+    });
+    await other.delete({ type: 'PROG', name: 'ZPROMO_FORMS' }, {});
+    await other.close();
+    expect(calls.filter(({ tool }) => tool !== 'SAPSearch').map(({ input }) => input.type)).toEqual(
+      ['INCL', 'INCL', 'INCL', 'INCL', 'INCL'],
+    );
+  });
+
+  it('asks for no syntax check and no tests of an include alone', async () => {
+    const { system, calls } = arc1((tool) =>
+      tool === 'SAPSearch' ? hit('PROG/I', 'ZPROMO_FORMS') : 'Done.',
+    );
+    const session = await system.open();
+    expect(await session.syntax([{ type: 'PROG', name: 'ZPROMO_FORMS' }], 'active')).toEqual([
+      undefined,
+    ]);
+    expect(await session.unitTests({ type: 'PROG', name: 'ZPROMO_FORMS' })).toMatchObject({
+      tests: 0,
+    });
+    expect(calls.every(({ tool }) => tool === 'SAPSearch')).toBe(true);
+  });
+
+  it('reads the text elements by part, and writes only the parts that differ', async () => {
+    const held: Record<string, string> = {
+      symbols: '@MaxLength:10\r\n001=Price\r\n\r\n@MaxLength:20\r\n002=a = b\r\n',
+      selections:
+        '@DDICReference\r\nP_BUKRS =Company Code\r\n\r\nP_NAME  =Name\r\n\r\nP_X=?...\r\n',
+      headings: 'listHeader=List\r\n\r\ncolumnHeader_1=\r\ncolumnHeader_2=Two\r\n',
+    };
+    const { system, calls } = arc1((_tool, input) =>
+      input.type === 'TEXT_ELEMENTS' ? (held[String(input.include)] ?? '') : 'Done.',
+    );
+    const session = await system.open();
+    const report = { type: 'PROG', name: 'ZPROMO_REPORT' };
+    const texts = await session.texts(report);
+    expect(texts).toEqual({
+      symbols: [
+        { key: '001', text: 'Price', length: 10 },
+        { key: '002', text: 'a = b', length: 20 },
+      ],
+      selections: [
+        { name: 'P_BUKRS', text: '', fromDictionary: true },
+        { name: 'P_NAME', text: 'Name', fromDictionary: false },
+      ],
+      headings: ['List', '', 'Two'],
+    });
+    calls.length = 0;
+    const changed = {
+      ...texts,
+      symbols: [{ key: '001', text: 'Amount', length: 10 }],
+    };
+    expect(await session.writeTexts(report, changed, texts, { transport: 'A4HK900001' })).toEqual({
+      ok: true,
+    });
+    expect(calls).toEqual([
+      {
+        tool: 'SAPWrite',
+        input: {
+          action: 'edit_text_symbols',
+          type: 'PROG',
+          name: 'ZPROMO_REPORT',
+          textPart: 'symbols',
+          source: '@MaxLength:10\n001=Amount\n',
+          transport: 'A4HK900001',
+        },
+      },
+    ]);
+  });
+});
+
+describe('the further types of objects through ARC-1', () => {
+  const given = (type: string, name: string, definition: DeployObject['definition']) =>
+    ({ type, name, package: 'ZPROMO', description: 'Text', definition }) as DeployObject;
+  const writes = (calls: { tool: string; input: Input }[]) =>
+    calls.filter(({ tool }) => tool === 'SAPWrite').map(({ input }) => input);
+
+  it('reads a definition with its version, and writes it without a hash', async () => {
+    let held = 'inactive';
+    const { system, calls } = arc1((tool) =>
+      tool === 'SAPSearch'
+        ? hit('DRTY/DF', 'ZTYPE')
+        : tool === 'SAPRead'
+          ? JSON.stringify({ name: 'ZTYPE', version: held, source: 'define type\r\nZTYPE' })
+          : 'Done.',
+    );
+    const session = await system.open();
+    const draft = (await session.state({ type: 'DRTY', name: 'ZTYPE' })).parts.main;
+    expect(draft?.active).toBeNull();
+    held = 'active';
+    const active = (await session.state({ type: 'DRTY', name: 'ZTYPE' })).parts.main;
+    expect(active).toEqual({ active: draft?.inactive, inactive: draft?.inactive });
+    expect(await session.source({ type: 'DRTY', name: 'ZTYPE' }, 'main')).toContain('define type');
+    const part = { part: 'main', source: 'new' } as const;
+    const object = given('DRTY', 'ZTYPE', { kind: 'source', layout: 'kept', parts: [part] });
+    await session.writePart(object, part, { expected: 'aa' });
+    expect(writes(calls)[0]).not.toHaveProperty('expectedSourceHash');
+    await session.close();
+  });
+
+  it('switches off the lock parameters the system adds by itself', async () => {
+    const parameter = (fieldName: string, parameterWanted = true) => ({
+      parameterName: fieldName,
+      tableName: 'ZPROMO',
+      fieldName,
+      parameterWanted,
+    });
+    const { system, calls } = arc1((tool) =>
+      tool === 'SAPRead'
+        ? JSON.stringify({
+            description: 'Text',
+            primaryTable: { tableName: 'ZPROMO', lockMode: 'E' },
+            secondaryTables: [],
+            lockParameters: [parameter('ID'), parameter('YEAR')],
+            allowRFC: false,
+          })
+        : 'Done.',
+    );
+    const session = await system.open();
+    const done = await session.create(
+      given('ENQU', 'EZPROMO', {
+        kind: 'lockObject',
+        value: {
+          name: 'EZPROMO',
+          description: 'Text',
+          remote: false,
+          tables: [{ table: 'ZPROMO', mode: 'E' }],
+          parameters: [{ name: 'ID', table: 'ZPROMO', field: 'ID' }],
+        },
+      }),
+      { transport: 'REQ1' },
+    );
+    expect(done.ok).toBe(true);
+    const [created, updated] = writes(calls);
+    expect(created).toMatchObject({ action: 'create', transport: 'REQ1' });
+    expect(updated).toMatchObject({ action: 'update', transport: 'REQ1' });
+    expect(JSON.parse(String(updated?.source)).lockParameters).toEqual([
+      parameter('ID'),
+      parameter('YEAR', false),
+    ]);
+    await session.close();
+  });
+
+  it('does not write over a table type whose keys would be gone', async () => {
+    const row = { rowType: 'ZPROMO_S', rowTypeKind: 'dictionaryType', plainStandardTable: false };
+    const { system, calls } = arc1((tool) => (tool === 'SAPRead' ? JSON.stringify(row) : 'Done.'));
+    const session = await system.open();
+    const done = await session.writeValues(
+      given('TTYP', 'ZTT', {
+        kind: 'tableType',
+        value: {
+          name: 'ZTT',
+          description: 'Text',
+          rowType: 'ZPROMO_S',
+          builtIn: false,
+          length: 0,
+          decimals: 0,
+          plain: true,
+        },
+      }),
+      {},
+    );
+    expect(done).toMatchObject({ ok: false, message: expect.stringContaining('would remove') });
+    expect(writes(calls)).toEqual([]);
+    await session.close();
+  });
+
+  it('creates a document first and gives it its texts when its nodes are known', async () => {
+    const { system, calls } = arc1((tool) => (tool === 'SAPRead' ? 'To be written.\n' : 'Done.'));
+    const session = await system.open();
+    await session.create(
+      given('SKTD', 'ZI_PROMO', {
+        kind: 'document',
+        value: {
+          name: 'ZI_PROMO',
+          of: { type: 'DDLS/DF', name: 'ZI_PROMO' },
+          sections: [{ node: 'ZI_PROMO', text: 'About' }],
+          withShortText: [],
+        },
+      }),
+      {},
+    );
+    expect(writes(calls)).toMatchObject([
+      { action: 'create', refObjectType: 'DDLS/DF', refObjectName: 'ZI_PROMO' },
+      { action: 'update', source: 'About\n' },
+    ]);
+    await session.close();
+  });
+
+  it('asks for the users of a communication target by its generated class', async () => {
+    const entry = (type: string, name: string) => ({
+      type,
+      name,
+      packageName: 'ZPROMO',
+      parentUri: '/sap/bc/adt/packages/zpromo',
+    });
+    const { system, calls } = arc1(() =>
+      JSON.stringify({
+        references: [entry('COTA/TYP', 'ZTARGET'), entry('CLAS/OC', 'ZCL_CALLER')],
+      }),
+    );
+    const session = await system.open();
+    expect((await session.users({ type: 'COTA', name: 'ZTARGET' })).users).toEqual([
+      { type: 'CLAS', name: 'ZCL_CALLER', package: 'ZPROMO' },
+    ]);
+    expect(calls.at(-1)?.input).toMatchObject({ type: 'CLAS', name: 'ZTARGET' });
+    await session.close();
+  });
+});
+
+describe('a limit of ARC-1 for requests in a minute', () => {
+  const limited = {
+    text: JSON.stringify({ error: 'rate_limited', retryAfter: 7, message: 'Rate limit exceeded' }),
+    isError: true,
+  } as const;
+  const write = (session: Awaited<ReturnType<Arc1Deployment['open']>>) =>
+    session.writePart(classObject, { part: 'main', source: 'x' }, {});
+
+  it('is waited for as long as ARC-1 says, and then the same request is made again', async () => {
+    const pauses: number[] = [];
+    let left = 2;
+    const { system, calls } = arc1(
+      () => {
+        left -= 1;
+        return left >= 0 ? limited : 'Done.';
+      },
+      DEPLOYMENT_TOOLS,
+      pauses,
+    );
+    const session = await system.open();
+    expect(await write(session)).toEqual({ ok: true });
+    expect(pauses).toEqual([8000, 8000]);
+    expect(new Set(calls.map((call) => JSON.stringify(call)))).toHaveLength(1);
+    await session.close();
+  });
+
+  it('is an error when it does not end, and another refusal is not waited for', async () => {
+    const pauses: number[] = [];
+    let answer: Answer = limited;
+    const { system } = arc1(() => answer, DEPLOYMENT_TOOLS, pauses);
+    const session = await system.open();
+    expect(await write(session)).toMatchObject({ ok: false });
+    expect(pauses.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(180_000);
+    pauses.length = 0;
+    answer = { text: 'The object is locked.', isError: true };
+    expect(await write(session)).toMatchObject({ ok: false });
+    expect(pauses).toEqual([]);
+    await session.close();
+  });
+
+  it('is waited for too where the web server of ARC-1 answers it', async () => {
+    const pauses: number[] = [];
+    let asked = 0;
+    const refused = Object.assign(new Error('Too many requests'), { code: 429 });
+    const result = await whenTaken(
+      { url: '', apiKey: '', label: 'A4H', pause: async (ms) => void pauses.push(ms) },
+      async () => {
+        asked += 1;
+        if (asked === 1) throw refused;
+        return 'taken';
+      },
+    );
+    expect([result, asked, pauses]).toEqual(['taken', 2, [10_000]]);
   });
 });

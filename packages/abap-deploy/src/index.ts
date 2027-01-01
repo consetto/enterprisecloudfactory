@@ -10,6 +10,7 @@ export {
   type ObjectResult,
   objectsOfRequest,
   sameRewritten,
+  sameTexts,
   sameValues,
   UPDATE_THE_BRANCH,
 } from './deploy.ts';

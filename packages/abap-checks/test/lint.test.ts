@@ -52,6 +52,20 @@ describe('abaplint on the files of a revision', () => {
     expect(findings.every((finding) => finding.path === 'src/zcl_bad.clas.abap')).toBe(true);
   });
 
+  it('says of a type abaplint does not know that it was not checked, and not that it is wrong', () => {
+    const { findings } = lintAbap({
+      files: files({
+        'src/zf_sum.dsfd.acds': 'define scalar function zf_sum returns abap.int4;\n',
+        'src/z_cache.desd.json': '{}\n',
+      }),
+    });
+    expect(findings.map(({ path, severity }) => [path, severity])).toEqual([
+      ['src/z_cache.desd.json', 'info'],
+      ['src/zf_sum.dsfd.acds', 'info'],
+    ]);
+    expect(findings[0]?.message).toContain('did not check it');
+  });
+
   it('finds code that cannot be parsed', () => {
     const { findings } = lintAbap({
       files: files({

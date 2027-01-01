@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@ecf/abap-deploy": "*",
+    "@ecf/abapgit": "*",
     "@ecf/core": "*",
     "@modelcontextprotocol/sdk": "^1.32.2"
   }

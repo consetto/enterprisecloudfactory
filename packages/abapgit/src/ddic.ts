@@ -78,7 +78,8 @@ export interface MessageClass {
 
 export type Translation<T> = { readonly value: T } | { readonly problems: readonly string[] };
 
-type Row = Readonly<Record<string, unknown>>;
+/** A structure of the metadata, by the names of its fields. */
+export type Row = Readonly<Record<string, unknown>>;
 
 /**
  * The dictionary keeps some built-in types under short internal codes, and abapGit writes those.
@@ -93,13 +94,13 @@ const LONG_NAMES: Readonly<Record<string, string>> = {
 /** A built-in type by the name the development interface uses. */
 export const dataTypeName = (code: string) => LONG_NAMES[code] ?? code;
 
-const field = (row: Row | undefined, name: string): string =>
+export const field = (row: Row | undefined, name: string): string =>
   typeof row?.[name] === 'string' ? (row[name] as string).trim() : '';
 
-const number = (value: string) => Number.parseInt(value || '0', 10);
+export const number = (value: string) => Number.parseInt(value || '0', 10);
 
 /** Notes the fields of a row that stand where a number belongs and hold none. */
-function checkNumbers(
+export function checkNumbers(
   name: string,
   row: Row | undefined,
   fields: readonly string[],
@@ -111,14 +112,14 @@ function checkNumbers(
   }
 }
 
-function rows(values: Readonly<Record<string, unknown>>, list: string, row: string): Row[] {
+export function rows(values: Readonly<Record<string, unknown>>, list: string, row: string): Row[] {
   const container = values[list] as Record<string, unknown> | undefined;
   const content = container?.[row];
   if (content === undefined) return [];
   return (Array.isArray(content) ? content : [content]) as Row[];
 }
 
-function result<T>(value: T, problems: string[]): Translation<T> {
+export function result<T>(value: T, problems: string[]): Translation<T> {
   return problems.length > 0 ? { problems } : { value };
 }
 

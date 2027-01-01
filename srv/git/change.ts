@@ -9,6 +9,7 @@
  */
 import {
   changesBetween,
+  filesOfObject,
   type Repository,
   type RepositoryObject,
   readRepository,
@@ -57,9 +58,7 @@ export interface AssembledChange {
 }
 
 const filesOf = (object: RepositoryObject | undefined): string[] =>
-  object
-    ? [...(object.xml ? [object.xml.path] : []), ...object.sources.map((part) => part.path)]
-    : [];
+  object ? filesOfObject(object) : [];
 
 /** The ABAP objects of a revision, by `TYPE:NAME`; none for files that are not in abapGit format. */
 export function objectsOf(files: ReadonlyMap<string, string>): Map<string, RepositoryObject> {

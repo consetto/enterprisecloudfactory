@@ -30,6 +30,7 @@ import {
 } from '@ecf/abap-deploy';
 import {
   changesBetween,
+  filesOfObject,
   type Repository,
   type RepositoryObject,
   readRepository,
@@ -144,11 +145,12 @@ const PART_FILES: Readonly<Record<string, string>> = {
 /** The file of a part of an object, as the reviewed commit has it. */
 function fileOf(object: RepositoryObject | undefined, part: string | undefined): string | null {
   if (!object) return null;
-  const wanted = PART_FILES[part ?? 'main'] ?? part ?? 'main';
+  // A part of a function group is named with its kind, and its file by its name alone.
+  const wanted = PART_FILES[part ?? 'main'] ?? part?.split(' ').at(-1)?.toLowerCase() ?? 'main';
   const source =
     object.sources.find((each) => each.part === wanted) ??
     object.sources.find((each) => each.part === 'main');
-  return source?.path ?? object.xml?.path ?? null;
+  return source?.path ?? filesOfObject(object)[0] ?? null;
 }
 
 function failed(reason: string): StepResult {

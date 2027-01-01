@@ -8,9 +8,10 @@
 import { createHash } from 'node:crypto';
 import { XMLParser } from 'fast-xml-parser';
 import { decodeName, parseFileName } from './files.ts';
+import { programTitle } from './programs.ts';
 
 /**
- * The object types of the first milestone (architecture, section 10.2), and packages. Others are
+ * The object types that can be written (requirements TEC-01, D85), and packages. Others are
  * read and reported, so that a deployment can refuse them before it writes anything (DEP-04).
  */
 export const SUPPORTED_TYPES: readonly string[] = [
@@ -20,6 +21,8 @@ export const SUPPORTED_TYPES: readonly string[] = [
   'TABL',
   'MSAG',
   'INTF',
+  'PROG',
+  'FUGR',
   'CLAS',
   'DDLS',
   'DCLS',
@@ -27,6 +30,30 @@ export const SUPPORTED_TYPES: readonly string[] = [
   'BDEF',
   'SRVD',
   'SRVB',
+  'TTYP',
+  'ENQU',
+  'ENHO',
+  'SKTD',
+  'DRTY',
+  'DSFD',
+  'DTSC',
+  'DTDC',
+  'DESD',
+  'EVTB',
+  'COTA',
+  'UIAD',
+  'APLO',
+  'SAJC',
+  'SAJT',
+  'RONT',
+  'NONT',
+  'SMBC',
+];
+
+/** The paths of all files of an object, its metadata first. */
+export const filesOfObject = (object: RepositoryObject): string[] => [
+  ...[object.xml, object.json].flatMap((file) => (file === undefined ? [] : [file.path])),
+  ...object.sources.map((part) => part.path),
 ];
 
 /** How abapGit maps folders to packages; see `.abapgit.xml`. */
@@ -57,7 +84,12 @@ export interface RepositoryObject {
   readonly supported: boolean;
   /** The metadata file, when the object has one. */
   readonly xml?: { readonly path: string; readonly content: string };
-  /** The values of the metadata file, below `asx:values`. */
+  /**
+   * The metadata file of a newer type, which abapGit writes in the ABAP file format. An object has
+   * this one or `xml`.
+   */
+  readonly json?: { readonly path: string; readonly content: string };
+  /** The values of the metadata file: below `asx:values`, or the whole of a JSON file. */
   readonly values: Readonly<Record<string, unknown>>;
   readonly sources: readonly SourcePart[];
   /** The short text of the object from its metadata, where the type has one. */
@@ -146,6 +178,15 @@ export function readValues(xml: string): Record<string, unknown> {
   return withoutLayout(values) as Record<string, unknown>;
 }
 
+/** The content of a metadata file in the ABAP file format. */
+function readJson(content: string): Record<string, unknown> {
+  const value: unknown = JSON.parse(content.replace(/^\uFEFF/, ''));
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error('it holds no object');
+  }
+  return value as Record<string, unknown>;
+}
+
 const text = (value: unknown): string | null =>
   typeof value === 'string' && value.trim() !== '' ? value : null;
 
@@ -162,9 +203,16 @@ const DESCRIPTION_FIELDS: Readonly<Record<string, readonly [string, string]>> = 
   TABL: ['DD02V', 'DDTEXT'],
   MSAG: ['T100A', 'STEXT'],
   DDLS: ['DDLS', 'DDTEXT'],
+  TTYP: ['DD40V', 'DDTEXT'],
+  ENQU: ['DD25V', 'DDTEXT'],
 };
 
 function descriptionOf(type: string, values: Readonly<Record<string, unknown>>): string | null {
+  if (type === 'PROG') return programTitle(values);
+  if (type === 'FUGR') return text(values.AREAT);
+  if (type === 'ENHO') return text(values.SHORTTEXT);
+  const header = values.header as Record<string, unknown> | undefined;
+  if (typeof header === 'object' && header !== null) return text(header.description);
   const field = DESCRIPTION_FIELDS[type];
   if (field) {
     const structure = values[field[0]] as Record<string, unknown> | undefined;
@@ -273,6 +321,7 @@ export function readRepository(
     /** Every folder a file of the object was found in. More than one is a problem. */
     folders: Set<string>;
     xml?: { path: string; content: string };
+    json?: { path: string; content: string };
     sources: SourcePart[];
   }
   const byKey = new Map<string, Collected>();
@@ -304,17 +353,19 @@ export function readRepository(
     };
     collected.folders.add(folder);
     if (file.part === 'xml') collected.xml = { path, content };
+    else if (file.part === 'main' && file.extension === 'json') collected.json = { path, content };
     else collected.sources.push({ part: file.part, path, content });
     byKey.set(key, collected);
   }
 
+  const pathOf = (of: Collected) => (of.xml ?? of.json)?.path ?? of.sources[0]?.path ?? of.folder;
   const objects: RepositoryObject[] = [];
   for (const collected of byKey.values()) {
     if (collected.folders.size > 1) {
       // Which package is meant cannot be told: the object is left out, and the repository is not
       // deployed.
       problems.push({
-        path: collected.xml?.path ?? collected.sources[0]?.path ?? collected.folder,
+        path: pathOf(collected),
         message: `${collected.type} ${collected.name} has files in more than one folder: ${[
           ...collected.folders,
         ]
@@ -325,12 +376,13 @@ export function readRepository(
       continue;
     }
     let values: Record<string, unknown> = {};
-    if (collected.xml) {
+    const metadata = collected.xml ?? collected.json;
+    if (metadata) {
       try {
-        values = readValues(collected.xml.content);
+        values = collected.xml ? readValues(metadata.content) : readJson(metadata.content);
       } catch (error) {
         problems.push({
-          path: collected.xml.path,
+          path: metadata.path,
           message: `The metadata of ${collected.type} ${collected.name} cannot be read: ${(error as Error).message}.`,
         });
       }
@@ -341,7 +393,7 @@ export function readRepository(
       });
     }
     const packageName = packageOfFolder(collected.folder, settings, options);
-    const path = collected.xml?.path ?? collected.sources[0]?.path ?? collected.folder;
+    const path = pathOf(collected);
     if (!NAME.test(collected.name)) {
       problems.push({
         path,
@@ -362,6 +414,7 @@ export function readRepository(
     const fingerprint = sha256(
       [
         ...(collected.xml ? [`xml ${sha256(collected.xml.content)}`] : []),
+        ...(collected.json ? [`json ${sha256(collected.json.content)}`] : []),
         ...collected.sources.map((source) => `${source.part} ${sha256(source.content)}`).sort(),
       ].join('\n'),
     );
@@ -372,6 +425,7 @@ export function readRepository(
       folder: collected.folder,
       supported: SUPPORTED_TYPES.includes(collected.type),
       ...(collected.xml ? { xml: collected.xml } : {}),
+      ...(collected.json ? { json: collected.json } : {}),
       values,
       sources: collected.sources,
       description: descriptionOf(collected.type, values),

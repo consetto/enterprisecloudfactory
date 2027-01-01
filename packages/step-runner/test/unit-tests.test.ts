@@ -16,6 +16,7 @@ import {
   type ListedTests,
   listedTests,
   NO_CODE_FROM_TEXT,
+  NOT_TRANSLATED,
   reportedTests,
   sourceFile,
 } from '../src/unit-tests.ts';
@@ -382,5 +383,27 @@ describe('the task and the result of the unit tests', () => {
         JSON.stringify(change).slice(0, 60),
       ).toMatch(expected);
     }
+  });
+});
+
+describe('the files the transpiler is not given', () => {
+  it('are those of types it stops at, and none that holds code', () => {
+    const left = (path: string) => new RegExp(NOT_TRANSLATED, 'i').test(path);
+    expect(
+      [
+        'src/zcl_a.sktd.xml',
+        'src/zf_sum.dsfd.acds',
+        'src/zf_sum.dsfd.json',
+        'src/z_c.dtdc.asdtdc',
+      ].map(left),
+    ).toEqual([true, true, true, true]);
+    expect(
+      [
+        'src/zcl_a.clas.abap',
+        'src/zcl_sktd.clas.testclasses.abap',
+        'src/zfg.fugr.z_add.abap',
+        'src/zt_a.ttyp.xml',
+      ].map(left),
+    ).toEqual([false, false, false, false]);
   });
 });

@@ -20,7 +20,27 @@ export {
 } from './ddic.ts';
 export { decodeName, encodeName, type ObjectFile, parseFileName } from './files.ts';
 export {
+  groupOfProgram,
+  groupTexts,
+  isGeneratedInclude,
+  type ModuleProperties,
+  mainProgramOf,
+  moduleInOneForm,
+  notWrittenOfGroup,
+} from './functions.ts';
+export {
+  isInclude,
+  NO_TEXTS,
+  notWrittenOfProgram,
+  type SelectionText,
+  type TextElements,
+  type TextSymbol,
+  textElements,
+  tidyTexts,
+} from './programs.ts';
+export {
   type FolderLogic,
+  filesOfObject,
   type ReadOptions,
   type Remark,
   type Repository,
@@ -52,3 +72,22 @@ export {
   type TableTranslation,
   tableSource,
 } from './tables.ts';
+export {
+  type BadiFilter,
+  type BadiImplementation,
+  type DocumentSection,
+  type Enhancement,
+  enhancement,
+  type KnowledgeDocument,
+  knowledgeDocument,
+  type LockObject,
+  lockObject,
+  readFilter,
+  STRUCTURED_TYPES,
+  type StructuredObject,
+  showFilter,
+  sizeOf,
+  structuredObject,
+  type TableType,
+  tableType,
+} from './values.ts';

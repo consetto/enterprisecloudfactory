@@ -11,16 +11,30 @@ import {
   dataElement,
   dataElementsOf,
   domain,
+  enhancement,
+  groupTexts,
+  type Include,
+  isInclude,
+  knowledgeDocument,
+  lockObject,
   messageClass,
+  notWrittenOfGroup,
+  notWrittenOfProgram,
   type ObjectChange,
   type Repository,
   type RepositoryObject,
   SOURCE_TYPES,
+  type SourceInclude,
+  STRUCTURED_TYPES,
   serviceBinding,
   sourceObject,
+  structuredObject,
+  type TextElements,
   tableSource,
+  tableType,
+  textElements,
 } from '@ecf/abapgit';
-import type { DeployObject, ObjectRef, TableSettings } from './port.ts';
+import type { DeployObject, ObjectRef, TableSettings, ValueDefinition } from './port.ts';
 
 export interface Plan {
   /** Creations and changes in the order they are written. */
@@ -81,6 +95,33 @@ function settingsOf(
   };
 }
 
+/** The text elements of an object, where it has some or had some before the change. */
+function textsOf(change: ObjectChange): { readonly texts?: TextElements } {
+  const { object, previous } = change;
+  // An include has none of its own: its source uses those of the program it is part of.
+  if (!['PROG', 'FUGR', 'CLAS'].includes(object.type) || isInclude(object)) return {};
+  const textsIn = object.type === 'FUGR' ? groupTexts : textElements;
+  const some = (texts: TextElements) =>
+    texts.symbols.length + texts.selections.length + texts.headings.length > 0;
+  const texts = textsIn(object);
+  return some(texts) || (previous !== undefined && some(textsIn(previous))) ? { texts } : {};
+}
+
+/** The includes and modules a change takes out of a function group. */
+function removedOf(
+  change: ObjectChange,
+  kept: readonly SourceInclude[],
+): { readonly removed?: readonly Include[] } {
+  if (change.type !== 'FUGR' || change.previous === undefined) return {};
+  const before = sourceObject(change.previous);
+  if ('problems' in before) return {};
+  const names = new Set(kept.map((part) => part.include));
+  const removed = before.value.includes
+    .map((part) => part.include)
+    .filter((name) => !names.has(name));
+  return removed.length > 0 ? { removed } : {};
+}
+
 function translate(
   change: ObjectChange,
   head: Repository,
@@ -138,12 +179,16 @@ function translate(
     const { value } = translated;
     return {
       ...base,
+      ...(isInclude(object) ? { include: true } : {}),
+      ...textsOf(change),
+      ...removedOf(change, value.includes),
       description: value.description,
       definition: {
         kind: 'source',
         parts: value.includes.map((include) => ({
           part: include.include,
           source: include.source,
+          ...(include.module ? { module: include.module } : {}),
         })),
         layout: 'kept',
       },
@@ -193,7 +238,53 @@ function translate(
       definition: { kind: 'serviceBinding', value: translated.value },
     };
   }
-  return refused([`${object.type} ${object.name} is of a type that cannot be written.`]);
+  const values = valuesOf(object, notes);
+  if (values === undefined) {
+    return refused([`${object.type} ${object.name} is of a type that cannot be written.`]);
+  }
+  if ('problems' in values) return refused(values.problems);
+  const { definition } = values;
+  return {
+    ...base,
+    description:
+      'description' in definition.value
+        ? definition.value.description
+        : `Documentation for ${object.name}`,
+    definition,
+  };
+}
+
+/** The objects that are written as values and need nothing but their own files. */
+function valuesOf(
+  object: RepositoryObject,
+  notes: string[],
+): { definition: ValueDefinition } | { problems: readonly string[] } | undefined {
+  const as = <K extends ValueDefinition['kind']>(
+    kind: K,
+    translated: { value: unknown } | { problems: readonly string[] },
+  ) =>
+    'problems' in translated
+      ? translated
+      : { definition: { kind, value: translated.value } as ValueDefinition };
+  if (STRUCTURED_TYPES.includes(object.type)) return as('structured', structuredObject(object));
+  switch (object.type) {
+    case 'TTYP':
+      return as('tableType', tableType(object));
+    case 'ENQU':
+      return as('lockObject', lockObject(object));
+    case 'ENHO':
+      return as('enhancement', enhancement(object));
+    case 'SKTD': {
+      const translated = knowledgeDocument(object);
+      if ('value' in translated && translated.value.withShortText.length > 0) {
+        notes.push(
+          `SKTD ${object.name}: the short texts of ${translated.value.withShortText.join(', ')} are not written.`,
+        );
+      }
+      return as('document', translated);
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -241,12 +332,35 @@ export function planDeployment(
   }
   const notes: string[] = [];
   const writes: DeployObject[] = [];
+  // The system makes the class of a communication target itself, with a key of its own in it, and
+  // deletes it with the target. It refuses a target whose class is there already.
+  const targets = new Set(
+    [...head.objects, ...changes.deletions]
+      .filter((entry) => entry.type === 'COTA')
+      .map((entry) => entry.name),
+  );
+  const isGenerated = (entry: { type: string; name: string }) =>
+    entry.type === 'CLAS' && targets.has(entry.name);
+  for (const change of [...changes.writes, ...changes.deletions].filter(isGenerated)) {
+    notes.push(
+      `CLAS ${change.name} belongs to the communication target of the same name. The system generates it, so the class in the files is not written or deleted.`,
+    );
+  }
   for (const change of changes.writes) {
+    if (isGenerated(change)) continue;
     if (change.movedFrom !== undefined) {
       problems.push(
         `${change.type} ${change.name} moved from the package ${change.movedFrom} to ${change.object.package}; moving an object is not built yet.`,
       );
       continue;
+    }
+    if (change.type === 'PROG') {
+      problems.push(...notWrittenOfProgram(change.object, change.previous));
+    }
+    if (change.type === 'FUGR') {
+      const found = notWrittenOfGroup(change.object, change.previous);
+      problems.push(...found.problems);
+      notes.push(...found.notes);
     }
     const object = translate(change, head, problems, notes);
     if (object) writes.push(object);
@@ -255,11 +369,13 @@ export function planDeployment(
   return {
     plan: {
       writes,
-      deletions: changes.deletions.map((change) => ({
-        type: change.type,
-        name: change.name,
-        package: change.object.package,
-      })),
+      deletions: changes.deletions
+        .filter((change) => !isGenerated(change))
+        .map((change) => ({
+          type: change.type,
+          name: change.name,
+          package: change.object.package,
+        })),
       notes,
       ...(earlier === undefined ? {} : { earlier: earlierOf(changes, earlier) }),
       ...(approved === undefined ? {} : { approved: earlierOf(changes, [approved]) }),

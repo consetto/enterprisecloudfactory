@@ -16,6 +16,8 @@ export interface ObjectChange {
   readonly name: string;
   /** The object as the head revision has it; for a deletion as the base had it. */
   readonly object: RepositoryObject;
+  /** For a change: the object as the base revision has it. */
+  readonly previous?: RepositoryObject;
   /** For a change that moved the object: the package it was in. */
   readonly movedFrom?: string;
 }
@@ -38,16 +40,37 @@ export const WRITE_ORDER: readonly string[] = [
   'DEVC',
   'DOMA',
   'DTEL',
+  'DRTY',
   'TABL',
+  'TTYP',
+  'ENQU',
   'MSAG',
+  'APLO',
+  'DESD',
+  'RONT',
+  'NONT',
   'INTF',
+  'DSFD',
   'DDLS',
   'DCLS',
   'DDLX',
+  'DTSC',
+  'DTDC',
   'BDEF',
+  'PROG',
+  'FUGR',
   'CLAS',
+  'ENHO',
+  'COTA',
+  'SAJC',
+  'SAJT',
   'SRVD',
   'SRVB',
+  'EVTB',
+  'SMBC',
+  'UIAD',
+  // The documentation of an object needs the object, and goes before it.
+  'SKTD',
 ];
 
 const rank = (type: string) => {
@@ -72,6 +95,7 @@ export function changesBetween(base: Repository, head: Repository): ChangeSet {
         type: object.type,
         name: object.name,
         object,
+        previous,
         ...(previous.package === object.package ? {} : { movedFrom: previous.package }),
       });
     }

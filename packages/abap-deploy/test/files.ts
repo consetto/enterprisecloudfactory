@@ -174,12 +174,308 @@ export const serviceBindingFiles = (
   ],
 ];
 
-export const programFiles = (name: string): Files => [
-  [`src/${name.toLowerCase()}.prog.abap`, `REPORT ${name.toLowerCase()}.\n`],
+/** A report, or with `kind: 'I'` an include, with its title and its text elements. */
+export function programFiles(
+  name: string,
+  options: {
+    source?: string;
+    kind?: string;
+    title?: string;
+    symbols?: Record<string, string>;
+    selections?: Record<string, string>;
+    more?: string;
+  } = {},
+): Files {
+  const lower = name.toLowerCase();
+  const row = (fields: Record<string, string>) =>
+    `    <item>\n${tags(fields, '     ')}\n    </item>`;
+  const rows = [
+    ...Object.entries(options.symbols ?? {}).map(([key, text]) =>
+      row({ ID: 'I', KEY: key, ENTRY: text, LENGTH: String(text.length) }),
+    ),
+    ...(options.title === undefined
+      ? []
+      : [row({ ID: 'R', ENTRY: options.title, LENGTH: String(options.title.length) })]),
+    ...Object.entries(options.selections ?? {}).map(([key, text]) =>
+      row({ ID: 'S', KEY: key, ENTRY: text, LENGTH: String(text.length + 8) }),
+    ),
+  ];
+  const pool = rows.length === 0 ? '' : `\n   <TPOOL>\n${rows.join('\n')}\n   </TPOOL>`;
+  return [
+    [`src/${lower}.prog.abap`, options.source ?? `REPORT ${lower}.\n`],
+    [
+      `src/${lower}.prog.xml`,
+      wrap(
+        `   <PROGDIR>\n${tags({ NAME: name, SUBC: options.kind ?? '1', FIXPT: 'X', UCCHECK: 'X' })}\n   </PROGDIR>${pool}${options.more ?? ''}`,
+      ),
+    ],
+  ];
+}
+
+/** A function group, with the source below the comment of each module by its name. */
+export function groupFiles(
+  name: string,
+  options: {
+    modules?: Record<string, string>;
+    includes?: Record<string, string>;
+    /** What the metadata of a module says beside its name and text, as XML. */
+    about?: Record<string, string>;
+    symbols?: Record<string, string>;
+    main?: string;
+    more?: string;
+  } = {},
+): Files {
+  const lower = name.toLowerCase();
+  const includes = {
+    [`L${name}TOP`]: `FUNCTION-POOL ${lower}.\n`,
+    ...options.includes,
+  };
+  const program = (kind: string, of: string, pool = '') =>
+    wrap(`   <PROGDIR>\n${tags({ NAME: of, SUBC: kind })}\n   </PROGDIR>${pool}`);
+  const pool = Object.entries(options.symbols ?? {})
+    .map(
+      ([key, text]) =>
+        `    <item>\n${tags({ ID: 'I', KEY: key, ENTRY: text, LENGTH: '20' }, '     ')}\n    </item>`,
+    )
+    .join('\n');
+  const modules = Object.keys(options.modules ?? {})
+    .map(
+      (module) =>
+        `    <item>\n${tags({ FUNCNAME: module, SHORT_TEXT: `Module ${module}` }, '     ')}${options.about?.[module] ?? ''}\n    </item>`,
+    )
+    .join('\n');
+  return [
+    [
+      `src/${lower}.fugr.xml`,
+      wrap(
+        `   <AREAT>Group ${name}</AREAT>\n   <INCLUDES>\n${Object.keys(includes)
+          .map((include) => `    <SOBJ_NAME>${include}</SOBJ_NAME>`)
+          .join(
+            '\n',
+          )}\n   </INCLUDES>\n   <FUNCTIONS>\n${modules}\n   </FUNCTIONS>${options.more ?? ''}`,
+      ),
+    ],
+    [
+      `src/${lower}.fugr.sapl${lower}.abap`,
+      options.main ??
+        `* Main program\n${Object.keys(includes)
+          .map((include) => `  INCLUDE ${include}.   " Part\n`)
+          .join('')}  INCLUDE L${name}UXX.\n`,
+    ],
+    [
+      `src/${lower}.fugr.sapl${lower}.xml`,
+      program('F', `SAPL${name}`, pool ? `\n   <TPOOL>\n${pool}\n   </TPOOL>` : ''),
+    ],
+    ...Object.entries(includes).flatMap(
+      ([include, source]): Files => [
+        [`src/${lower}.fugr.${include.toLowerCase()}.abap`, source],
+        [`src/${lower}.fugr.${include.toLowerCase()}.xml`, program('I', include)],
+      ],
+    ),
+    ...Object.entries(options.modules ?? {}).map(([module, source]): [string, string] => [
+      `src/${lower}.fugr.${module.toLowerCase()}.abap`,
+      `FUNCTION ${module.toLowerCase()}.\n*"---\n*"*"Local Interface:\n*"---\n\n${source}\nENDFUNCTION.\n`,
+    ]),
+  ];
+}
+
+/** A definition kept as text, with its description beside it as the newer serializers write it. */
+export const definitionFiles = (
+  type: 'drty' | 'dsfd' | 'dtsc' | 'dtdc',
+  name: string,
+  source: string,
+): Files => {
+  const file = `src/${name.toLowerCase()}.${type}`;
+  return [
+    [`${file}.${type === 'dtdc' ? 'asdtdc' : 'acds'}`, source],
+    type === 'dtdc'
+      ? [
+          `${file}.xml`,
+          wrap(`   <DTDC>
+    <METADATA>
+     <NAME>${name}</NAME>
+     <TYPE>DTDC/DF</TYPE>
+     <DESCRIPTION>Definition ${name}</DESCRIPTION>
+    </METADATA>
+   </DTDC>`),
+        ]
+      : [`${file}.json`, structured(`Definition ${name}`)],
+  ];
+};
+
+const structured = (description: string, content: object = {}) =>
+  `${JSON.stringify({ formatVersion: '1', header: { description, originalLanguage: 'en' }, ...content }, null, 2)}\n`;
+
+/** An object in the ABAP file format, which is one file. */
+export const structuredFiles = (
+  type: string,
+  name: string,
+  content: object,
+  description = `Object ${name}`,
+): Files => [[`src/${name.toLowerCase()}.${type}.json`, structured(description, content)]];
+
+/** A table type; of a dictionary type, or with `length` of a built-in one. */
+export const tableTypeFiles = (
+  name: string,
+  rowType: string,
+  options: { length?: number; decimals?: number; access?: string; key?: string } = {},
+): Files => [
   [
-    `src/${name.toLowerCase()}.prog.xml`,
-    wrap(`   <PROGDIR>\n${tags({ NAME: name, SUBC: '1' })}\n   </PROGDIR>`),
+    `src/${name.toLowerCase()}.ttyp.xml`,
+    wrap(
+      `   <DD40V>\n${tags({
+        TYPENAME: name,
+        DDLANGUAGE: 'E',
+        ...(options.length === undefined
+          ? { ROWTYPE: rowType, ROWKIND: 'S', DATATYPE: 'STRU' }
+          : {
+              DATATYPE: rowType,
+              LENG: String(options.length).padStart(6, '0'),
+              DECIMALS: String(options.decimals ?? 0).padStart(6, '0'),
+            }),
+        ACCESSMODE: options.access ?? 'T',
+        KEYDEF: options.key ?? 'D',
+        KEYKIND: 'N',
+        DDTEXT: `Table type ${name}`,
+      })}\n   </DD40V>`,
+    ),
   ],
+];
+
+/** A lock object: its tables with their modes, and its parameters as `TABLE-FIELD`. */
+export const lockObjectFiles = (
+  name: string,
+  tables: Record<string, string>,
+  parameters: string[],
+  remote = false,
+): Files => [
+  [
+    `src/${name.toLowerCase()}.enqu.xml`,
+    wrap(
+      `   <DD25V>\n${tags({
+        VIEWNAME: name,
+        DDLANGUAGE: 'E',
+        AGGTYPE: 'E',
+        ROOTTAB: Object.keys(tables)[0] ?? '',
+        DDTEXT: `Lock object ${name}`,
+        ...(remote ? { GLOBALFLAG: 'X' } : {}),
+      })}\n   </DD25V>\n   <DD26E_TABLE>\n${Object.entries(tables)
+        .map(
+          ([table, mode], index) =>
+            `    <DD26E>\n${tags({ VIEWNAME: name, TABNAME: table, TABPOS: String(index + 1).padStart(4, '0'), FORTABNAME: table, ENQMODE: mode }, '     ')}\n    </DD26E>`,
+        )
+        .join('\n')}\n   </DD26E_TABLE>\n   <DD27P_TABLE>\n${parameters
+        .map((parameter, index) => {
+          const [table = '', fieldName = ''] = parameter.split('-');
+          return `    <DD27P>\n${tags({ VIEWNAME: name, OBJPOS: String(index + 1).padStart(4, '0'), VIEWFIELD: fieldName, TABNAME: table, FIELDNAME: fieldName, KEYFLAG: 'X', ENQMODE: tables[table] ?? '' }, '     ')}\n    </DD27P>`;
+        })
+        .join('\n')}\n   </DD27P_TABLE>`,
+    ),
+  ],
+];
+
+/**
+ * An enhancement with one implementation of a BAdI. Each list of `filters` is a group whose
+ * conditions all have to hold, as name, comparison and value.
+ */
+export const enhancementFiles = (
+  name: string,
+  badi: { spot: string; badi: string; class: string; active?: boolean },
+  filters: [string, string, string][][] = [],
+  tool = 'BADI_IMPL',
+): Files => [
+  [
+    `src/${name.toLowerCase()}.enho.xml`,
+    wrap(`   <TOOL>${tool}</TOOL>
+   <SHORTTEXT>Enhancement ${name}</SHORTTEXT>
+   <SPOT_NAME>${badi.spot}</SPOT_NAME>
+   <IMPL>
+    <ENH_BADI_IMPL_DATA>
+${tags({ SPOT_NAME: badi.spot, BADI_NAME: badi.badi, IMPL_NAME: `${name}_I`, IMPL_CLASS: badi.class, ...(badi.active ? { ACTIVE: 'X' } : {}) }, '     ')}
+     <FILTERS>
+${filters
+  .flatMap((group, or) =>
+    group.map(
+      ([filter, compare, value], and) =>
+        `      <ENH_BADI_FILTER_IMPL>\n${tags(
+          {
+            DISJ_IDX: String(or + 1),
+            CONJ_IDX: String(and + 1),
+            FILTER_NAME: filter,
+            FILTER_TYPE: 'S',
+            COMPARE: compare.replaceAll('<', '&lt;').replaceAll('>', '&gt;'),
+            FILTER_STRING_VALUE1: value,
+          },
+          '       ',
+        )}\n      </ENH_BADI_FILTER_IMPL>`,
+    ),
+  )
+  .join('\n')}
+     </FILTERS>
+     <IMPL_SHORTTEXT>Implementation ${name}</IMPL_SHORTTEXT>
+    </ENH_BADI_IMPL_DATA>
+   </IMPL>`),
+  ],
+];
+
+/** The documentation of an object: the texts of its nodes. */
+export const documentFiles = (
+  name: string,
+  sections: Record<string, string>,
+  type = 'DDLS/DF',
+  more = '',
+): Files => [
+  [
+    `src/${name.toLowerCase()}.sktd.xml`,
+    wrap(`   <SKTD>
+    <METADATA>
+     <DESCRIPTION>Documentation for ${name}</DESCRIPTION>
+    </METADATA>
+    <REF_OBJECT>
+     <TYPE>${type}</TYPE>
+     <NAME>${name}</NAME>
+    </REF_OBJECT>
+    <ELEMENTS>
+${Object.entries(sections)
+  .map(
+    ([id, text]) =>
+      `     <item>\n      <ID>${id}</ID>\n      <TEXT>${Buffer.from(text).toString('base64')}</TEXT>${more}\n     </item>`,
+  )
+  .join('\n')}
+    </ELEMENTS>
+   </SKTD>`),
+  ],
+];
+
+/** A CDS view entity. */
+export const viewFiles = (name: string, source: string): Files => [
+  [`src/${name.toLowerCase()}.ddls.asddls`, source],
+  [
+    `src/${name.toLowerCase()}.ddls.xml`,
+    wrap(
+      `   <DDLS>\n${tags({ DDLNAME: name, DDLANGUAGE: 'E', DDTEXT: `View ${name}`, SOURCE_TYPE: 'W' })}\n   </DDLS>`,
+    ),
+  ],
+];
+
+/** A behavior definition. */
+export const behaviorFiles = (name: string, source: string): Files => [
+  [`src/${name.toLowerCase()}.bdef.asbdef`, source],
+  [
+    `src/${name.toLowerCase()}.bdef.xml`,
+    wrap(`   <BDEF>
+    <METADATA>
+     <NAME>${name}</NAME>
+     <TYPE>BDEF/BDO</TYPE>
+     <DESCRIPTION>Behavior ${name}</DESCRIPTION>
+    </METADATA>
+   </BDEF>`),
+  ],
+];
+
+/** An object of a type no deployment writes: a transaction. */
+export const transactionFiles = (name: string): Files => [
+  [`src/${name.toLowerCase()}.tran.xml`, wrap(`   <TSTC>\n${tags({ TCODE: name })}\n   </TSTC>`)],
 ];
 
 export const repository = (files: Files, rootPackage = 'ZPROMO') =>

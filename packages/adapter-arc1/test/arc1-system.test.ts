@@ -129,6 +129,28 @@ describe('an SAP system through ARC-1', () => {
     await session.close();
   });
 
+  it('tells a function module that is not there from one that could not be read', async () => {
+    const { system } = arc1({
+      // The system answers a read of a module it does not have as a failure of its own.
+      answer: (name, input) =>
+        name === 'SAPSearch'
+          ? {
+              content: [
+                {
+                  type: 'text',
+                  text: input.query === 'Z_THERE' ? '[{"objectName":"Z_THERE"}]' : '[]',
+                },
+              ],
+            }
+          : { isError: true, content: [{ type: 'text', text: 'ADT API error: status 500 at /x' }] },
+    });
+    const session = await system.open();
+    const group = { type: 'FUGR', name: 'ZPROMO' };
+    expect(await session.source(group, 'module Z_GONE')).toBeNull();
+    await expect(session.source(group, 'module Z_THERE')).rejects.toThrow('status 500');
+    await session.close();
+  });
+
   it('sends no call for a tool that changes the system, whatever the agent asks', async () => {
     const { system, calls } = arc1();
     const session = await system.open();

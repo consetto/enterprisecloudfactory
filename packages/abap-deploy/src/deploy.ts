@@ -12,6 +12,10 @@
  *     activation reports is not believed until the active version was read;
  *   - objects that are activated together are activated all or none. So one activation carries
  *     the whole revision, and the object with the error is reported as the cause;
+ *   - the system activates a catalog entry for jobs only when its class is active, creates a
+ *     template only for a catalog entry that is active, and lets a document describe the parts of
+ *     an object, such as an action, only when the object is active. So these follow one by one
+ *     when all else is active;
  *   - the system deletes an object others still use. So the users are asked for before a
  *     deletion.
  *
@@ -22,6 +26,14 @@
  * deployment that an object is still in use.
  */
 import { createHash } from 'node:crypto';
+import {
+  groupOfProgram,
+  NO_TEXTS,
+  type StructuredObject,
+  showFilter,
+  type TextElements,
+  tidyTexts,
+} from '@ecf/abapgit';
 import type { Plan } from './plan.ts';
 import type {
   AbapSession,
@@ -188,6 +200,48 @@ const withoutLayout = (source: string) =>
     .filter((line) => line !== '')
     .join('\n');
 
+/**
+ * The content of an object in the ABAP file format as it is compared: without the order of its
+ * names and without what says nothing. Its language is left out as for every other object: the
+ * system gives an object that of the logon, and the version of ABAP that of its package.
+ */
+function contentOf({ type, content }: StructuredObject): unknown {
+  const plain = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.length === 0 ? undefined : value.map(plain);
+    // A maintenance object is given back with what it was not told, as nothing or as `false`.
+    if (value === '' || (value === false && type === 'SMBC')) return undefined;
+    if (typeof value !== 'object' || value === null) return value;
+    const entries = Object.entries(value)
+      .map(([name, entry]) => [name, plain(entry)] as const)
+      .filter(([, entry]) => entry !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return entries.length === 0 ? undefined : Object.fromEntries(entries);
+  };
+  const { originalLanguage, abapLanguageVersion, ...header } = (content.header ?? {}) as Record<
+    string,
+    unknown
+  >;
+  return plain({ ...content, header });
+}
+
+/** What two contents differ in, by the names that lead to it. */
+function differencesOf(a: unknown, b: unknown, at = ''): string[] {
+  const isPlain = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null;
+  if (JSON.stringify(a) === JSON.stringify(b)) return [];
+  if (!isPlain(a) || !isPlain(b)) return [at || 'the whole'];
+  return [...new Set([...Object.keys(a), ...Object.keys(b)])].flatMap((name) =>
+    differencesOf(a[name], b[name], at === '' ? name : `${at}.${name}`),
+  );
+}
+
+/** Where the system keeps other values than it was given, for a person to look. */
+function notKept(stored: ValueDefinition | null, written: ValueDefinition): string {
+  if (stored?.kind !== 'structured' || written.kind !== 'structured') return '';
+  const names = differencesOf(contentOf(stored.value), contentOf(written.value));
+  return names.length === 0 ? '' : ` It keeps others for: ${names.slice(0, 10).join(', ')}.`;
+}
+
 /** The values of an object in a fixed order, for comparison. */
 function canonical(definition: ValueDefinition): string {
   switch (definition.kind) {
@@ -229,6 +283,48 @@ function canonical(definition: ValueDefinition): string {
         [v.odataVersion, v.category, v.serviceName, v.serviceVersion, v.serviceDefinition],
       ]);
     }
+    case 'tableType': {
+      const v = definition.value;
+      return JSON.stringify([
+        v.description,
+        [v.rowType.toUpperCase(), v.builtIn, v.length, v.decimals, v.plain],
+      ]);
+    }
+    case 'lockObject': {
+      const v = definition.value;
+      return JSON.stringify([
+        v.description,
+        v.remote,
+        v.tables.map((table) => [table.table, table.mode]),
+        v.parameters.map((parameter) => [parameter.name, parameter.table, parameter.field]).sort(),
+      ]);
+    }
+    case 'enhancement': {
+      const v = definition.value;
+      return JSON.stringify([
+        v.description,
+        v.spot,
+        v.implementations
+          .map((entry) => [
+            ...[entry.name, entry.text, entry.badi, entry.class, entry.active, entry.isDefault],
+            entry.filter === null ? '' : showFilter(entry.filter),
+          ])
+          .sort(([a], [b]) => String(a).localeCompare(String(b))),
+      ]);
+    }
+    case 'document': {
+      const v = definition.value;
+      return JSON.stringify(
+        v.sections
+          .filter((section) => section.text.trim() !== '')
+          .map((section) => [section.node.toUpperCase(), tidy(section.text.trim())])
+          .sort(([a], [b]) => (a as string).localeCompare(b as string)),
+      );
+    }
+    case 'structured': {
+      const v = definition.value;
+      return JSON.stringify([v.type, contentOf(v)]);
+    }
   }
 }
 
@@ -249,6 +345,10 @@ const sameSettings = (a: TableSettings, b: TableSettings) =>
   a.buffering === b.buffering &&
   a.bufferingType === b.bufferingType &&
   a.bufferedKeyFields === b.bufferedKeyFields;
+
+/** Whether two objects have the same text elements, whatever the order. */
+export const sameTexts = (a: TextElements, b: TextElements): boolean =>
+  JSON.stringify(tidyTexts(a)) === JSON.stringify(tidyTexts(b));
 
 const reasonOf = (error: unknown) =>
   (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').slice(0, 500);
@@ -280,6 +380,11 @@ const PART_OF: Readonly<Record<string, string>> = {
   INDX: 'TABL',
   DOMD: 'DOMA',
   DTED: 'DTEL',
+  TTYD: 'TTYP',
+  ENQD: 'ENQU',
+  REPS: 'PROG',
+  REPT: 'PROG',
+  REPO: 'PROG',
 };
 
 /**
@@ -289,8 +394,16 @@ const PART_OF: Readonly<Record<string, string>> = {
  * the name of the object, filled up with blanks or `=` where a further name follows, or followed
  * by the number of the message.
  */
-function standsFor(entry: TransportRequest['objects'][number], ref: ObjectRef): boolean {
+function standsFor(
+  entry: TransportRequest['objects'][number],
+  ref: ObjectRef & { readonly modules?: readonly string[] },
+): boolean {
   const name = entry.name.toUpperCase();
+  if (ref.type === 'FUGR' && !entry.whole) {
+    return entry.type === 'FUNC'
+      ? (ref.modules ?? []).includes(name.trim())
+      : groupOfProgram(name.trim()) === ref.name;
+  }
   if (entry.whole) return entry.type === ref.type && name === ref.name;
   const owner = PART_OF[entry.type];
   if ((owner !== undefined && owner !== ref.type) || !name.startsWith(ref.name)) return false;
@@ -319,6 +432,9 @@ export function objectsOfRequest(request: Pick<TransportRequest, 'objects'>): {
       // number of a message.
       const of = owner === 'MSAG' ? name.replace(/\d{3}$/, '') : (name.split(/[ =]/)[0] ?? '');
       if (owner !== undefined && of !== '') ref = { type: owner, name: of };
+      // A program of a function group is recorded under its own name.
+      const group = owner === 'PROG' ? groupOfProgram(of) : undefined;
+      if (group !== undefined) ref = { type: 'FUGR', name: group };
     }
     if (ref === undefined || ref.name === '') {
       other.add(`${entry.whole ? 'R3TR' : 'LIMU'} ${entry.type} ${name.trim()}`);
@@ -328,6 +444,9 @@ export function objectsOfRequest(request: Pick<TransportRequest, 'objects'>): {
   }
   return { objects: [...objects.values()], other: [...other] };
 }
+
+/** What is written and activated one by one when all else is active, in the order of writing. */
+const FOLLOWING: ReadonlySet<string> = new Set(['SAJC', 'SAJT', 'SKTD']);
 
 type Action = 'create' | 'change' | 'activate' | 'none';
 
@@ -339,6 +458,8 @@ interface Looked {
   readonly parts: readonly SourcePart[];
   /** Whether the system held a version of it that is not active when it was read. */
   readonly draft: boolean;
+  /** For a function group: the parts the change takes out and the system has. */
+  readonly removed: readonly Part[];
 }
 
 /** An object this deployment changed, with what it was before as far as it was overwritten. */
@@ -482,6 +603,23 @@ export async function deploy(
     return true;
   };
 
+  /**
+   * A program this revision changes or deletes that used the include before. Read from the files:
+   * the system does not say who uses an include.
+   */
+  const usedInRevision = (include: ObjectRef): DeployObject | undefined => {
+    const statement = new RegExp(
+      `^\\s*include[\\s:][^.]*(?<![\\w/])${include.name.replace(/[$/]/g, '\\$&')}(?![\\w/])`,
+      'im',
+    );
+    return (plan.earlier ?? []).find(
+      ({ definition, ...object }) =>
+        keyOf(object) !== keyOf(include) &&
+        definition.kind === 'source' &&
+        definition.parts.some((entry) => statement.test(entry.source)),
+    );
+  };
+
   /** Objects the system holds in a version the change did not start from. */
   const unexpected: ObjectRef[] = [];
   /**
@@ -510,6 +648,17 @@ export async function deploy(
     );
   };
 
+  /**
+   * Whether the text elements the system holds are those the change started from, or those it
+   * brings. Text elements are written as a whole, so others would be lost.
+   */
+  const textsStartedFrom = async (object: DeployObject): Promise<boolean> => {
+    const versions = earlier.get(keyOf(object));
+    if (object.texts === undefined || versions === undefined) return true;
+    const held = await session.texts(object);
+    return [object, ...versions].some((was) => sameTexts(held, was.texts ?? NO_TEXTS));
+  };
+
   const approved = new Map((plan.approved ?? []).map((object) => [keyOf(object), object]));
   /** Objects of which the revision holds more than the approved change and the system. */
   const notApproved: ObjectRef[] = [];
@@ -526,11 +675,17 @@ export async function deploy(
     const agreed = approved.get(keyOf(object));
     const { definition } = object;
     const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+    const keeps = (part: Part) =>
+      agreed?.definition.kind === 'source' &&
+      agreed.definition.parts.some((kept) => kept.part === part);
     let only =
       agreed !== undefined &&
+      !(object.removed ?? []).some(keeps) &&
       agreed.definition.kind === definition.kind &&
       agreed.description === object.description &&
       agreed.structure === object.structure &&
+      agreed.include === object.include &&
+      same(agreed.texts, object.texts) &&
       same(agreed.settings, object.settings);
     if (only && agreed !== undefined) {
       if (definition.kind === 'source' && agreed.definition.kind === 'source') {
@@ -572,7 +727,10 @@ export async function deploy(
   const looked: Looked[] = [];
   const deletable: (ObjectRef & { readonly package: string })[] = [];
   /** What is written or deleted in packages that record changes. */
-  const recorded: (ObjectRef & { readonly package: string })[] = [];
+  const recorded: (ObjectRef & {
+    readonly package: string;
+    readonly modules?: readonly string[];
+  })[] = [];
   const notRecorded: ObjectRef[] = [];
   try {
     const inactive = new Set((await session.inactive()).map(keyOf));
@@ -582,7 +740,7 @@ export async function deploy(
       const { definition } = object;
       if (!state.exists) {
         await lookForMore(object, false, definition.kind === 'source' ? definition.parts : []);
-        looked.push({ object, state, action: 'create', parts: [], draft: false });
+        looked.push({ object, state, action: 'create', parts: [], draft: false, removed: [] });
         continue;
       }
       if (
@@ -596,7 +754,7 @@ export async function deploy(
         continue;
       }
       if (definition.kind === 'package') {
-        looked.push({ object, state, action: 'none', parts: [], draft: false });
+        looked.push({ object, state, action: 'none', parts: [], draft: false, removed: [] });
       } else if (definition.kind === 'source') {
         if (state.description !== null && state.description !== object.description) {
           notes.push(
@@ -610,23 +768,37 @@ export async function deploy(
           if (!(await partIs(object, part, stored?.inactive))) parts.push(part);
           else if (stored?.active !== stored?.inactive) active = false;
         }
+        const removed = (object.removed ?? []).filter((part) => state.parts[part] !== undefined);
         const action: Action =
-          parts.length > 0
+          parts.length > 0 || removed.length > 0
             ? 'change'
             : !active || inactive.has(keyOf(object))
               ? 'activate'
               : 'none';
         const draft =
           inactive.has(keyOf(object)) ||
-          Object.values(state.parts).some((part) => part.active !== part.inactive);
+          Object.values(state.parts).some((part) => part?.active !== part?.inactive);
         if (action === 'change') {
-          await look(reportOf(object), state, parts);
+          // A part that is taken out is looked at like one that is written: with nothing in it.
+          await look(reportOf(object), state, [
+            ...parts,
+            ...removed.map((part) => ({ part, source: '' })),
+          ]);
         }
-        // The technical settings of a table are written apart from its source.
-        if (action === 'change' || object.settings !== undefined) {
+        if (object.texts !== undefined && !(await textsStartedFrom(object))) {
+          const report = reportOf(object);
+          if (!unexpected.some((ref) => keyOf(ref) === keyOf(object))) {
+            unexpected.push({ type: object.type, name: object.name });
+          }
+          report.messages.push(
+            'The system holds text elements of it that this change did not start from.',
+          );
+        }
+        // The technical settings of a table and text elements are written apart from the source.
+        if (action === 'change' || object.settings !== undefined || object.texts !== undefined) {
           await lookForMore(object, true, parts);
         }
-        looked.push({ object, state, action, parts, draft });
+        looked.push({ object, state, action, parts, draft, removed });
       } else {
         const same = state.values !== null && canonical(state.values) === canonical(definition);
         const action: Action = !same ? 'change' : inactive.has(keyOf(object)) ? 'activate' : 'none';
@@ -634,7 +806,8 @@ export async function deploy(
           await look(reportOf(object), state);
           await lookForMore(object, true);
         }
-        looked.push({ object, state, action, parts: [], draft: inactive.has(keyOf(object)) });
+        const draft = inactive.has(keyOf(object));
+        looked.push({ object, state, action, parts: [], draft, removed: [] });
       }
     }
 
@@ -661,6 +834,24 @@ export async function deploy(
     // A deletion that would leave an object the revision does not touch without what it uses.
     const going = new Set(plan.deletions.map(keyOf));
     const touched = new Set(plan.writes.map(keyOf));
+    for (const { object, removed } of looked) {
+      for (const part of removed) {
+        const [kind, name = ''] = part.split(' ');
+        if (kind !== 'module') continue;
+        const { users, complete } = await session.users({ type: 'FUNC', name });
+        for (const user of users) {
+          if (going.has(keyOf(user)) || touched.has(keyOf(user))) continue;
+          problems.push(
+            `The function module ${name} of ${keyOf(object)} cannot be deleted: ${keyOf(user)}${user.package ? ` in the package ${user.package}` : ''} uses it, and the revision does not change that object.`,
+          );
+        }
+        if (!complete) {
+          problems.push(
+            `The function module ${name} of ${keyOf(object)} cannot be deleted: the system returned only a part of the list of objects that use it.`,
+          );
+        }
+      }
+    }
     for (const ref of plan.deletions) {
       const report = deletionReports.get(keyOf(ref)) as ObjectReport;
       if (ref.type === 'DEVC') {
@@ -674,7 +865,23 @@ export async function deploy(
         continue;
       }
       await look(report, state);
-      const { users, complete } = await session.users(ref);
+      const { users, complete, notKept: unknownUsers } = await session.users(ref);
+      if (unknownUsers && ref.type !== 'PROG') {
+        notes.push(
+          `${keyOf(ref)}: the system keeps no list of what uses an object of this type; whether something uses it is not known.`,
+        );
+      } else if (unknownUsers) {
+        const user = usedInRevision(ref);
+        if (user === undefined) {
+          problems.push(
+            `${keyOf(ref)} cannot be deleted: the system keeps no list of the programs that use an include, and no program this revision changes or deletes used it. Delete it in the system, where a person can look.`,
+          );
+        } else {
+          notes.push(
+            `${keyOf(ref)}: the system keeps no list of the programs that use an include. ${keyOf(user)} used it, and this revision changes or deletes that program; whether others use it is not known.`,
+          );
+        }
+      }
       const left = users.filter((user) => !going.has(keyOf(user)) && !touched.has(keyOf(user)));
       for (const user of left) {
         problems.push(
@@ -730,11 +937,26 @@ export async function deploy(
       const packageName = object.definition.kind === 'package' ? object.name : object.package;
       if (!(await records(packageName))) continue;
       let writes = action === 'create' || action === 'change';
+      if (!writes && object.texts !== undefined) {
+        writes = !sameTexts(await session.texts(object), object.texts);
+      }
       if (!writes && object.type === 'TABL' && object.settings !== undefined) {
         const current = await session.settings(object);
         writes = current === null || !sameSettings(current, object.settings);
       }
-      if (writes) recorded.push({ type: object.type, name: object.name, package: packageName });
+      if (!writes) continue;
+      const modules =
+        object.definition.kind === 'source'
+          ? [...object.definition.parts.map(({ part }) => part), ...(object.removed ?? [])]
+              .filter((part) => part.startsWith('module '))
+              .map((part) => part.slice('module '.length))
+          : [];
+      recorded.push({
+        type: object.type,
+        name: object.name,
+        package: packageName,
+        ...(modules.length > 0 ? { modules } : {}),
+      });
     }
     for (const ref of deletable) {
       if (await records(ref.package)) recorded.push(ref);
@@ -836,6 +1058,12 @@ export async function deploy(
           const outcome = await session.writeValues({ ...object, ...changed.values }, write);
           if (!outcome.ok) said = outcome.message;
         }
+        // What was added to a function group can be taken out again, unlike a part of a class.
+        for (const part of object.type === 'FUGR' ? [...changed.added].reverse() : []) {
+          const outcome = await session.deletePart(object, part, write);
+          if (!outcome.ok) said = outcome.message;
+          else changed.added.splice(changed.added.indexOf(part), 1);
+        }
       } catch (error) {
         said = reasonOf(error);
       }
@@ -890,14 +1118,67 @@ export async function deploy(
     }
   };
 
-  const toActivate = looked.filter(
+  const following = looked.filter(
+    (entry) => entry.action !== 'none' && FOLLOWING.has(entry.object.type),
+  );
+  const together = looked.filter((entry) => !FOLLOWING.has(entry.object.type));
+  const toActivate = together.filter(
     (entry) => entry.action !== 'none' && entry.object.definition.kind !== 'package',
   );
+
+  /**
+   * Writes and activates an object that needs others to be active. What was activated before it
+   * stays; the object itself is taken back when the system refuses it.
+   *
+   * @returns Why it failed, or nothing.
+   */
+  const follow = async ({ object, state, action }: Looked): Promise<string> => {
+    const isAsWritten = (values: ValueDefinition | null) =>
+      values !== null &&
+      object.definition.kind !== 'source' &&
+      object.definition.kind !== 'package' &&
+      canonical(values) === canonical(object.definition);
+    const attempt = async (): Promise<string> => {
+      if (action !== 'activate') {
+        const outcome =
+          action === 'create'
+            ? await session.create(object, write)
+            : await session.writeValues(object, write);
+        if (!outcome.ok) return `The system refused it: ${outcome.message}`;
+        if (!isAsWritten((await session.state(object)).values)) {
+          return 'The system did not store the values as they were written.';
+        }
+      }
+      const activation = await session.activate([object]);
+      if (!activation.ok) return activation.message.replace(/\s+/g, ' ').slice(0, 1000);
+      const open = (await session.inactive()).map(keyOf).includes(keyOf(object));
+      return open || !isAsWritten((await session.state(object)).values)
+        ? 'The active version is not the one that was written.'
+        : '';
+    };
+    const said = await attempt().catch(reasonOf);
+    if (said === '' || action === 'activate') return said;
+    const back = async (): Promise<string> => {
+      if (action === 'create') {
+        if (!(await session.state(object)).exists) return '';
+        const outcome = await session.delete(object, write);
+        return outcome.ok ? 'It was removed again.' : `It is still there: ${outcome.message}`;
+      }
+      if (state.values === null) return '';
+      const before = { description: state.description ?? '', definition: state.values };
+      const outcome = await session.writeValues({ ...object, ...before }, write);
+      const activation = outcome.ok ? await session.activate([object]) : outcome;
+      return activation.ok
+        ? 'It was put back as it was.'
+        : `It could not be put back: ${activation.message}`;
+    };
+    return `${said} ${await back().catch((error) => `It could not be taken back: ${reasonOf(error)}`)}`.trim();
+  };
 
   // Asked between two objects, never inside one: an object is written whole or not at all.
   const taken = `${STOPPED} What it had written was taken back as far as the objects say.`;
   try {
-    for (const entry of looked) {
+    for (const entry of together) {
       if (entry.action !== 'none') stopIfAsked(taken);
       const { object } = entry;
       const { definition } = object;
@@ -977,7 +1258,10 @@ export async function deploy(
         }
       } else if (object.definition.kind !== 'package') {
         if (state.values === null || canonical(state.values) !== canonical(object.definition)) {
-          fail(object, 'The system did not store the values as they were written.');
+          fail(
+            object,
+            `The system did not store the values as they were written.${notKept(state.values, object.definition)}`,
+          );
         }
       }
     }
@@ -1077,6 +1361,21 @@ export async function deploy(
     }
     if (!verified) return finish('failed');
 
+    for (const entry of following) {
+      const report = reportOf(entry.object);
+      const said = await follow(entry);
+      if (said !== '') {
+        report.result = 'failed';
+        report.messages.push(said);
+        problems.push(
+          `${keyOf(entry.object)}: it could not be brought after the other objects of the revision, which are active.`,
+        );
+        return finish('failed');
+      }
+      report.result =
+        entry.action === 'create' ? 'created' : entry.action === 'change' ? 'changed' : 'activated';
+    }
+
     for (const entry of looked) {
       const { object } = entry;
       if (object.type !== 'TABL' || object.settings === undefined) continue;
@@ -1093,6 +1392,48 @@ export async function deploy(
         return finish('failed');
       }
       if (report.result === 'unchanged') report.result = 'changed';
+    }
+
+    for (const { object } of looked) {
+      if (object.texts === undefined) continue;
+      const current = await session.texts(object);
+      if (sameTexts(current, object.texts)) continue;
+      const report = reportOf(object);
+      const outcome = await session.writeTexts(object, object.texts, current, write);
+      if (!outcome.ok || !sameTexts(await session.texts(object), object.texts)) {
+        report.result = 'failed';
+        const said = outcome.ok ? 'The system did not keep them as written.' : outcome.message;
+        report.messages.push(`The text elements could not be written: ${said}`);
+        problems.push(`${keyOf(object)}: the text elements could not be written.`);
+        return finish('failed');
+      }
+      if (report.result === 'unchanged') report.result = 'changed';
+    }
+
+    for (const { object, removed } of looked) {
+      if (removed.length === 0) continue;
+      const report = reportOf(object);
+      let said = '';
+      for (const part of removed) {
+        const outcome = await session.deletePart(object, part, write);
+        if (!outcome.ok) said = `The system refused to delete the ${part}: ${outcome.message}`;
+      }
+      // The system changes the main program of the group with each include that goes.
+      if (said === '') {
+        const activation = await session.activate([object]);
+        if (!activation.ok) said = activation.message.replace(/\s+/g, ' ').slice(0, 500);
+      }
+      if (said === '') {
+        const { parts } = await session.state(object);
+        const left = removed.filter((part) => parts[part] !== undefined);
+        if (left.length > 0) said = `The system still has the ${left.join(', ')}.`;
+      }
+      if (said !== '') {
+        report.result = 'failed';
+        report.messages.push(said);
+        problems.push(`${keyOf(object)}: what the change takes out could not be deleted.`);
+        return finish('failed');
+      }
     }
 
     const going = new Set(plan.deletions.map(keyOf));
@@ -1237,7 +1578,7 @@ export async function checkObjects(
     }
   }
   if (wanted.unitTests) {
-    for (const object of objects.filter((candidate) => candidate.type === 'CLAS')) {
+    for (const object of objects.filter(({ type }) => ['CLAS', 'PROG', 'FUGR'].includes(type))) {
       try {
         stopIfAsked();
         const { tests, ...result } = await session.unitTests(object);

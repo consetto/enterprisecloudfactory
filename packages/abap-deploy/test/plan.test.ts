@@ -6,6 +6,7 @@ import {
   dataElementFiles,
   domainFiles,
   type Files,
+  groupFiles,
   messageClassFiles,
   packageFiles,
   planOf,
@@ -13,6 +14,7 @@ import {
   repository,
   serviceBindingFiles,
   tableFiles,
+  transactionFiles,
 } from './files.ts';
 
 const planned = (base: Files, head: Files) => {
@@ -201,13 +203,166 @@ describe('the plan of a deployment', () => {
 
   it('refuses a changed object of a type that cannot be written, before anything else', () => {
     expect(
-      planned([], [...classFiles('ZCL_A', 'result = 1.'), ...programFiles('ZPROMO_REPORT')]),
+      planned([], [...classFiles('ZCL_A', 'result = 1.'), ...transactionFiles('ZPROMO_START')]),
     ).toEqual({
-      problems: ['PROG ZPROMO_REPORT was changed, and objects of this type cannot be written.'],
+      problems: ['TRAN ZPROMO_START was changed, and objects of this type cannot be written.'],
     });
-    expect(planned(programFiles('ZPROMO_REPORT'), [])).toEqual({
-      problems: ['PROG ZPROMO_REPORT was deleted, and objects of this type cannot be written.'],
+    expect(planned(transactionFiles('ZPROMO_START'), [])).toEqual({
+      problems: ['TRAN ZPROMO_START was deleted, and objects of this type cannot be written.'],
     });
+  });
+
+  it('holds a report with its text elements, and an include as one', () => {
+    const result = planned(
+      [],
+      [
+        ...programFiles('ZPROMO_REPORT', {
+          title: 'List promotions',
+          source: 'REPORT zpromo_report.\nINCLUDE zpromo_forms.\n',
+          symbols: { '001': 'Campaign' },
+          selections: { P_CAMP: 'Campaign' },
+        }),
+        ...programFiles('ZPROMO_FORMS', { kind: 'I', source: 'FORM run.\nENDFORM.\n' }),
+      ],
+    );
+    if ('problems' in result) throw new Error(result.problems.join('\n'));
+    expect(result.plan.writes.filter((object) => object.type === 'PROG')).toMatchObject([
+      { name: 'ZPROMO_FORMS', description: 'ZPROMO_FORMS', include: true },
+      {
+        name: 'ZPROMO_REPORT',
+        description: 'List promotions',
+        texts: {
+          symbols: [{ key: '001', text: 'Campaign', length: 8 }],
+          selections: [{ name: 'P_CAMP', text: 'Campaign', fromDictionary: false }],
+          headings: [],
+        },
+      },
+    ]);
+  });
+
+  it('empties the text elements a change removed, and leaves those alone that no revision has', () => {
+    const texts = (base: Files, head: Files) => {
+      const result = planned(base, head);
+      if ('problems' in result) throw new Error(result.problems.join('\n'));
+      return result.plan.writes.find((object) => object.type === 'PROG')?.texts;
+    };
+    const bare = programFiles('ZPROMO_REPORT');
+    const changed = programFiles('ZPROMO_REPORT', { source: 'REPORT zpromo_report.\nWRITE 1.\n' });
+    expect(texts(programFiles('ZPROMO_REPORT', { symbols: { '001': 'A' } }), bare)).toEqual({
+      symbols: [],
+      selections: [],
+      headings: [],
+    });
+    expect(texts(bare, changed)).toBeUndefined();
+  });
+
+  it('refuses screens, a GUI status and kinds of programs it cannot write', () => {
+    const screens = (text: string) =>
+      `\n   <DYNPROS>\n    <item>\n     <HEADER><SCREEN>${text}</SCREEN></HEADER>\n    </item>\n   </DYNPROS>`;
+    const withScreen = programFiles('ZPROMO_REPORT', { more: screens('0100') });
+    expect(planned([], withScreen)).toEqual({
+      problems: [
+        'PROG ZPROMO_REPORT: the change brings screens (DYNPROS), which cannot be written yet.',
+      ],
+    });
+    expect(planned(withScreen, programFiles('ZPROMO_REPORT', { more: screens('0200') }))).toEqual({
+      problems: [
+        'PROG ZPROMO_REPORT: the change touches screens (DYNPROS), which cannot be written yet.',
+      ],
+    });
+    // The source of a program that has a screen can change: the screen stays as it is.
+    expect(
+      planned(
+        withScreen,
+        programFiles('ZPROMO_REPORT', { more: screens('0100'), source: 'REPORT x.\n' }),
+      ),
+    ).toHaveProperty('plan');
+    expect(planned([], programFiles('ZPROMO_POOL', { kind: 'M' }))).toEqual({
+      problems: ['PROG ZPROMO_POOL is a module pool; only reports and includes can be created.'],
+    });
+    expect(
+      planned(programFiles('ZPROMO_REPORT'), programFiles('ZPROMO_REPORT', { kind: 'I' })),
+    ).toEqual({
+      problems: ['PROG ZPROMO_REPORT: the change makes another kind of program of it (1 to I).'],
+    });
+  });
+
+  it('holds a function module with the interface the metadata gives it', () => {
+    const list = (container: string, row: string, entries: string[]) =>
+      `<${container}>${entries.map((entry) => `<${row}>${entry}</${row}>`).join('')}</${container}>`;
+    const about = [
+      '<REMOTE_CALL>R</REMOTE_CALL>',
+      list('IMPORT', 'RSIMP', [
+        "<PARAMETER>IV_ID</PARAMETER><DEFAULT>'a b'</DEFAULT><OPTIONAL>X</OPTIONAL><TYP>CHAR3</TYP>",
+        '<PARAMETER>IO_LOG</PARAMETER><REFERENCE>X</REFERENCE><TYP>IF_LOG</TYP><CLASS>X</CLASS>',
+        '<PARAMETER>IV_ANY</PARAMETER><OPTIONAL>X</OPTIONAL><REFERENCE>X</REFERENCE>',
+      ]),
+      list('TABLES', 'RSTBL', ['<PARAMETER>IT_A</PARAMETER><DBSTRUCT>T000</DBSTRUCT>']),
+      list('EXCEPTION', 'RSEXC', ['<EXCEPTION>NOT_FOUND</EXCEPTION>']),
+    ].join('');
+    const result = planned(
+      [],
+      groupFiles('ZPROMO', {
+        modules: { ZPROMO_READ: "  x = 'a.b'.\n*\" kept?\n" },
+        about: { ZPROMO_READ: about },
+      }),
+    );
+    if ('problems' in result) throw new Error(result.problems.join('\n'));
+    const group = result.plan.writes.find((object) => object.type === 'FUGR');
+    expect(group?.description).toBe('Group ZPROMO');
+    const module =
+      group?.definition.kind === 'source'
+        ? group.definition.parts.find((part) => part.part === 'module ZPROMO_READ')
+        : undefined;
+    expect(module?.module).toEqual({ description: 'Module ZPROMO_READ', processing: 'rfc' });
+    expect(module?.source).toBe(
+      [
+        'FUNCTION ZPROMO_READ',
+        '  IMPORTING',
+        "    VALUE(IV_ID) TYPE CHAR3 DEFAULT 'a b'",
+        '    IO_LOG TYPE REF TO IF_LOG',
+        '    IV_ANY TYPE ANY OPTIONAL ##ADT_PARAMETER_UNTYPED',
+        '  TABLES',
+        '    IT_A LIKE T000',
+        '  EXCEPTIONS',
+        '    NOT_FOUND.',
+        '',
+        "  x = 'a.b'.",
+        '*" kept?',
+        '',
+        'ENDFUNCTION.',
+        '',
+      ].join('\n'),
+    );
+  });
+
+  it('refuses what it cannot write of a function group', () => {
+    const modules = { ZPROMO_READ: '  a = 1.' };
+    const rfc = { ZPROMO_READ: '<REMOTE_CALL>R</REMOTE_CALL>' };
+    const said = (base: Files, head: Files) => {
+      const result = planned(base, head);
+      return 'problems' in result ? result.problems.join('\n') : '';
+    };
+    const plain = groupFiles('ZPROMO', { modules });
+    expect(said(plain, groupFiles('ZPROMO', { modules, about: rfc }))).toContain(
+      'makes another kind of module of ZPROMO_READ (REMOTE_CALL)',
+    );
+    expect(
+      said([], groupFiles('ZPROMO', { modules, main: 'INCLUDE lzpromotop.\nDATA a.\n' })),
+    ).toContain('the change touches the code of the main program SAPLZPROMO');
+    expect(
+      said(
+        [],
+        groupFiles('ZPROMO', {
+          modules,
+          includes: { LZPROMOD01: '* x\n' },
+          main: 'INCLUDE lzpromotop.\n',
+        }),
+      ),
+    ).toContain('the new include LZPROMOD01 is not named in the main program');
+    expect(
+      said([], [...plain, ['src/zpromo.fugr.screen_0100.abap', 'PROCESS BEFORE OUTPUT.\n']]),
+    ).toContain('the flow logic of a screen');
   });
 
   it('refuses what the translation refuses, with its reason', () => {

@@ -40,6 +40,13 @@ const SEVERITIES: Readonly<Record<string, Severity>> = {
 };
 
 /**
+ * What abaplint says, as an error, about a file of a type it does not know, such as a scalar
+ * function. It looked at nothing, so nothing is wrong with the file; that it was not checked is
+ * said as information.
+ */
+const UNKNOWN_TYPE = /^Unknown object type\b/;
+
+/**
  * @param input.files The text files of the revision that belong to the ABAP repository, by path.
  * @param input.config The text of the repository's `abaplint.json`, when it has one.
  */
@@ -73,15 +80,18 @@ export function lintAbap(input: {
     const registry = new Registry(config);
     for (const [path, text] of input.files) registry.addFile(new MemoryFile(path, text));
     registry.parse();
-    const findings = registry.findIssues().map(
-      (issue): LintFinding => ({
+    const findings = registry.findIssues().map((issue): LintFinding => {
+      const unknown = issue.getKey() === 'parser_error' && UNKNOWN_TYPE.test(issue.getMessage());
+      return {
         path: issue.getFilename(),
         line: issue.getStart().getRow(),
         rule: issue.getKey(),
-        severity: SEVERITIES[issue.getSeverity()] ?? 'error',
-        message: issue.getMessage(),
-      }),
-    );
+        severity: unknown ? 'info' : (SEVERITIES[issue.getSeverity()] ?? 'error'),
+        message: unknown
+          ? 'abaplint does not know this type of object and did not check it.'
+          : issue.getMessage(),
+      };
+    });
     findings.sort(
       (a, b) => a.path.localeCompare(b.path) || a.line - b.line || a.rule.localeCompare(b.rule),
     );

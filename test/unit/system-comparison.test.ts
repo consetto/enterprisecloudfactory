@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { containsChangesOf } from '../../srv/systems/comparison.ts';
+import { groupFiles, repository } from '../../packages/abap-deploy/test/files.ts';
+import { compareWithSystem, containsChangesOf } from '../../srv/systems/comparison.ts';
 
 const base = [
   'METHOD total.',
@@ -61,5 +62,42 @@ describe('whether a change contains what was done in the system (TEC-06)', () =>
 
   it('holds for a system that changed nothing', () => {
     expect(containsChangesOf(base, base, 'anything')).toBe(true);
+  });
+});
+
+describe('the comparison of a function group with the system (TEC-06)', () => {
+  const group = (body: string) => {
+    const [object] = repository(
+      groupFiles('ZPROMO', { modules: { ZPROMO_READ: body }, symbols: { '001': 'Text' } }),
+    ).objects;
+    return object;
+  };
+
+  it('names the part that differs, and says that the text elements were not compared', async () => {
+    const asked: string[] = [];
+    const found = await compareWithSystem(
+      {
+        source: async (_object: unknown, part: string) => {
+          asked.push(part);
+          return part.startsWith('module ')
+            ? '* changed in the system\n'
+            : 'FUNCTION-POOL zpromo.\n';
+        },
+      } as never,
+      [
+        {
+          type: 'FUGR',
+          name: 'ZPROMO',
+          kind: 'change',
+          base: group('a = 1.'),
+          head: group('a = 2.'),
+        } as never,
+      ],
+    );
+    expect(asked).toEqual(['include LZPROMOTOP', 'module ZPROMO_READ']);
+    expect(
+      found.differences.map(({ name, parts }) => [name, parts.map(({ part }) => part)]),
+    ).toEqual([['ZPROMO', ['module ZPROMO_READ']]]);
+    expect(found.notCompared).toEqual(['FUGR ZPROMO (text elements)']);
   });
 });

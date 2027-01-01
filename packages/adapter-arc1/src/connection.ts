@@ -2,6 +2,7 @@
  * The connection to an ARC-1 server, as both uses of it need it: agents that read, and the
  * deployment.
  */
+import { setTimeout } from 'node:timers/promises';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
@@ -16,6 +17,62 @@ export interface Arc1Connection {
   label: string;
   /** For tests: the transport to use instead of HTTP. */
   transport?: () => Transport;
+  /** For tests: how to wait, in milliseconds. */
+  pause?: (ms: number, signal?: AbortSignal) => Promise<void>;
+}
+
+/** How long ECF waits altogether for ARC-1 to take requests again. Its limits are per minute. */
+const MAX_WAIT_MS = 180_000;
+/** The wait before the next try, where ARC-1 does not say how long. */
+const WAIT_MS = 10_000;
+
+/** Whether ARC-1 refused a request because there were too many, and how long it says to wait. */
+function tooMany(outcome: { error: unknown } | { result: unknown }): number | undefined {
+  if ('error' in outcome) {
+    // The limit for an address is an answer of the web server.
+    return (outcome.error as { code?: unknown } | null)?.code === 429 ? WAIT_MS : undefined;
+  }
+  // The limit for a user is an answer of the tool.
+  const { isError, content } = outcome.result as { isError?: unknown; content?: unknown };
+  const [first] = Array.isArray(content) ? (content as { text?: unknown }[]) : [];
+  if (isError !== true || typeof first?.text !== 'string') return undefined;
+  try {
+    const said = JSON.parse(first.text) as { error?: unknown; retryAfter?: unknown } | null;
+    if (said?.error !== 'rate_limited') return undefined;
+    return typeof said.retryAfter === 'number' ? (said.retryAfter + 1) * 1000 : WAIT_MS;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Makes a request, and makes it again while ARC-1 refuses it because there were too many. ARC-1
+ * refuses such a request before it does anything with it, so this is safe for one that changes
+ * the system too. Left alone, the limit would end a deployment half way, and would refuse taking
+ * back what it wrote as well.
+ */
+export async function whenTaken<T>(
+  connection: Arc1Connection,
+  ask: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  const pause =
+    connection.pause ??
+    ((ms: number, stop?: AbortSignal) => setTimeout(ms, undefined, { signal: stop }));
+  let waited = 0;
+  for (;;) {
+    const outcome = await ask().then(
+      (result) => ({ result }),
+      (error: unknown) => ({ error }),
+    );
+    const wait = tooMany(outcome);
+    if (wait === undefined || waited + wait > MAX_WAIT_MS) {
+      if ('error' in outcome) throw outcome.error;
+      return outcome.result;
+    }
+    await pause(wait, signal);
+    waited += wait;
+  }
 }
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -44,6 +101,9 @@ export function adviceOn(reason: string): string {
   if (/\b(?:401|403)\b|unauthori[sz]ed|forbidden/i.test(reason)) {
     return ' Check the key of ECF at ARC-1 and the profile of that key.';
   }
+  if (/\brate_limited\b|too many requests/i.test(reason)) {
+    return ' ARC-1 takes only so many requests in a minute: raise ARC1_MCP_HTTP_RATE_LIMIT there.';
+  }
   if (
     /\b(?:ENOTFOUND|ECONNREFUSED|EHOSTUNREACH|ETIMEDOUT|ECONNRESET)\b|fetch failed/i.test(reason)
   ) {
@@ -59,6 +119,7 @@ export function adviceOn(reason: string): string {
  */
 export function lostConnection(error: unknown): boolean {
   if (error instanceof McpError) return error.code === ErrorCode.ConnectionClosed;
+  if ((error as { code?: unknown } | null)?.code === 429) return false;
   return !(
     error instanceof Error &&
     (error.name === 'AbortError' || error.name === 'TimeoutError')
@@ -117,15 +178,21 @@ export async function connect(
   connection: Arc1Connection,
   signal?: AbortSignal,
 ): Promise<{ client: Client; tools: Awaited<ReturnType<Client['listTools']>>['tools'] }> {
-  const client = new Client({ name: 'ECF', version: '0.0.0' });
-  try {
+  let client = new Client({ name: 'ECF', version: '0.0.0' });
+  const start = async () => {
+    // A client that was refused is not used again.
+    await client.close().catch(() => {});
+    client = new Client({ name: 'ECF', version: '0.0.0' });
     const transport =
       connection.transport?.() ??
       new StreamableHTTPClientTransport(new URL(connection.url), {
         requestInit: { headers: { Authorization: `Bearer ${connection.apiKey.trim()}` } },
       });
     await client.connect(transport, signal ? { signal } : {});
-    const listed = await client.listTools(undefined, signal ? { signal } : {});
+    return client.listTools(undefined, signal ? { signal } : {});
+  };
+  try {
+    const listed = await whenTaken(connection, start, signal);
     return { client, tools: listed.tools };
   } catch (error) {
     await client.close().catch(() => {});

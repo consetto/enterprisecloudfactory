@@ -52,11 +52,9 @@ export const bdefXml = (name: string, text: string) =>
     `   <BDEF>\n    <NAME>${name}</NAME>\n    <TYPE>BDEF/BDO</TYPE>\n    <DESCRIPTION>${text}</DESCRIPTION>\n   </BDEF>`,
   );
 
-export const progXml = (name: string) =>
-  wrap(
-    'LCL_OBJECT_PROG',
-    `   <PROGDIR>\n    <NAME>${name}</NAME>\n    <SUBC>1</SUBC>\n   </PROGDIR>`,
-  );
+/** A transaction: a type no deployment writes. */
+export const tranXml = (name: string) =>
+  wrap('LCL_OBJECT_TRAN', `   <TSTC>\n    <TCODE>${name}</TCODE>\n   </TSTC>`);
 
 /** The promotions app as a repository: package ZPROMO with a sub-package ZPROMO_UTIL. */
 export function promotions(): Map<string, string> {

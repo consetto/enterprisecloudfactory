@@ -12,11 +12,13 @@ import {
   dataElementFiles,
   domainFiles,
   type Files,
+  groupFiles,
   messageClassFiles,
   packageFiles,
   planFrom,
   planOf,
   planOnTop,
+  programFiles,
   serviceBindingFiles,
   tableFiles,
 } from './files.ts';
@@ -287,6 +289,176 @@ describe('a deployment', () => {
     const second = await deploy(planOf(head, again), system);
     expect(results(second)).toEqual({ 'TABL ZPROMO_A': 'changed' });
     expect(system.changes).toEqual(['settings TABL ZPROMO_A written']);
+  });
+});
+
+describe('a deployment of programs', () => {
+  const forms = (line = 'WRITE 1.') =>
+    programFiles('ZPROMO_FORMS', { kind: 'I', source: `FORM run.\n  ${line}\nENDFORM.\n` });
+  const report = (symbols: Record<string, string>, source = 'INCLUDE zpromo_forms.') =>
+    programFiles('ZPROMO_REPORT', {
+      title: 'List promotions',
+      source: `REPORT zpromo_report.\n${source}\n`,
+      symbols,
+    });
+
+  it('writes the text elements after the program is active, and only when they differ', async () => {
+    const system = systemWith(PACKAGE);
+    const head = [...PACKAGE, ...forms(), ...report({ '001': 'Campaign' })];
+    const first = await deploy(planOf(PACKAGE, head), system);
+    expect(first.outcome).toBe('deployed');
+    expect(system.changes).toEqual([
+      'create PROG ZPROMO_FORMS',
+      'create PROG ZPROMO_REPORT',
+      'activate PROG ZPROMO_FORMS, PROG ZPROMO_REPORT',
+      'texts PROG ZPROMO_REPORT written',
+    ]);
+    system.changes.length = 0;
+    const again = await deploy(planOf(PACKAGE, head), system);
+    expect(results(again)).toEqual({
+      'PROG ZPROMO_FORMS': 'unchanged',
+      'PROG ZPROMO_REPORT': 'unchanged',
+    });
+    expect(system.changes).toEqual([]);
+
+    const changed = [...PACKAGE, ...forms(), ...report({ '001': 'Promotion' })];
+    const texts = await deploy(planFrom(head, changed), system);
+    expect(results(texts)).toEqual({ 'PROG ZPROMO_REPORT': 'changed' });
+    expect(system.changes).toEqual(['texts PROG ZPROMO_REPORT written']);
+  });
+
+  it('fails when the system refuses the text elements, and says so', async () => {
+    const system = systemWith(PACKAGE);
+    const failed = await deploy(
+      planOf(PACKAGE, [...PACKAGE, ...forms(), ...report({ '001': 'REFUSED' })]),
+      system,
+    );
+    expect(failed.outcome).toBe('failed');
+    expect(failed.problems).toEqual([
+      'PROG ZPROMO_REPORT: the text elements could not be written.',
+    ]);
+  });
+
+  it('is refused over text elements the change did not start from', async () => {
+    const base = [...PACKAGE, ...forms(), ...report({ '001': 'Campaign' })];
+    const system = systemWith([...PACKAGE, ...forms(), ...report({ '001': 'By hand' })]);
+    const refused = await deploy(
+      planFrom(base, [...PACKAGE, ...forms(), ...report({ '001': 'Promotion' })]),
+      system,
+    );
+    expect(refused.outcome).toBe('refused');
+    expect(system.changes).toEqual([]);
+  });
+
+  it('needs a transport request for text elements alone', async () => {
+    const base = [...PACKAGE, ...forms(), ...report({ '001': 'Campaign' })];
+    const system = systemWith(base);
+    system.recording.add('ZPROMO');
+    const refused = await deploy(
+      planFrom(base, [...PACKAGE, ...forms(), ...report({ '001': 'Promotion' })]),
+      system,
+    );
+    expect(refused.outcome).toBe('refused');
+    expect(system.changes).toEqual([]);
+  });
+
+  it('deletes an include only where a program of the revision used it', async () => {
+    const base = [...PACKAGE, ...forms(), ...report({})];
+    const used = systemWith(base);
+    const done = await deploy(planFrom(base, [...PACKAGE, ...report({}, 'WRITE 1.')]), used);
+    expect(done.outcome).toBe('deployed');
+    expect(done.notes.join()).toContain('PROG ZPROMO_REPORT used it');
+    expect(used.changes.at(-1)).toBe('delete PROG ZPROMO_FORMS');
+
+    const unknown = systemWith(base);
+    const refused = await deploy(planFrom(base, [...PACKAGE, ...report({})]), unknown);
+    expect(refused.outcome).toBe('refused');
+    expect(refused.problems.join()).toContain('keeps no list of the programs that use an include');
+    expect(unknown.changes).toEqual([]);
+  });
+});
+
+describe('a deployment of function groups', () => {
+  const group = (modules: Record<string, string>, more: Parameters<typeof groupFiles>[1] = {}) => [
+    ...PACKAGE,
+    ...groupFiles('ZPROMO', { modules, ...more }),
+  ];
+  const caller = (module: string) => classFiles('ZCL_CALLER', `CALL FUNCTION '${module}'.`);
+
+  it('creates the group, then its includes and modules, and activates them as one', async () => {
+    const system = systemWith(PACKAGE);
+    const head = group(
+      { ZPROMO_READ: '  PERFORM read.' },
+      { includes: { LZPROMOF01: 'FORM read.\nENDFORM.\n' }, symbols: { '001': 'Campaign' } },
+    );
+    const first = await deploy(planOf(PACKAGE, head), system);
+    expect(first.problems).toEqual([]);
+    expect(system.changes).toEqual([
+      'create FUGR ZPROMO',
+      'write FUGR ZPROMO include LZPROMOF01',
+      'write FUGR ZPROMO include LZPROMOTOP',
+      'write FUGR ZPROMO module ZPROMO_READ',
+      'activate FUGR ZPROMO',
+      'texts FUGR ZPROMO written',
+    ]);
+    expect((await deploy(planOf(PACKAGE, head), system)).outcome).toBe('unchanged');
+  });
+
+  it('deletes a module the change takes out, after the rest is active', async () => {
+    const base = group({ ZPROMO_READ: '  a = 1.', ZPROMO_OLD: '  b = 1.' });
+    const system = systemWith(base);
+    const report = await deploy(planFrom(base, group({ ZPROMO_READ: '  a = 2.' })), system);
+    expect(report.problems).toEqual([]);
+    expect(results(report)).toEqual({ 'FUGR ZPROMO': 'changed' });
+    expect(system.changes).toEqual([
+      'write FUGR ZPROMO module ZPROMO_READ checked',
+      'activate FUGR ZPROMO',
+      'delete FUGR ZPROMO module ZPROMO_OLD',
+      'activate FUGR ZPROMO',
+    ]);
+  });
+
+  it('does not delete a module, or a group, that an object outside the revision calls', async () => {
+    const base = [
+      ...group({ ZPROMO_READ: '  a = 1.', ZPROMO_OLD: '  b = 1.' }),
+      ...caller('ZPROMO_OLD'),
+    ];
+    const system = systemWith(base);
+    const without = [...group({ ZPROMO_READ: '  a = 1.' }), ...caller('ZPROMO_OLD')];
+    const part = await deploy(planFrom(base, without), system);
+    expect(part.outcome).toBe('refused');
+    expect(part.problems).toEqual([
+      'The function module ZPROMO_OLD of FUGR ZPROMO cannot be deleted: CLAS ZCL_CALLER in the package ZPROMO uses it, and the revision does not change that object.',
+    ]);
+    const whole = await deploy(planFrom(base, [...PACKAGE, ...caller('ZPROMO_OLD')]), system);
+    expect(whole.outcome).toBe('refused');
+    expect(system.changes).toEqual([]);
+  });
+
+  it('takes out again what it added to a group, when the activation fails', async () => {
+    const base = group({ ZPROMO_READ: '  a = 1.' });
+    const system = systemWith(base);
+    const report = await deploy(
+      planFrom(base, group({ ZPROMO_READ: '  a = 1.', ZPROMO_NEW: '  SYNTAX ERROR' })),
+      system,
+    );
+    expect(report.outcome).toBe('failed');
+    expect(system.changes).toContain('delete FUGR ZPROMO module ZPROMO_NEW');
+    expect(Object.keys((await system.state({ type: 'FUGR', name: 'ZPROMO' })).parts)).toEqual([
+      'include LZPROMOTOP',
+      'module ZPROMO_READ',
+    ]);
+  });
+
+  it('finds the group in a request that records a module or an include alone', () => {
+    const { objects, other } = objectsOfRequest({
+      objects: [
+        { type: 'REPS', name: 'LZPROMOF01', whole: false },
+        { type: 'REPT', name: 'SAPLZPROMO', whole: false },
+      ],
+    });
+    expect(objects).toEqual([{ type: 'FUGR', name: 'ZPROMO' }]);
+    expect(other).toEqual([]);
   });
 });
 
@@ -1158,6 +1330,8 @@ describe('what a transport request holds', () => {
         { type: 'MESS', name: 'ZORDERS001', whole: false },
         { type: 'MESS', name: 'ZORDERS002', whole: false },
         { type: 'TABT', name: 'ZORDER_ITEM', whole: false },
+        { type: 'REPS', name: 'ZORDER_REPORT', whole: false },
+        { type: 'REPT', name: 'ZORDER_REPORT', whole: false },
         { type: 'DEVC', name: 'zorders', whole: true },
       ],
     });
@@ -1166,6 +1340,7 @@ describe('what a transport request holds', () => {
       { type: 'CLAS', name: 'ZCL_TAX' },
       { type: 'MSAG', name: 'ZORDERS' },
       { type: 'TABL', name: 'ZORDER_ITEM' },
+      { type: 'PROG', name: 'ZORDER_REPORT' },
       { type: 'DEVC', name: 'ZORDERS' },
     ]);
     expect(other).toEqual([]);
@@ -1176,13 +1351,12 @@ describe('what a transport request holds', () => {
       objects: [
         // A single function module: the request does not say which function group it is in.
         { type: 'FUNC', name: 'Z_ORDER_TOTAL', whole: false },
-        { type: 'REPS', name: 'ZORDER_REPORT', whole: false },
         { type: 'TABU', name: 'ZORDER_CUST', whole: true },
       ],
     });
     // Table contents are an entry of their own kind: there is an object to name, and no check for it.
     expect(objects).toEqual([{ type: 'TABU', name: 'ZORDER_CUST' }]);
-    expect(other).toEqual(['LIMU FUNC Z_ORDER_TOTAL', 'LIMU REPS ZORDER_REPORT']);
+    expect(other).toEqual(['LIMU FUNC Z_ORDER_TOTAL']);
   });
 });
 

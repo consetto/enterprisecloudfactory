@@ -11,14 +11,27 @@
 
 import type { Translation } from './ddic.ts';
 import { encodeName } from './files.ts';
+import { groupParts, type ModuleProperties } from './functions.ts';
 import type { RepositoryObject } from './repository.ts';
 
-/** The parts of a class as the development interface names them. */
-export type Include = 'main' | 'definitions' | 'implementations' | 'macros' | 'testclasses';
+/**
+ * The parts of an object that is source: the main source, the further parts of a class as the
+ * development interface names them, and the includes and modules of a function group by name.
+ */
+export type Include =
+  | 'main'
+  | 'definitions'
+  | 'implementations'
+  | 'macros'
+  | 'testclasses'
+  | `include ${string}`
+  | `module ${string}`;
 
 export interface SourceInclude {
   readonly include: Include;
   readonly source: string;
+  /** For a function module: what the system takes when it creates it. */
+  readonly module?: ModuleProperties;
 }
 
 interface SourceBase {
@@ -44,7 +57,19 @@ export interface ClassObject extends SourceBase {
 }
 
 export interface OtherSourceObject extends SourceBase {
-  readonly type: 'INTF' | 'DDLS' | 'DCLS' | 'DDLX' | 'BDEF' | 'SRVD';
+  readonly type:
+    | 'PROG'
+    | 'FUGR'
+    | 'INTF'
+    | 'DDLS'
+    | 'DCLS'
+    | 'DDLX'
+    | 'BDEF'
+    | 'SRVD'
+    | 'DRTY'
+    | 'DSFD'
+    | 'DTSC'
+    | 'DTDC';
   /**
    * The kind of source as the metadata gives it, for a CDS definition (for example `W` for a
    * view entity) or a service definition; the source itself says the same.
@@ -71,22 +96,33 @@ export interface ServiceBinding {
 export const SOURCE_TYPES: readonly string[] = [
   'CLAS',
   'INTF',
+  'PROG',
+  'FUGR',
   'DDLS',
   'DCLS',
   'DDLX',
   'BDEF',
   'SRVD',
+  'DRTY',
+  'DSFD',
+  'DTSC',
+  'DTDC',
 ];
 
 /** The file extension of the main source, by type. */
 const MAIN_EXTENSION: Readonly<Record<string, string>> = {
   CLAS: 'abap',
   INTF: 'abap',
+  PROG: 'abap',
   DDLS: 'asddls',
   DCLS: 'asdcls',
   DDLX: 'asddlxs',
   BDEF: 'asbdef',
   SRVD: 'srvdsrv',
+  DRTY: 'acds',
+  DSFD: 'acds',
+  DTSC: 'acds',
+  DTDC: 'asdtdc',
 };
 
 /** The further parts of a class, by abapGit's name. */
@@ -103,6 +139,10 @@ const CLASS_PARTS: Readonly<Record<string, Include>> = {
  * written as source, or for a part its type does not have.
  */
 export function sourceFileName(type: string, name: string, part: Include): string | undefined {
+  if (type === 'FUGR') {
+    const named = /^(?:include|module) (.+)$/.exec(part)?.[1];
+    return named && `${encodeName(name)}.fugr.${encodeName(named)}.abap`;
+  }
   const extension = MAIN_EXTENSION[type];
   if (extension === undefined) return undefined;
   const base = `${encodeName(name.toLowerCase())}.${type.toLowerCase()}`;
@@ -145,7 +185,9 @@ const extensionOf = (path: string) => path.slice(path.lastIndexOf('.') + 1);
 const normalise = (source: string) => source.replace(/^﻿/, '').replace(/\r\n?/g, '\n');
 
 function describe(object: RepositoryObject, problems: string[]): string {
-  const description = object.description?.trim() ?? '';
+  // An include often has no title: its name stands for it, as the system shows it.
+  const description =
+    (object.description?.trim() ?? '') || (object.type === 'PROG' ? object.name : '');
   if (description === '') problems.push(`${object.type} ${object.name} has no description.`);
   else if (description.length > DESCRIPTION_LENGTH) {
     problems.push(
@@ -156,6 +198,15 @@ function describe(object: RepositoryObject, problems: string[]): string {
 }
 
 export function sourceObject(object: RepositoryObject): Translation<SourceObject> {
+  if (object.type === 'FUGR') {
+    const problems: string[] = [];
+    const description = describe(object, problems);
+    const includes = groupParts(object, problems);
+    if (problems.length > 0) return { problems };
+    return {
+      value: { type: 'FUGR', name: object.name, description, includes, sourceType: null },
+    };
+  }
   const main = MAIN_EXTENSION[object.type];
   if (main === undefined) {
     return { problems: [`${object.type} ${object.name} is not written from source.`] };

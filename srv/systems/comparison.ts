@@ -10,12 +10,19 @@
  * A difference is settled when the change contains what was done in the system: every line the
  * system added, and none it removed. Then nothing is lost, and the review hears of it as a fact.
  *
- * Compared are the objects whose files are the source the system holds: classes, interfaces, CDS
- * objects, behaviour and service definitions. An object that is written from values, such as a
- * domain or a table, is named as not compared.
+ * Compared are the objects whose files are the source the system holds: classes, interfaces,
+ * programs, function groups, CDS objects, behaviour and service definitions. An object that is
+ * written from values, such as a domain or a table, is named as not compared, and so are text
+ * elements. The deployment looks at those itself before it writes over them.
  */
 import { containsChangesOf } from '@ecf/abap-deploy';
-import { type RepositoryObject, SOURCE_TYPES, sourceObject } from '@ecf/abapgit';
+import {
+  groupTexts,
+  type RepositoryObject,
+  SOURCE_TYPES,
+  sourceObject,
+  textElements,
+} from '@ecf/abapgit';
 import { diffLines, renderDiff, type SystemSession } from '@ecf/core';
 import type { ChangedObject } from '../git/change.ts';
 
@@ -76,6 +83,13 @@ function includesOf(object: RepositoryObject | undefined): Map<string, string> |
   const translated = sourceObject(object);
   if ('problems' in translated) return translated.problems.join(' ');
   return new Map(translated.value.includes.map((part) => [part.include, part.source]));
+}
+
+/** Whether the files of a program or function group hold text elements. */
+function hasTexts(object: RepositoryObject | undefined): boolean {
+  if (object === undefined) return false;
+  const texts = object.type === 'FUGR' ? groupTexts(object) : textElements(object);
+  return texts.symbols.length + texts.selections.length + texts.headings.length > 0;
 }
 
 function cut(text: string): string {
@@ -139,6 +153,12 @@ export async function compareWithSystem(
       });
     }
     compared += 1;
+    if (
+      ['PROG', 'FUGR'].includes(object.type) &&
+      (hasTexts(object.base) || hasTexts(object.head))
+    ) {
+      notCompared.push(`${label} (text elements)`);
+    }
     if (parts.length === 0) {
       if (contained) takenOver.push(label);
       continue;

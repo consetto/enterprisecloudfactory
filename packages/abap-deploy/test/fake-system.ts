@@ -12,6 +12,7 @@
  * be saved. An object uses another when its active source names it.
  */
 import { createHash } from 'node:crypto';
+import { NO_TEXTS, type TextElements } from '@ecf/abapgit';
 import type {
   AbapSession,
   ActivationOutcome,
@@ -67,6 +68,8 @@ interface Stored {
   /** Whether the object was ever activated. */
   activated: boolean;
   settings?: TableSettings;
+  include?: boolean;
+  texts?: TextElements;
 }
 
 const key = (ref: ObjectRef) => `${ref.type} ${ref.name}`;
@@ -138,6 +141,8 @@ export class FakeSystem implements AbapSession {
       package: object.package,
       description: object.description,
       activated: true,
+      ...(object.include ? { include: true } : {}),
+      ...(object.texts ? { texts: object.texts } : {}),
     };
     if (object.definition.kind === 'source') {
       stored.active = new Map(
@@ -230,6 +235,7 @@ export class FakeSystem implements AbapSession {
       package: object.package,
       description: object.description,
       activated: false,
+      ...(object.include ? { include: true } : {}),
     };
     this.objects.set(key(object), stored);
     const { definition } = object;
@@ -239,6 +245,11 @@ export class FakeSystem implements AbapSession {
     }
     if (definition.kind !== 'source') {
       stored.draftValues = definition;
+      return ok;
+    }
+    if (object.type === 'FUGR') {
+      // A new group has the include for its global data, and nothing else.
+      stored.active = new Map<Part, string>([[`include L${object.name}TOP`, TEMPLATE]]);
       return ok;
     }
     stored.active = new Map(
@@ -284,6 +295,18 @@ export class FakeSystem implements AbapSession {
     return ok;
   }
 
+  async deletePart(ref: ObjectRef, part: Part, options: WriteOptions): Promise<Outcome> {
+    this.note(`delete ${key(ref)} ${part}`, true, options);
+    const stored = this.objects.get(key(ref));
+    if (!stored) return refused(`${ref.name} does not exist.`);
+    const recorded = this.record(ref, stored.package, options);
+    if (!recorded.ok) return recorded;
+    stored.draft?.delete(part);
+    if (stored.draft?.size === 0) delete stored.draft;
+    stored.active?.delete(part);
+    return ok;
+  }
+
   async writeValues(object: DeployObject, options: WriteOptions): Promise<Outcome> {
     this.note(`values ${key(object)}`, true, options);
     const stored = this.objects.get(key(object));
@@ -315,6 +338,31 @@ export class FakeSystem implements AbapSession {
     const recorded = this.record(table, stored.package, options);
     if (!recorded.ok) return recorded;
     stored.settings = settings;
+    return ok;
+  }
+
+  async texts(object: ObjectRef): Promise<TextElements> {
+    this.note(`texts ${key(object)}`, false);
+    const stored = this.objects.get(key(object));
+    if (!stored) throw new Error(`${object.name} does not exist.`);
+    return stored.texts ?? NO_TEXTS;
+  }
+
+  async writeTexts(
+    object: ObjectRef,
+    texts: TextElements,
+    _current: TextElements,
+    options: WriteOptions,
+  ): Promise<Outcome> {
+    this.note(`texts ${key(object)} written`, true, options);
+    const stored = this.objects.get(key(object));
+    if (!stored?.activated) return refused('The object is not active.');
+    if (texts.symbols.some(({ text }) => text.includes('REFUSED'))) {
+      return refused('The text is too long.');
+    }
+    const recorded = this.record(object, stored.package, options);
+    if (!recorded.ok) return recorded;
+    stored.texts = texts;
     return ok;
   }
 
@@ -415,13 +463,23 @@ export class FakeSystem implements AbapSession {
 
   async users(ref: ObjectRef): Promise<UsersOutcome> {
     this.note(`users ${key(ref)}`, false);
-    const name = ref.name.toLowerCase();
+    // The system names nobody for an include, whether or not a program uses it.
+    if (this.objects.get(key(ref))?.include) return { users: [], complete: true, notKept: true };
+    // A module is asked for by its name; a group by the names of its modules.
+    const names =
+      ref.type === 'FUGR'
+        ? [...(this.objects.get(key(ref))?.active?.keys() ?? [])]
+            .filter((part) => part.startsWith('module '))
+            .map((part) => part.slice('module '.length).toLowerCase())
+        : [ref.name.toLowerCase()];
     const users = [...this.objects.values()]
       .filter(
         (stored) =>
           key(stored) !== key(ref) &&
-          [...(stored.active?.values() ?? [])].some((source) =>
-            source.toLowerCase().includes(name),
+          [...(stored.active ?? [])].some(
+            ([part, source]) =>
+              !names.some((name) => part.toLowerCase() === `module ${name}`) &&
+              names.some((name) => source.toLowerCase().includes(name)),
           ),
       )
       .map(({ type, name: user, package: devclass }) => ({ type, name: user, package: devclass }));
