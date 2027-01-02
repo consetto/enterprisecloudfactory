@@ -98,6 +98,7 @@ const WRITES: Record<string, readonly string[]> = {
     'startImplementation',
     'ensureLink',
     'ensureTag',
+    'ensureReference',
   ],
   repository: [
     'createBranch',
@@ -317,7 +318,7 @@ export class World {
         tasks: { watchEvery: '1s', overdueAfterSeconds: 3 },
         publicUrl: 'https://ecf.example.com',
         audit: { verifyEvery: false },
-        cloudAlm: { readEvery: '1s' },
+        cloudAlm: { readEvery: '1s', markEvery: '1s' },
         git: { readEvery: '1s', readJobsEvery: '1s' },
         runs: {
           sweepEvery: '1s',

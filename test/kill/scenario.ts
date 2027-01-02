@@ -214,6 +214,16 @@ export async function scenario(options: ScenarioOptions = {}): Promise<Told> {
         );
       }
       world.finishJobs();
+      // ECF adds the links to the run in Cloud ALM in a task of its own. People go on when they are
+      // there, so that every run ends with them, and a kill can fall around them.
+      const unlinked = await rows(
+        `SELECT 1 FROM ecf_Runs WHERE workItem = '${ITEM}' AND linkedAt IS NULL
+         UNION ALL SELECT 1 FROM ecf_RunFeatures WHERE linkedAt IS NULL`,
+      );
+      if (unlinked.length > 0) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        continue;
+      }
       if (run?.status === 'awaiting-start') {
         // A developer starts the stage. A process that dies meanwhile is asked again.
         await call(
@@ -396,7 +406,11 @@ async function outcomeOf(
     cloudAlm: {
       requirement: world.item.fields,
       comments: [...world.workItems.comments.values()].map((comment) => comment.text).sort(),
-      links: [...world.workItems.links.entries()].sort(),
+      // Two tasks of ECF add links to a feature, and either may be first.
+      links: [...world.workItems.links.entries()]
+        .map(([id, links]) => [id, links.map((link) => `${link.name} ${link.url}`).sort()])
+        .sort(),
+      references: [...world.workItems.references.entries()].sort(),
       features: [...world.workItems.features.values()].map((feature) => ({
         title: feature.title,
         status: feature.status,

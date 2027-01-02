@@ -140,6 +140,10 @@ const workItems = remote<WorkItemPort>('workItems', {
   // As Cloud ALM: every task ECF reads is a requirement.
   objectOf: (kind, type) =>
     kind === 'feature' ? 'feature' : type === 'CALMREQU' ? 'requirement' : undefined,
+  // Answered here, and not by the test process: this method gives its answer at once, and the
+  // promise of a call to the other process would read as a reason to end the run.
+  withdrawn: (_kind, fields) => (fields.obsolete === true ? 'it is marked as obsolete' : undefined),
+  keyRefused: async () => undefined,
   // What is no method is said here: the stand-in in the test process answers calls only, and a
   // property it does not know would be taken for a method.
   writer: remote<WorkItemWriter>('workItems.writer', { implementationStatus: 'IN_REALIZATION' }),
