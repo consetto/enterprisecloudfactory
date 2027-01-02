@@ -22,6 +22,7 @@ import {
   type PortFailure,
   type WorkItem,
   type WorkItemDetail,
+  type WorkItemFields,
   type WorkItemKind,
   type WorkItemObject,
   type WorkItemPort,
@@ -30,7 +31,7 @@ import {
   type WorkItemWriter,
 } from '@ecf/core';
 import { readFeatureDetail, readKnowledgeDocument, readTaskDetail } from './detail.ts';
-import { cloudAlmFailure } from './failure.ts';
+import { cloudAlmFailure, refusesKey } from './failure.ts';
 import { CloudAlmWriter, linkedFeature } from './writer.ts';
 
 /** Rows asked for per request. */
@@ -209,8 +210,27 @@ export class CloudAlmWorkItems implements WorkItemPort {
     return type === REQUIREMENT_TYPE ? 'requirement' : undefined;
   }
 
+  withdrawn(kind: WorkItemKind, fields: WorkItemFields): string | undefined {
+    if (fields.obsolete === true) return 'it is marked as obsolete';
+    if (kind === 'task' && fields.status === 'CIPREQUNO') return 'its status is "Not Relevant"';
+    if ((kind === 'feature' ? fields.status : fields.subStatus) === 'NOT_PLANNED') {
+      return 'its status is "Not Planned"';
+    }
+    return undefined;
+  }
+
   failureOf(error: unknown): PortFailure | undefined {
     return cloudAlmFailure(error);
+  }
+
+  async keyRefused(): Promise<string | undefined> {
+    try {
+      await this.clients.getRest('projects', '/projects');
+      return undefined;
+    } catch (error) {
+      if (refusesKey(error)) return cloudAlmFailure(error)?.text;
+      throw error;
+    }
   }
 
   readDetail(ref: WorkItemRef): Promise<WorkItemDetail | undefined> {

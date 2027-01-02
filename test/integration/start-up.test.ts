@@ -61,6 +61,7 @@ describe('the start of the backend', () => {
     expect(asked.map((each) => each.task)).toEqual([
       'ecf-audit-verification',
       'ecf-run-sweep',
+      'ecf-key-check',
       'ecf-pull-request-reading',
       'ecf-runner-job-reading',
     ]);
@@ -81,7 +82,7 @@ describe('the start of the backend', () => {
 
     const asked = await start();
 
-    expect(asked.map((each) => each.task)).toEqual(['ecf-run-sweep']);
+    expect(asked.map((each) => each.task)).toEqual(['ecf-run-sweep', 'ecf-key-check']);
     expect(gitProvider()).toBeUndefined();
     expect(stepExecutor('agent:runner')).toBeUndefined();
   });
@@ -91,6 +92,7 @@ describe('the start of the backend', () => {
       ...before,
       audit: { verifyEvery: false },
       runs: { sweepEvery: false },
+      keys: { checkEvery: false },
       git: { readEvery: false, readJobsEvery: false },
     };
     setGitProvider(new MemoryGit({}));
@@ -104,7 +106,8 @@ describe('the start of the backend', () => {
       ...before,
       audit: { verifyEvery: false },
       runs: { sweepEvery: false },
-      cloudAlm: { readEvery: false, readTeamsEvery: false },
+      keys: { checkEvery: false },
+      cloudAlm: { readEvery: false, readTeamsEvery: false, compareEvery: false },
     };
     const port = new FakeWorkItems();
     setWorkItemPort(port);
@@ -141,7 +144,7 @@ describe('the start of the backend', () => {
       // What needs neither is there, and the work of the backend is asked for.
       expect([...stepExecutors().keys()].sort()).toEqual(['check', 'cloud-alm']);
       expect(templateSource()).toBeDefined();
-      expect(asked.map((each) => each.task)).toEqual(['ecf-run-sweep']);
+      expect(asked.map((each) => each.task)).toEqual(['ecf-run-sweep', 'ecf-key-check']);
     } finally {
       requires.claude = kept.claude;
       requires.github = kept.github;

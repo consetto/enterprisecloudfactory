@@ -1,6 +1,8 @@
 import type { StepResult, WorkItem } from '@ecf/core';
-import { beforeEach, describe, expect, it } from 'vitest';
+import cds from '@sap/cds';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { AGENTS_STOPPED_REASON } from '../../srv/agents/settings.ts';
+import { checkKeys, endingKeys } from '../../srv/operations/keys.ts';
 import {
   setGitProvider,
   setPersonDirectory,
@@ -9,11 +11,12 @@ import {
   setWorkItemPort,
 } from '../../srv/ports.ts';
 import { expectWrite } from '../../srv/reading/expected-writes.ts';
-import { readAllProjects } from '../../srv/reading/reader.ts';
+import { readAllProjects, readWorkItems } from '../../srv/reading/reader.ts';
 import { reportStepResult, runStep } from '../../srv/runs/steps.ts';
 import { applyRunEvent } from '../../srv/runs/store.ts';
 import { MAX_DISPATCHES, sweepRuns } from '../../srv/runs/sweep.ts';
 import { handleTransitions } from '../../srv/runs/transitions.ts';
+import { followWorkItems } from '../../srv/runs/work-item-changes.ts';
 import { FakeWorkItems } from './fake-work-items.ts';
 import {
   FakeGit,
@@ -942,6 +945,209 @@ describe('a step that goes wrong', () => {
   });
 });
 
+describe('a work item that changes under its run (CALM-04, RUN-05, RUN-14)', () => {
+  /** The complete comparison, for the project of the test. */
+  const compare = async (id: string) => {
+    for (const kind of ['task', 'feature'] as const) {
+      await readWorkItems(port, id, kind, { whole: true });
+    }
+    await handleTransitions(port);
+    return followWorkItems(port);
+  };
+  const notes = async (user: string, run: Run) =>
+    (
+      (await GET(`${RUNS}/notifications()`, as(user))).data.value as Record<string, string>[]
+    ).filter((note) => note.run === run.ID);
+
+  async function reviewedItem(template = 'abap-feature') {
+    const id = await project(template);
+    standIn.answers.set('review', reviewed('development'));
+    const item = await readyRequirement(id);
+    await sync();
+    return { id, item, run: await runIn(item, 'awaiting-decision') };
+  }
+
+  it('sees a tag that moved no change time, and starts the run for it', async () => {
+    const id = await project();
+    const item = await readyRequirement(id);
+    const stored = port.items.get(item.id) as WorkItem;
+    port.put({ ...stored, fields: { ...stored.fields, tags: ['seen'] } });
+    await sync();
+    const transitions = () =>
+      rows(
+        `SELECT field FROM ecf_WorkItemTransitions WHERE workItem = '${item.id}' AND field = 'tags'`,
+      );
+    await compare(id);
+    expect(await transitions()).toHaveLength(1);
+    await compare(id);
+    expect(await transitions()).toHaveLength(1);
+  });
+
+  it('ends the run of a requirement that was deleted, says why, and tells who steers it', async () => {
+    const { id, item, run } = await reviewedItem();
+    port.items.delete(item.id);
+    await sync();
+    expect((await runsOf(item))[0]?.status).toBe('awaiting-decision');
+    expect(await compare(id)).toMatchObject({ ended: 1, failed: 0 });
+    const [ended] = await runsOf(item);
+    expect(ended).toMatchObject({ status: 'stopped', endReason: 'work-item' });
+    expect(ended?.endDetail).toContain('was deleted in Cloud ALM');
+    expect(await notes('requirement-engineer', run)).toMatchObject([{ kind: 'failed' }]);
+    // The lists show it no more, and no run is started for it.
+    const { data } = await GET(`${RUNS}/Requirements?$filter=ID eq '${item.id}'`, as('viewer'));
+    expect(data.value).toEqual([]);
+    // It is there again: nothing of it was lost.
+    port.put(item);
+    await compare(id);
+    const again = await GET(`${RUNS}/Requirements?$filter=ID eq '${item.id}'`, as('viewer'));
+    expect(again.data.value).toHaveLength(1);
+  });
+
+  it('ends the run of one that was withdrawn, and of one that moved to another project', async () => {
+    const withdrawn = await reviewedItem();
+    change(withdrawn.item, { obsolete: true });
+    await sync();
+    await followWorkItems(port);
+    expect((await runsOf(withdrawn.item))[0]?.endDetail).toContain('it is marked as obsolete');
+
+    const moved = await reviewedItem();
+    const other = await project(null);
+    const stored = port.items.get(moved.item.id) as WorkItem;
+    port.put({ ...stored, projectId: other });
+    await compare(moved.id);
+    expect((await runsOf(moved.item))[0]?.endDetail).toContain('moved to another project');
+  });
+
+  it('ends no run when Cloud ALM shows the project no longer, or does not answer', async () => {
+    const { id, item } = await reviewedItem();
+    const stored = port.items.get(item.id) as WorkItem;
+    const shown = port.projects.get(id);
+    port.items.delete(item.id);
+    port.projects.delete(id);
+    expect(await compare(id)).toMatchObject({ ended: 0 });
+    expect((await runsOf(item))[0]?.status).toBe('awaiting-decision');
+    port.projects.set(id, shown as { id: string; name: string });
+    port.put(stored);
+    expect(await compare(id)).toMatchObject({ ended: 0 });
+    expect((await runsOf(item))[0]?.status).toBe('awaiting-decision');
+  });
+
+  it('marks the run, or returns it to the review, when the text changed after it', async () => {
+    for (const next of ['continue', 'return'] as const) {
+      templates.putFixture('abap-feature', (text) =>
+        text.replace(
+          '\nstages:',
+          `\nchanges:\n  - { fields: [title, description], outdates: requirement-review, next: ${next} }\nstages:`,
+        ),
+      );
+      const { item, run } = await reviewedItem();
+      // What the run works from is noted, and nothing has changed yet.
+      expect(await followWorkItems(port)).toMatchObject({ outdated: 0 });
+      port.details.set(item.id, { description: 'Something else is wanted.' });
+      change(item, { priority: 20 });
+      await readProjects(port, ...connected);
+      await handleTransitions(port);
+      expect(await followWorkItems(port)).toMatchObject({ outdated: 1, failed: 0 });
+      expect(await followWorkItems(port)).toMatchObject({ outdated: 0 });
+      const { data } = await GET(`${RUNS}/Runs(${run.ID})`, as('viewer'));
+      if (next === 'continue') {
+        expect(data.detail).toContain('had worked from it: description.');
+        expect(data.status).toBe('awaiting-decision');
+      } else {
+        const back = await until(async () => {
+          const [found] = await runsOf(item);
+          return found?.status === 'awaiting-decision' && found.round === 2 && found;
+        }, 'the run in its second review');
+        expect(back.stage).toBe('requirement-review');
+      }
+    }
+    templates.putFixture('abap-feature');
+  });
+});
+
+describe('a key that is refused (RUN-16)', () => {
+  const REFUSED = 'Cloud ALM did not take the sign-in of ECF (401).';
+  const keys = port as { keyRefused?: () => Promise<string | undefined> };
+  afterEach(async () => {
+    delete keys.keyRefused;
+    await rows('DELETE FROM ecf_KeyChecks');
+  });
+  const told = async (user: string) =>
+    (
+      (await GET(`${RUNS}/notifications()`, as(user))).data.value as Record<string, string>[]
+    ).filter((note) => note.kind === 'key');
+
+  it('holds the run, tells the system admin, and lets the run go on once the key is taken', async () => {
+    const id = await project();
+    let answer: string | undefined = REFUSED;
+    let calls = 0;
+    standIn.answers.set('review', () => {
+      calls += 1;
+      return calls === 1
+        ? { outcome: 'failed', reason: 'Cloud ALM could not be read.' }
+        : reviewed('development');
+    });
+    const item = await readyRequirement(id);
+    keys.keyRefused = async () => answer;
+    await sync();
+    const run = await runIn(item, 'paused');
+    const { data } = await GET(`${RUNS}/Runs(${run.ID})`, as('requirement-engineer'));
+    expect(data).toMatchObject({ canResume: true, canRetry: false });
+    expect(data.detail).toContain(`SAP Cloud ALM is refused`);
+    expect(data.detail).toContain(REFUSED);
+    expect(await history(run)).toContain('run.held');
+    expect(await history(run)).not.toContain('step.failed');
+
+    expect(await checkKeys()).toEqual({ refused: 1, resumed: 0 });
+    expect(await told('system-admin')).toMatchObject([
+      { title: 'SAP Cloud ALM', text: 'Replace the key' },
+    ]);
+    expect(await told('developer')).toEqual([]);
+
+    // No answer says nothing about the key: what was known stays, and the run stays held.
+    keys.keyRefused = async () => {
+      throw new Error('no answer');
+    };
+    expect(await checkKeys()).toEqual({ refused: 0, resumed: 0 });
+    expect(await told('system-admin')).toHaveLength(1);
+
+    answer = undefined;
+    keys.keyRefused = async () => answer;
+    expect(await checkKeys()).toMatchObject({ refused: 0, resumed: 1 });
+    await runIn(item, 'awaiting-decision');
+    expect(await told('system-admin')).toEqual([]);
+  });
+
+  it('fails a run as before when every connection takes its key', async () => {
+    const id = await project();
+    keys.keyRefused = async () => undefined;
+    standIn.answers.set('review', { outcome: 'failed', reason: 'The form was wrong.' });
+    const item = await readyRequirement(id);
+    await sync();
+    await runIn(item, 'failed');
+  });
+
+  it('warns before a key ends, as the installation was told', () => {
+    const env = cds.env as unknown as { ecf: Record<string, unknown> };
+    const before = env.ecf;
+    env.ecf = {
+      ...before,
+      keys: {
+        expires: { pipeline: '2027-02-10', git: '2027-01-01', model: '2027-12-31', x: 'soon' },
+      },
+    };
+    try {
+      const texts = endingKeys(Date.parse('2027-01-20T00:00:00Z')).map(({ text }) => text);
+      expect(texts).toEqual([
+        'The key for agents in the pipeline ends on 2027-02-10. Replace it before that.',
+        expect.stringMatching(/ended on 2027-01-01, as configured\.$/),
+      ]);
+    } finally {
+      env.ecf = before;
+    }
+  });
+});
+
 describe('the sweep (architecture 7.1)', () => {
   /** A run whose first step was handed to work that reports back later. */
   async function withWaitingStep() {
@@ -1286,7 +1492,7 @@ describe('those whose turn it is in a run (RUN-04, D61)', () => {
     expect(data).toMatchObject({ status: 'stopped', endReason: 'cancelled' });
     expect((await executions(run))[0]).toMatchObject({
       state: 'withdrawn',
-      reason: 'The run was cancelled.',
+      reason: 'The run ended before the step did.',
     });
     const late = await reportStepResult(execution.id, reviewed('development'));
     expect(late.taken).toBe(false);

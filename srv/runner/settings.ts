@@ -3,6 +3,7 @@
  * `ecf.runner`. The names of the pipelines are those of the files ECF delivers for GitHub.
  */
 import cds from '@sap/cds';
+import { CLAUDE_API } from '../agents/allowed.ts';
 
 export interface RunnerSettings {
   /** The file of the pipeline ECF starts for an agent, on the default branch of the repository. */
@@ -18,6 +19,12 @@ export interface RunnerSettings {
   readonly commit?: string;
   /** The model the agent is started with. */
   readonly model: string;
+  /**
+   * The address the agent sends its requests to. The job takes it from the caller on the default
+   * branch and compares it with this one: whoever may start a pipeline by hand could otherwise
+   * name an address of their own, and get the model key.
+   */
+  readonly endpoint: string;
   /** The file of the pipeline ECF starts for checks that run code, and the one it calls. */
   readonly checkPipeline: string;
   readonly checkJobPipeline: string;
@@ -31,6 +38,7 @@ export function runnerSettings(): RunnerSettings {
     pipeline: configured.pipeline ?? 'ecf-agent-dispatch.yml',
     agentPipeline: configured.agentPipeline ?? 'ecf-agent.yml',
     model: configured.model ?? 'claude-sonnet-5-5',
+    endpoint: configured.endpoint ?? CLAUDE_API,
     checkPipeline: configured.checkPipeline ?? 'ecf-check-dispatch.yml',
     checkJobPipeline: configured.checkJobPipeline ?? 'ecf-check.yml',
     ...(configured.repository ? { repository: configured.repository } : {}),

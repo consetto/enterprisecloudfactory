@@ -21,6 +21,7 @@ import {
   readSettledPullRequests,
 } from '../git/pull-requests.ts';
 import { GitError } from '../git/repositories.ts';
+import { checkKeys } from '../operations/keys.ts';
 import { gitProvider, workItemPort } from '../ports.ts';
 import { readRunnerJobs } from '../runner/generation.ts';
 import { signOutAddress } from '../start-up-checks.ts';
@@ -45,6 +46,7 @@ import { overviewFor, registerRunViews } from '../ui/run-views.ts';
 import { projectScope, saveSettings, settingsOf, type UserSettings } from '../ui/settings.ts';
 import { markCheckedFeatures, markOutdatedChecks } from '../workitems/check-mark.ts';
 import { nameFeatureOfRun, SEVERAL_FEATURES } from '../workitems/feature.ts';
+import { linkRuns } from '../workitems/run-links.ts';
 import { CostError, raiseCostLimit } from './cost.ts';
 import { startRefused, takeStep } from './steps.ts';
 import { applyRunEvent, type RunRow } from './store.ts';
@@ -208,7 +210,8 @@ export class RunService extends cds.ApplicationService {
       // A step that would fail again at once is not started: agents are stopped, the run has
       // cost what it may, or nothing is installed that runs it. The retry would use up an
       // attempt and tell the person nothing new. A paused run says so itself.
-      if (type === 'retry' && state.failure && !state.paused && !state.end) {
+      const starts = type === 'retry' || (type === 'resume' && state.failure?.heldBy !== undefined);
+      if (starts && state.failure && !(type === 'retry' && state.paused) && !state.end) {
         const failed = findStep(template, state.failure.step)?.step;
         const refused = failed ? await startRefused(run, template, failed) : undefined;
         if (refused !== undefined) return req.reject(409, refused);
@@ -430,6 +433,14 @@ export class RunTasks extends cds.ApplicationService {
       }),
     );
 
+    this.on(
+      'checkKeys',
+      queuedTask('checkKeys', async () => {
+        const result = await checkKeys();
+        if (result.refused > 0 || result.resumed > 0) LOG.info('checked the keys', result);
+      }),
+    );
+
     // The check of a feature that has ended is shown on the feature in Cloud ALM. A task of its
     // own: the sweep restarts steps, and does not wait for Cloud ALM.
     this.on(
@@ -437,6 +448,8 @@ export class RunTasks extends cds.ApplicationService {
       queuedTask('markFeatures', async () => {
         const marked = await markCheckedFeatures(publicUrl());
         if (marked > 0) LOG.info('marked checked features in Cloud ALM', { marked });
+        const linked = await linkRuns(publicUrl());
+        if (linked > 0) LOG.info('added the links to runs in Cloud ALM', { linked });
         const outdated = await markOutdatedChecks(publicUrl());
         if (outdated > 0) LOG.info('marked outdated checks in Cloud ALM', { outdated });
       }),

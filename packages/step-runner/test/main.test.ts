@@ -94,12 +94,12 @@ function keyFile(): void {
   writeFileSync(join(job, 'secret', 'key'), KEY);
 }
 
-function run(more: Record<string, string> = {}): StepRunResult {
+function run(more: Record<string, string> = {}, asked: AgentTask = task): StepRunResult {
   const done = spawnSync(process.execPath, [PROGRAM], {
     encoding: 'utf8',
     env: {
       PATH: `${bin}:${process.env.PATH ?? ''}`,
-      ECF_TASK: encodeTask(task),
+      ECF_TASK: encodeTask(asked),
       ECF_WORK: work,
       ECF_HEAD: head,
       ECF_GOVERNING: join(root, 'governing'),
@@ -178,6 +178,30 @@ describe('the step program around the agent', () => {
       expect(existsSync(join(root, 'started'))).toBe(false);
       expect(existsSync(join(job, 'secret'))).toBe(false);
     }
+  });
+
+  it('starts the agent only when the workflow and the task name the same model address', () => {
+    const gateway = 'https://gateway.example.com';
+    for (const [job, asked] of [
+      [gateway, undefined],
+      ['', gateway],
+      ['https://other.example.com', gateway],
+    ] as const) {
+      keyFile();
+      agent(CHANGE);
+      const result = run(
+        { ECF_MODEL_ENDPOINT: job },
+        { ...task, ...(asked === undefined ? {} : { endpoint: asked }) },
+      );
+      expect(result.state).toBe('failed');
+      expect(result.reason).toContain('have to name the same address');
+      expect(existsSync(join(root, 'started'))).toBe(false);
+    }
+    keyFile();
+    agent(CHANGE);
+    const result = run({ ECF_MODEL_ENDPOINT: gateway }, { ...task, endpoint: gateway });
+    expect(result.state).toBe('completed');
+    expect(result.agent.endpoint).toBe(gateway);
   });
 
   it('does not start the agent in a job without a key file', () => {

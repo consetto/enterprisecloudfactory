@@ -50,4 +50,10 @@ export interface SystemPort {
    *   and could not is not made without it.
    */
   open(signal?: AbortSignal): Promise<SystemSession>;
+  /**
+   * Why ARC-1 does not take the key of ECF, or nothing when it does (RUN-16).
+   *
+   * @throws When it could not be told, as when ARC-1 does not answer.
+   */
+  keyRefused?(signal?: AbortSignal): Promise<string | undefined>;
 }

@@ -34,6 +34,12 @@ template `abap-feature` has it for the design, and for the code at the approval 
 request, which goes back to the stage of the generating agent. Closing the pull request still
 goes where `onReject` says.
 
+`changes` says what happens when the requirement changes while a run is under way: which fields
+outdate what a stage found, and whether the run is marked and goes on (`next: continue`, as in the
+delivered templates), returns to that stage (`return`), or ends (`stop`). ECF notices a change
+within a minute. A requirement that is deleted, withdrawn or moved to another project ends its
+runs in every template.
+
 `limits.time` of a step is 14 days at most. A wait for people is a gate, not a step that takes
 long.
 

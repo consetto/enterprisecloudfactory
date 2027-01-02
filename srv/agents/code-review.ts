@@ -23,6 +23,7 @@ import {
   type AgentPort,
   type AgentStep,
   type AgentTools,
+  agentUse,
   CODE_REVIEW_SCHEMA,
   type CodeFinding,
   type CodeReview,
@@ -214,6 +215,10 @@ export class CodeReviewExecutor implements StepExecutor {
   constructor(agent: AgentPort, settings: ReviewSettings = {}) {
     this.agent = agent;
     this.settings = settings;
+  }
+
+  uses() {
+    return agentUse(this.agent);
   }
 
   problems(step: Step, _stage: Stage): readonly string[] {

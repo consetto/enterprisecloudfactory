@@ -35,6 +35,11 @@ export interface AgentTask {
   /** Names the attempt of the step of the run this task is for. Returned with the result. */
   readonly key: string;
   readonly model: string;
+  /**
+   * The address of the model ECF expects the job to use, when it is not the one of the agent
+   * product. The job has its own from the pipeline, and does not start with another.
+   */
+  readonly endpoint?: string;
   /** The role of the agent, from the template version of the run. */
   readonly role: string;
   /** What the agent is asked to do, with the material it works from. */
@@ -86,7 +91,13 @@ export interface StepRunResult {
   readonly reason: string | null;
   /** The commit the agent worked on. */
   readonly head: string;
-  readonly agent: { readonly product: string; readonly version: string; readonly model: string };
+  readonly agent: {
+    readonly product: string;
+    readonly version: string;
+    readonly model: string;
+    /** The address of the model, when it is not the one of the agent product. */
+    readonly endpoint?: string;
+  };
   /** The answer of the agent in the form of the task. Whether it fits, ECF checks. */
   readonly form: unknown;
   /** The files that differ from the commit. Empty unless the run completed. */
@@ -125,6 +136,9 @@ function taskFault(task: unknown): string | undefined {
   }
   if (!/^[\w.:-]{1,200}$/.test(task.model as string))
     return 'The model of the task is no model name';
+  if (task.endpoint !== undefined && !isText(task.endpoint)) {
+    return 'The model address of the task is no text';
+  }
   if (!isRecord(task.form)) return 'The task lacks the form of the answer';
   if (
     task.commands !== null &&
@@ -198,7 +212,8 @@ export function readStepRunResult(value: unknown): { result: StepRunResult } | {
       !isRecord(agent) ||
       !isText(agent.product) ||
       !isText(agent.version) ||
-      !isText(agent.model)
+      !isText(agent.model) ||
+      (agent.endpoint !== undefined && !isText(agent.endpoint))
     ) {
       return 'It does not name the agent product, its version and the model';
     }

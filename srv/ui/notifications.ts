@@ -8,8 +8,10 @@
  * made outdated (COD-18; systems/outdated-checks.ts). It is gone when the feature was checked
  * again, and after some days.
  */
+import { createHash } from 'node:crypto';
 import { ROLE_NAMES } from '@ecf/core';
 import cds from '@sap/cds';
+import { type KeyWarning, keyWarnings } from '../operations/keys.ts';
 import { momentOf } from '../systems/outdated-checks.ts';
 import { forPerson } from './run-views.ts';
 import type { Token } from './settings.ts';
@@ -26,6 +28,8 @@ export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
  * of `waiting`.
  */
 export const OUTDATED = 'outdated';
+/** `key`: a connection refuses the key of ECF, or a key ends soon. For system admins (RUN-16). */
+export const KEY = 'key';
 
 /** A check that went outdated is told of for this long, unless the feature is checked again. */
 const OUTDATED_FOR_MS = 14 * 24 * 60 * 60 * 1000;
@@ -38,7 +42,7 @@ const MOST = 100;
 export interface Notification {
   /** The run the notification is about; for `outdated`, the run that made the check. */
   run: string;
-  kind: NotificationKind | typeof OUTDATED;
+  kind: NotificationKind | typeof OUTDATED | typeof KEY;
   /** For `outdated`: the feature, whose page says more and offers the check. */
   feature?: string;
   displayId: string;
@@ -177,6 +181,115 @@ async function outdatedFor(
   });
 }
 
+/** An id for what is told of a key: the notes of what was seen are kept by the id of a run. */
+function keyId(warning: KeyWarning): string {
+  const hash = createHash('sha256').update(`${warning.name}:${warning.kind}`).digest('hex');
+  return hash.slice(0, 32).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
+}
+
+/**
+ * What a system admin is told of the keys. It cannot be switched off: while a key is refused,
+ * runs are held, and nobody else can help.
+ */
+async function keysFor(user: cds.User, now: number): Promise<Omit<Notification, 'seen'>[]> {
+  if (!user.is('SystemAdmin')) return [];
+  return (await keyWarnings(now)).map((warning) => ({
+    run: keyId(warning),
+    kind: KEY,
+    displayId: 'Key',
+    title: warning.label,
+    text: warning.kind === 'refused' ? 'Replace the key' : 'Key ends soon',
+    detail: warning.text,
+    since: warning.since,
+    dueAt: null,
+    overdue: false,
+  }));
+}
+
+/**
+ * The runs that ended without a result, for the people who answered for them: one that gave up
+ * after too many rounds (TPL-12), and one whose work item went away or changed (RUN-05,
+ * RUN-14). Nobody looks at a run that has ended by themselves. Told of for some days, and only
+ * while no later run works on the same work item.
+ */
+async function endedFor(
+  service: cds.ApplicationService,
+  user: cds.User,
+  now: number,
+): Promise<Omit<Notification, 'seen'>[]> {
+  const { SELECT } = cds.ql;
+  const ended = (await cds.tx(() =>
+    SELECT.from('ecf.Runs')
+      .columns(
+        'ID',
+        'kind',
+        'workItem',
+        'accountable',
+        'steeredBy',
+        'endedAt',
+        'endDetail',
+        'startedAt',
+      )
+      .where({
+        endReason: { in: ['rework-limit', 'work-item'] },
+        endedAt: { '>': new Date(now - OUTDATED_FOR_MS).toISOString() },
+      })
+      .orderBy('endedAt desc')
+      .limit(MOST),
+  )) as {
+    ID: string;
+    kind: string;
+    workItem: string;
+    accountable: string | null;
+    steeredBy: string;
+    endedAt: string;
+    endDetail: string | null;
+    startedAt: string;
+  }[];
+  const mine = ended.filter((run) => run.accountable === user.id || user.is(run.steeredBy));
+  if (mine.length === 0) return [];
+  const later = (await cds.tx(() =>
+    SELECT.from('ecf.Runs')
+      .columns('kind', 'workItem', 'startedAt')
+      .where({ workItem: { in: mine.map((run) => run.workItem) } }),
+  )) as { kind: string; workItem: string; startedAt: string }[];
+  const last = mine.filter(
+    (run) =>
+      !later.some(
+        (other) =>
+          other.kind === run.kind &&
+          other.workItem === run.workItem &&
+          other.startedAt > run.startedAt,
+      ),
+  );
+  if (last.length === 0) return [];
+  // Read through the service: who does not reach the project of a run is not told of it.
+  const shown = await readApart<{ ID: string; displayId: string; title: string | null }[]>(
+    service,
+    SELECT.from('RunService.Runs')
+      .columns('ID', 'displayId', 'title')
+      .where({ ID: { in: last.map((run) => run.ID) } }),
+  );
+  const names = new Map(shown.map((run) => [run.ID, run]));
+  return last.flatMap((run) => {
+    const name = names.get(run.ID);
+    if (!name) return [];
+    return [
+      {
+        run: run.ID,
+        kind: 'failed' as const,
+        displayId: name.displayId,
+        title: name.title,
+        text: 'The run has ended',
+        detail: run.endDetail,
+        since: run.endedAt,
+        dueAt: null,
+        overdue: false,
+      },
+    ];
+  });
+}
+
 /** The notifications of a person now, the newest first, without those they switched off. */
 export async function notificationsOf(
   service: cds.ApplicationService,
@@ -186,8 +299,13 @@ export async function notificationsOf(
   const { SELECT } = cds.ql;
   const settings = await settingsOf(user.id);
   const wanted = NOTIFICATION_KINDS.filter((kind) => settings.notify[kind]);
-  if (wanted.length === 0) return [];
-  const outdated = settings.notify.waiting ? await outdatedFor(service, user, now) : [];
+  const keys = await keysFor(user, now);
+  const outdated = [
+    ...keys,
+    ...(settings.notify.waiting ? await outdatedFor(service, user, now) : []),
+    ...(settings.notify.failed ? await endedFor(service, user, now) : []),
+  ];
+  if (wanted.length === 0 && outdated.length === 0) return [];
   // The runs that wait for this person, read as the lists show them.
   const query = SELECT.from('RunService.Runs');
   (query as unknown as { SELECT: { where: Token[] } }).SELECT.where = [

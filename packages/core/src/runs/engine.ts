@@ -66,8 +66,17 @@ export type Phase = 'enter' | 'steps' | 'route' | 'gate' | 'leave';
 /** What a run waits for from outside. */
 export type Waiting = 'starter' | 'step' | 'decision' | 'revision';
 
-/** Why a run ended. The first two are a good end. */
-export type EndReason = 'completed' | 'handed-over' | 'rejected' | 'rework-limit' | 'cancelled';
+/**
+ * Why a run ended. The first two are a good end. `work-item`: for something that happened to its
+ * work item, which the detail names (RUN-05, RUN-14).
+ */
+export type EndReason =
+  | 'completed'
+  | 'handed-over'
+  | 'rejected'
+  | 'rework-limit'
+  | 'cancelled'
+  | 'work-item';
 
 export type RunStatus =
   | 'running'
@@ -99,7 +108,15 @@ export interface RunState {
   readonly waiting: Waiting | null;
   readonly paused: boolean;
   /** The step that failed and waits for a retry. */
-  readonly failure: { readonly step: string; readonly reason: string } | null;
+  readonly failure: {
+    readonly step: string;
+    readonly reason: string;
+    /**
+     * The key a connection refused, when the step failed for that (RUN-16). The run is held
+     * then, and shown as paused: it goes on when the key is taken again, or a person resumes it.
+     */
+    readonly heldBy?: string;
+  } | null;
   /**
    * The stage the run returns to once a commit follows the one that was rejected, while it waits
    * for that commit. Missing in the stored state of runs from before this existed.
@@ -107,6 +124,11 @@ export interface RunState {
   readonly returning?: string | null;
   /** Whether the time limit of the open gate has passed. */
   readonly overdue: boolean;
+  /**
+   * The stage whose result no longer holds because the work item changed, and the fields that
+   * changed (RUN-05). Gone when the stage is entered again.
+   */
+  readonly outdated?: { readonly stage: string; readonly fields: string } | null;
   /** The accountable person per stage (GOV-04). */
   readonly accountable: Readonly<Record<string, string>>;
   /** The run context: what each step returned for later steps, by step id (RUN-10). */
@@ -127,7 +149,12 @@ export type StepResult =
       /** One line for people. */
       readonly summary?: string;
     }
-  | { readonly outcome: 'failed'; readonly reason: string };
+  | {
+      readonly outcome: 'failed';
+      readonly reason: string;
+      /** The name of the key that was refused, when that is why the step failed (RUN-16). */
+      readonly heldBy?: string;
+    };
 
 interface AtStep {
   readonly stage: string;
@@ -188,6 +215,18 @@ export type RunEvent =
   | { readonly type: 'revision-changed'; readonly stage: string; readonly commit: string }
   | { readonly type: 'pause' }
   | { readonly type: 'resume' }
+  /** A connection takes the key again that a run was held for. */
+  | { readonly type: 'key-taken'; readonly key: string }
+  /** The work item changed in fields that outdate what a stage found. The template says what follows. */
+  | {
+      readonly type: 'item-changed';
+      readonly stage: string;
+      /** The names of the fields, for people. */
+      readonly fields: string;
+      readonly next: 'continue' | 'return' | 'stop';
+    }
+  /** The work item is no longer there for the run. `why` is a sentence. */
+  | { readonly type: 'item-gone'; readonly why: string }
   | { readonly type: 'cancel' }
   | { readonly type: 'retry' };
 
@@ -210,9 +249,11 @@ export interface HistoryEntry {
   readonly what:
     | 'run.started'
     | 'run.paused'
+    | 'run.held'
     | 'run.resumed'
     | 'run.retried'
     | 'run.revision-changed'
+    | 'run.item-changed'
     | 'run.ended'
     | 'stage.entered'
     | 'stage.awaiting-start'
@@ -249,7 +290,7 @@ export function statusOf(state: RunState): RunStatus {
       ? 'completed'
       : 'stopped';
   }
-  if (state.paused) return 'paused';
+  if (state.paused || state.failure?.heldBy !== undefined) return 'paused';
   if (state.failure) return 'failed';
   if (state.waiting === 'starter') return 'awaiting-start';
   if (state.waiting === 'step') return 'awaiting-step';
@@ -313,6 +354,7 @@ class Move {
       returning: null,
       failure: null,
       overdue: false,
+      ...(this.state.outdated?.stage === stageId ? { outdated: null } : {}),
     });
     this.note('stage.entered');
   }
@@ -359,6 +401,33 @@ class Move {
     if (afterCommit) {
       // Judging the same revision again would find the same. The run waits for another one.
       this.set({ waiting: 'revision', returning: target.id, failure: null, overdue: false });
+      return;
+    }
+    this.enter(target.id);
+  }
+
+  /** Takes back the execution the run waits for, when it waits for one. */
+  withdraw(why: 'cancelled' | 'superseded'): void {
+    const step = currentStep(this.template, this.state);
+    if (this.state.waiting !== 'step' || !step) return;
+    this.effects.push({
+      type: 'withdraw-step',
+      why,
+      stage: this.state.stage,
+      round: this.round,
+      step: step.id,
+      attempt: this.state.attempt,
+    });
+  }
+
+  /** Enters a stage once more, or ends the run when the stage was entered as often as it may be. */
+  enterAgain(target: Stage): void {
+    const entered = this.state.rounds[target.id] ?? 0;
+    if (entered >= maxRoundsOf(target)) {
+      this.end(
+        'rework-limit',
+        `Stage "${target.id}" was entered ${entered} times, which is its limit.`,
+      );
       return;
     }
     this.enter(target.id);
@@ -564,9 +633,17 @@ export function decide(template: Template, state: RunState, event: RunEvent): De
         move.state = {
           ...move.state,
           waiting: null,
-          failure: { step: event.step, reason: event.result.reason },
+          failure: {
+            step: event.step,
+            reason: event.result.reason,
+            ...(event.result.heldBy === undefined ? {} : { heldBy: event.result.heldBy }),
+          },
         };
-        move.note('step.failed', { ...at, details: { reason: event.result.reason } });
+        const { reason, heldBy } = event.result;
+        move.note(heldBy === undefined ? 'step.failed' : 'run.held', {
+          ...at,
+          details: { reason, ...(heldBy === undefined ? {} : { key: heldBy }) },
+        });
         return done();
       }
       const { outputs, checks, summary } = event.result;
@@ -709,29 +786,48 @@ export function decide(template: Template, state: RunState, event: RunEvent): De
         // event comes again once its steps are through.
         return ignored('The stage is still at its steps.');
       }
-      const step = currentStep(template, state);
-      if (state.waiting === 'step' && step) {
-        move.effects.push({
-          type: 'withdraw-step',
-          why: 'superseded',
-          stage: state.stage,
-          round: move.round,
-          step: step.id,
-          attempt: state.attempt,
-        });
-      }
+      move.withdraw('superseded');
       const target = stageOf(template, event.stage);
       move.note('run.revision-changed', { details: { commit: event.commit, next: target.id } });
-      const entered = state.rounds[target.id] ?? 0;
-      if (entered >= maxRoundsOf(target)) {
+      move.enterAgain(target);
+      move.advance();
+      return done();
+    }
+
+    case 'item-changed': {
+      const order = template.stages.map((stage) => stage.id);
+      const judged = order.indexOf(event.stage);
+      const at = order.indexOf(state.stage);
+      if (judged < 0) return ignored(`The template has no stage "${event.stage}".`);
+      if (at < judged || (at === judged && state.phase === 'enter')) {
+        return ignored('The run has not reached the stage that works from it.');
+      }
+      if (at === judged && state.failure) {
+        return ignored('The step that failed reads the work item anew when it is retried.');
+      }
+      if (event.next !== 'continue') move.withdraw('superseded');
+      move.note('run.item-changed', {
+        details: { fields: event.fields, outdates: event.stage, next: event.next },
+      });
+      if (event.next === 'continue') {
+        move.state = { ...move.state, outdated: { stage: event.stage, fields: event.fields } };
+        return done();
+      }
+      if (event.next === 'stop') {
         move.end(
-          'rework-limit',
-          `Stage "${target.id}" was entered ${entered} times, which is its limit.`,
+          'work-item',
+          `The work item changed after the stage "${event.stage}" had worked from it: ${event.fields}.`,
         );
         return done();
       }
-      move.enter(target.id);
+      move.enterAgain(stageOf(template, event.stage));
       move.advance();
+      return done();
+    }
+
+    case 'item-gone': {
+      move.withdraw('cancelled');
+      move.end('work-item', event.why);
       return done();
     }
 
@@ -742,9 +838,19 @@ export function decide(template: Template, state: RunState, event: RunEvent): De
       return done();
     }
 
+    case 'key-taken':
     case 'resume': {
-      if (!state.paused) return ignored('The run is not paused.');
-      move.state = { ...move.state, paused: false };
+      const held = state.failure?.heldBy;
+      if (event.type === 'key-taken' && (state.paused || held !== event.key)) {
+        return ignored('The run is not held for this key.');
+      }
+      if (!state.paused && held === undefined) return ignored('The run is not paused.');
+      move.state = {
+        ...move.state,
+        paused: false,
+        // The step that was held is started again. Any other failure stays as it is.
+        ...(held === undefined ? {} : { failure: null, attempt: state.attempt + 1, lost: 0 }),
+      };
       move.note('run.resumed');
       move.advance();
       return done();
@@ -761,17 +867,7 @@ export function decide(template: Template, state: RunState, event: RunEvent): De
     }
 
     case 'cancel': {
-      const step = currentStep(template, state);
-      if (state.waiting === 'step' && step) {
-        move.effects.push({
-          type: 'withdraw-step',
-          why: 'cancelled',
-          stage: state.stage,
-          round: move.round,
-          step: step.id,
-          attempt: state.attempt,
-        });
-      }
+      move.withdraw('cancelled');
       move.end('cancelled');
       return done();
     }

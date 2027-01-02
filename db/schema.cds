@@ -224,6 +224,8 @@ entity WorkItemStates {
       priority      : Integer;
       /** The id of the assignee in Cloud ALM. Personal data. */
       assignee      : String(255);
+      /** Since when a complete reading of the project lacks it: deleted, moved, or no longer shown to ECF (CALM-04). */
+      goneAt        : Timestamp;
 }
 
 /** When the latest run of each work item started: what the lists of work items join for it. */
@@ -497,6 +499,10 @@ entity Runs {
       endedAt     : Timestamp;
       endReason   : String(20);
       endDetail   : String(500);
+      /** When the link to the run was added to its work item in Cloud ALM (VIS-02). */
+      linkedAt    : Timestamp;
+      /** Fingerprints of the fields of the work item the run works from, as JSON (RUN-05). */
+      basis       : LargeString;
       /** Counts the lines of the history. */
       events      : Integer     not null default 0;
       /** Template and work item while the run is active, empty afterwards (RUN-01). */
@@ -768,6 +774,8 @@ entity RunFeatures {
       implementationAt : Timestamp;
       /** What could not be written to the feature, for people. */
       note             : String(500);
+      /** When the link to the run and its id were added to the feature (VIS-02, VIS-03). */
+      linkedAt  : Timestamp;
 }
 
 /**
@@ -943,6 +951,20 @@ entity Settings {
       value     : String(500) not null;
       changedAt : Timestamp   not null;
       changedBy : String(255) not null;
+}
+
+/**
+ * Whether the connections of the installation take the key ECF has for them, as last asked
+ * (RUN-16). Holds nothing of a key.
+ */
+entity KeyChecks {
+  /** `cloudAlm`, `git`, `model`, the name of an SAP system, or that name with `-deploy`. */
+  key name      : String(60);
+      /** Why the key is refused. Nothing: it is taken. */
+      problem   : String(500);
+      /** Since when the answer is what it is. */
+      since     : Timestamp not null;
+      checkedAt : Timestamp not null;
 }
 
 /**

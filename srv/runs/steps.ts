@@ -27,7 +27,9 @@ import {
   type Template,
 } from '@ecf/core';
 import cds from '@sap/cds';
+import { useRefused } from '../agents/allowed.ts';
 import { AGENTS_STOPPED_REASON, agentsStopped, stoppedForAgents } from '../agents/settings.ts';
+import { heldForKey } from '../operations/keys.ts';
 import { stepExecutor, stepExecutors } from '../ports.ts';
 import { fileOfRevision, templateOfRevision } from '../templates/templates.ts';
 import { refusedForCost } from './cost.ts';
@@ -95,7 +97,8 @@ function nothingInstalled(kind: string): string {
 
 /**
  * Why a step of a run cannot start now, or nothing when it can: nothing is installed that runs
- * it, a system admin has stopped all agent steps (AI-11), or the run has cost what it may.
+ * it, a system admin has stopped all agent steps (AI-11) or does not allow what the step uses
+ * (AI-10), or the run has cost what it may.
  *
  * Asked when an execution is claimed, and before a retry by a person is taken. A retry that
  * would fail at once for the same reason is refused instead, and uses up no attempt.
@@ -103,14 +106,19 @@ function nothingInstalled(kind: string): string {
  * @param kind The kind of executor the step was dispatched to, when it is known.
  */
 export async function startRefused(
-  run: { ID: string; costLimit?: number | string | null },
+  run: { ID: string; project_ID: string; costLimit?: number | string | null },
   template: Pick<Template, 'limits'>,
   step: Step,
   kind: string = executorKey(step),
 ): Promise<string | undefined> {
-  if (!stepExecutor(kind)) return nothingInstalled(kind);
+  const executor = stepExecutor(kind);
+  if (!executor) return nothingInstalled(kind);
   // The kill switch (AI-11): no agent step starts. It is started again when the switch is lifted.
   if (step.type === 'agent' && (await agentsStopped())) return AGENTS_STOPPED_REASON;
+  // What a system admin allows for the installation and the project (AI-10).
+  const use = step.type === 'agent' ? executor.uses?.(step) : undefined;
+  const notAllowed = use && useRefused(use, run.project_ID);
+  if (notAllowed) return notAllowed;
   // The limit of the whole run (AI-11). The step is retried when a process admin has raised it.
   return refusedForCost(run, template, step);
 }
@@ -386,6 +394,7 @@ export async function runStep(executionId: string): Promise<void> {
       ? await startRefused(run, template, step, row.executor)
       : `The template has no step "${row.step}". The run cannot go on; cancel it.`;
     let result: StepResult | 'accepted' | typeof OVERDUE | typeof WITHDRAWN;
+    const started = step !== undefined && executor !== undefined && refused === undefined;
     if (!step || !executor || refused !== undefined) {
       result = { outcome: 'failed', reason: refused ?? nothingInstalled(row.executor) };
     } else {
@@ -467,7 +476,8 @@ export async function runStep(executionId: string): Promise<void> {
         ),
       );
     } else {
-      const outcome = result;
+      // A step that failed because a connection refuses the key of ECF is held (RUN-16).
+      const outcome = await heldForKey(result, run.project_ID, row.executor, started);
       await persistently('storing the result of a step', () =>
         reportStepResult(executionId, outcome),
       );

@@ -17,6 +17,7 @@ import {
   type AgentPort,
   type AgentTools,
   afterDeclined,
+  agentUse,
   canonicalJson,
   cutNote,
   DEFAULT_LOOKUP_TURNS,
@@ -185,6 +186,10 @@ export class RequirementReviewExecutor implements StepExecutor {
   constructor(agent: AgentPort, settings: ReviewSettings = {}) {
     this.agent = agent;
     this.settings = settings;
+  }
+
+  uses() {
+    return agentUse(this.agent);
   }
 
   problems(step: Step, _stage: Stage): readonly string[] {

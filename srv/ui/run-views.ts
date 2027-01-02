@@ -4,7 +4,7 @@
  * exactly it waits for, what the person who asks may do with it, and whether it waits for that
  * person. The title of the work item is a column of the view: lists search and sort by it.
  */
-import { ROLE_NAMES } from '@ecf/core';
+import { ROLE_NAMES, type RunState } from '@ecf/core';
 import cds from '@sap/cds';
 import { costLimitOf, costOfRuns, costText } from '../runs/cost.ts';
 import { reviewToContinue } from '../runs/without-review.ts';
@@ -352,6 +352,17 @@ export function registerRunViews(service: cds.ApplicationService): void {
     const past = (await SELECT.from(PAST)
       .columns('run_ID')
       .where({ run_ID: { in: ids } })) as { run_ID: string }[];
+    const openIds = rows
+      .filter((row) => !ENDED.includes(row.status ?? ''))
+      .map((row) => row.ID as string);
+    const stateRows = (
+      openIds.length === 0
+        ? []
+        : await SELECT.from('ecf.Runs')
+            .columns('ID', 'state')
+            .where({ ID: { in: openIds } })
+    ) as { ID: string; state: string }[];
+    const states = new Map(stateRows.map((row) => [row.ID, JSON.parse(row.state) as RunState]));
     const reasons = first(failed, (step) => step.run_ID);
     const linked = first(links, (link) => link.run_ID);
     const earlier = new Set(past.map((link) => link.run_ID));
@@ -363,15 +374,26 @@ export function registerRunViews(service: cds.ApplicationService): void {
       const ended = ENDED.includes(status);
       const link = linked.get(row.ID as string);
       const reason = reasons.get(row.ID as string);
+      const state = states.get(row.ID as string);
       row.workItemUrl = row.workItem ? workItemUrl(row.kind ?? 'task', row.workItem) : null;
       row.detail =
         status === 'failed'
           ? (reason?.reason ?? null)
-          : status === 'awaiting-start'
-            ? `Stage "${row.stage}" waits to be started.`
-            : status === 'awaiting-decision' || status === 'awaiting-change'
-              ? (link?.note ?? (link ? `Pull request ${link.number}` : null))
-              : null;
+          : status === 'paused'
+            ? // A run that is held for a key says why; one a person paused needs no reason.
+              state?.failure?.heldBy === undefined
+              ? null
+              : state.failure.reason
+            : status === 'awaiting-start'
+              ? `Stage "${row.stage}" waits to be started.`
+              : status === 'awaiting-decision' || status === 'awaiting-change'
+                ? (link?.note ?? (link ? `Pull request ${link.number}` : null))
+                : null;
+      // What the run worked from changed, and the template lets it go on (RUN-05).
+      if (state?.outdated) {
+        const { stage, fields } = state.outdated;
+        row.detail = `The work item changed after the stage "${stage}" had worked from it: ${fields}.${row.detail ? ` ${row.detail}` : ''}`;
+      }
       row.dueAt =
         stages.find(
           (stage) =>

@@ -9,6 +9,7 @@ import {
   linkToFeatureOfRun,
   startImplementationOfRun,
 } from '../../srv/workitems/feature.ts';
+import { linkRuns } from '../../srv/workitems/run-links.ts';
 import { FakeWorkItems } from './fake-work-items.ts';
 import { MemoryTemplates, readProjects, StandIn, until } from './stand-ins.ts';
 import { as, backend } from './support.ts';
@@ -182,7 +183,7 @@ describe('the feature of a run in Cloud ALM', () => {
     });
     // The words of the agent are text in the description, never markup.
     expect(feature?.created?.description).toBe(
-      `<p>A new class calculates the shipping costs &lt;b&gt;from the total&lt;/b&gt;.</p><p>The technical design is the file docs/design/${item.displayId}.md of the repository example/orders, approved with its pull request 11.</p><p>Created by Enterprise Cloud Factory for the requirement ${item.displayId}.</p>`,
+      `<p>A new class calculates the shipping costs &lt;b&gt;from the total&lt;/b&gt;.</p><p>This summary was written by an AI agent. People approved the design it is taken from.</p><p>The technical design is the file docs/design/${item.displayId}.md of the repository example/orders, approved with its pull request 11.</p><p>Created by Enterprise Cloud Factory for the requirement ${item.displayId}, run ${run.ID}.</p>`,
     );
     expect(feature?.links).toEqual([
       {
@@ -207,6 +208,23 @@ describe('the feature of a run in Cloud ALM', () => {
       `SELECT action FROM ecf_AuditEvents WHERE subjectId = '${run.ID}' AND action LIKE 'run.feature%'`,
     );
     expect(audit.map((row) => row.action)).toEqual(['run.feature-created']);
+  });
+
+  it('carries the link to the run and its id, as its requirement carries the link, each once', async () => {
+    let linked = '';
+    const item = await requirement((created) => {
+      linked = personsFeature(77, [created.id]);
+    });
+    const run = await runOf(item, 'awaiting-decision', 'wait');
+    const url = `https://ecf.example.com/runs/${run.ID}`;
+    // One that Cloud ALM refuses is left alone for a while and tried again.
+    port.writeFailure = new Error('Cloud ALM is busy.');
+    await linkRuns('https://ecf.example.com');
+    await linkRuns('https://ecf.example.com', Date.now() + 60 * 60_000);
+    expect(await linkRuns('https://ecf.example.com', Date.now() + 2 * 60 * 60_000)).toBe(0);
+    expect(port.links.get(item.id)).toEqual([{ name: 'ECF run', url }]);
+    expect(port.links.get(linked)?.filter((link) => link.url === url)).toHaveLength(1);
+    expect(port.references.get(linked)).toEqual([`ecf:run:${run.ID}`]);
   });
 
   it('is the one a person linked to the requirement, when there is exactly one', async () => {
@@ -282,7 +300,9 @@ describe('the feature of a run in Cloud ALM', () => {
     await linkToFeatureOfRun(run.ID, link);
     await linkToFeatureOfRun(run.ID, link);
     const [feature] = [...port.features.values()];
-    expect(port.links.get(feature?.id as string)).toEqual([link]);
+    expect(
+      port.links.get(feature?.id as string)?.filter((each) => each.name !== 'ECF run'),
+    ).toEqual([link]);
     // A refusal of Cloud ALM stops nothing.
     port.writeFailure = new Error('Cloud ALM answered 503');
     await expect(

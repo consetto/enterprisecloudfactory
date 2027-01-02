@@ -100,6 +100,8 @@ interface Installation {
   systems: { name: string; reads: boolean; deploysAs: string | null }[];
   address: string | null;
   agentsStopped: boolean;
+  /** Keys that are refused, or that end soon. */
+  keys: { name: string; label: string; kind: 'refused' | 'ends'; text: string }[];
 }
 interface Repository {
   repository: string;
@@ -143,6 +145,7 @@ const TASKS: Record<string, string> = {
   'ecf-runner-job-reading': 'taskJobs',
   'ecf-run-sweep': 'taskSweep',
   'ecf-audit-verification': 'taskAudit',
+  'ecf-key-check': 'taskKeys',
 };
 /** After so many attempts the queue parks a message, and how late a task is called overdue. */
 const PARKED_AT = 10;
@@ -441,8 +444,16 @@ export default class AdminController extends PageController {
       icon: connected ? 'sap-icon://connected' : 'sap-icon://disconnected',
       detail,
     });
-    const { cloudAlm, git, model, systems, address } = installed;
+    const { cloudAlm, git, model, systems, address, keys } = installed;
     return [
+      // First what needs someone: a key that is refused or ends soon.
+      ...keys.map((key) => ({
+        what: this.text('adminKey', key.label),
+        stateText: this.text(key.kind === 'refused' ? 'adminKeyRefused' : 'adminKeyEnds'),
+        state: key.kind === 'refused' ? 'Error' : 'Warning',
+        icon: 'sap-icon://key',
+        detail: key.text,
+      })),
       row(
         this.text('adminCloudAlm'),
         cloudAlm.connected,

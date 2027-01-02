@@ -33,6 +33,17 @@ A few rules the code follows:
 - No secrets in the repository, in tests or in logs.
 - The core (`packages/core`) stays free of CAP and of vendor packages.
 
+## Versions
+
+ECF uses [semantic versions](https://semver.org). Before 1.0 a minor version (0.9 to 0.10) may
+change the template format, the configuration, the database and the interfaces; its release notes
+say what to do. A patch version (0.9.0 to 0.9.1) holds fixes only. From 1.0 on, such a change needs
+a new major version. What each version has to hold is in the [requirements](docs/requirements.md).
+
+A new dependency needs a licence that fits Apache-2.0, such as MIT, BSD, ISC or Apache-2.0. The
+packages of SAP (`@sap/cds` and those with it, `@sap/xssec`) come under SAP's own licences; they
+are installed from npm and are not part of this repository.
+
 ## License
 
 By contributing you agree that your contribution is licensed under Apache-2.0, as the project is.

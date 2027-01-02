@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { WorkItem } from '@ecf/core';
 import { decodeTask, RESULT_SCHEMA } from '@ecf/step-runner';
+import cds from '@sap/cds';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { AGENT_ENDED_REASON } from '../../srv/agents/settings.ts';
 import { CheckSteps } from '../../srv/checks/checks.ts';
@@ -625,12 +626,13 @@ describe('what ECF does not take from a job', () => {
   async function ended(
     files: (id: string) => Record<string, string> | null,
     change: Parameters<MemoryGit['finish']>[2] = {},
+    status = 'failed',
   ) {
     const context = await started();
     const id = context.job.pipelinerun as string;
     git.finish(id, files(id), change);
     const read = await readRunnerJobs(git);
-    await runOf(context.item, 'failed');
+    await runOf(context.item, status);
     return { ...context, read, reason: await reasonOf(context.run.ID) };
   }
   const nothingWritten = () => {
@@ -666,6 +668,30 @@ describe('what ECF does not take from a job', () => {
     expect(again).toMatchObject({ attempt: 2, headcommit: BASE });
   });
 
+  it('a job whose key is refused: the run is held until a person resumes it (RUN-16)', async () => {
+    const { run, read, reason } = await ended(
+      (id) => ({
+        'result.json': resultOf(id, {
+          state: 'model-error',
+          reason:
+            'The model endpoint refused or could not be reached: Failed to authenticate. API Error: 401 Invalid authentication credentials',
+          form: null,
+          changes: [],
+          patch: '',
+        }),
+      }),
+      {},
+      'paused',
+    );
+    expect(read).toMatchObject({ failed: 1, taken: 0 });
+    expect(reason).toContain('The key agents use in the pipeline is refused.');
+    const status = async () =>
+      (await rows(`SELECT status FROM ecf_Runs WHERE ID = '${run.ID}'`))[0]?.status;
+    expect(await status()).toBe('paused');
+    await POST(`${RUNS}/Runs(${run.ID})/resume`, {}, as('developer'));
+    expect(await jobOf(run.ID, 2)).toMatchObject({ attempt: 2, headcommit: BASE });
+  });
+
   it('a change that touches files that govern the process: refused as a whole', async () => {
     const { run, reason } = await ended((id) => ({
       'result.json': resultOf(id, {
@@ -677,6 +703,42 @@ describe('what ECF does not take from a job', () => {
     }));
     expect(reason).toContain('The change of the agent was refused as a whole.');
     expect(reason).toContain('.github/workflows/ecf-agent.yml');
+    nothingWritten();
+    expect(await artifacts(run.ID, 'code-change-partial')).toHaveLength(1);
+  });
+
+  it('an agent this project does not allow: no job is started (AI-10)', async () => {
+    const env = cds.env as unknown as { ecf: Record<string, unknown> };
+    const before = env.ecf;
+    const { run } = await ended(() => null);
+    env.ecf = { ...before, agents: { allow: { products: ['Claude'] } } };
+    try {
+      const answer = await POST(
+        `${RUNS}/Runs(${run.ID})/retry`,
+        {},
+        {
+          ...as('developer'),
+          validateStatus: () => true,
+        },
+      );
+      expect(answer.status).toBe(409);
+      expect(JSON.stringify(answer.data)).toContain('the agent product');
+    } finally {
+      env.ecf = before;
+    }
+  });
+
+  it('a change that holds a secret: refused, and the secret is in no reason (COD-16)', async () => {
+    const secret = `ghp_${'a1B2'.repeat(9)}`;
+    const { run, reason } = await ended((id) => ({
+      'result.json': resultOf(id, {
+        changes: [{ path: CLASS, content: `${NEW_SOURCE}* ${secret}\n` }],
+        form: { ...FORM, summary: `I use the token ${secret}.` },
+      }),
+    }));
+    expect(reason).toContain(`${CLASS}, line `);
+    expect(reason).toContain('a token of GitHub');
+    expect(reason).not.toContain(secret);
     nothingWritten();
     expect(await artifacts(run.ID, 'code-change-partial')).toHaveLength(1);
   });

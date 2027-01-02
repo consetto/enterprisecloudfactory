@@ -5,7 +5,7 @@
  * ECF writes to branches of its own only, one commit at a time, and only while the branch still
  * points to the commit the work was done on. It opens pull requests and never merges them.
  */
-import type { FileChange, GitRepository } from '@ecf/core';
+import { type FileChange, findSecrets, type GitRepository } from '@ecf/core';
 import cds from '@sap/cds';
 import { recordAuditEvent } from '../audit/audit-store.ts';
 
@@ -93,6 +93,39 @@ async function isThisChange(
     });
     return false;
   }
+}
+
+/**
+ * Why a change of an agent is not committed for the secrets it holds (COD-16), or nothing. A
+ * secret the file held before the agent changed it is none of this change; that is asked only
+ * when something was found.
+ *
+ * @param input.texts What the agent wrote that ECF publishes beside the files: summaries, lists.
+ */
+export async function refusedForSecrets(
+  repository: GitRepository,
+  input: {
+    readonly head: string;
+    readonly changes: readonly FileChange[];
+    readonly texts: readonly string[];
+  },
+): Promise<string | undefined> {
+  const places: string[] = [];
+  for (const { path, content } of input.changes) {
+    const found = findSecrets(content ?? '');
+    if (found.length === 0) continue;
+    const before = (await repository.file(input.head, path)) ?? '';
+    for (const { line, what, secret } of found) {
+      if (!before.includes(secret)) places.push(`${path}, line ${line}: ${what}`);
+    }
+  }
+  for (const { what } of input.texts.flatMap(findSecrets)) {
+    places.push(`what the agent said about its change: ${what}`);
+  }
+  if (places.length === 0) return undefined;
+  const shown = places.slice(0, 5).join('; ');
+  const more = places.length > 5 ? `; and ${places.length - 5} more` : '';
+  return `The change holds what looks like a secret (${shown}${more}). If it is real, replace it where it is used. Code reads a secret from a secure store; it does not hold one.`;
 }
 
 /**

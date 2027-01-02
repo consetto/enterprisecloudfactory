@@ -802,6 +802,92 @@ describe('a run', () => {
     });
   });
 
+  describe('and its work item changes (RUN-05, RUN-14)', () => {
+    const changed = (next: 'continue' | 'return' | 'stop', stage = 'requirement-review') =>
+      ({ type: 'item-changed', stage, fields: 'description', next }) as const;
+    const started = () => {
+      const run = new Run();
+      run.send({ type: 'start' });
+      return run;
+    };
+
+    it('goes on and is marked, returns to the stage, or ends, as the template says', () => {
+      const marked = started();
+      marked.send(changed('continue'));
+      expect(marked.status).toBe('awaiting-step');
+      expect(marked.state.outdated).toEqual({
+        stage: 'requirement-review',
+        fields: 'description',
+      });
+
+      marked.send(changed('return'));
+      expect(marked.dispatched).toMatchObject({ step: 'review', round: 2 });
+      // The stage works from the work item as it is now.
+      expect(marked.state.outdated ?? null).toBeNull();
+
+      const ended = started();
+      ended.send(changed('stop'));
+      expect(ended.status).toBe('stopped');
+      expect(ended.state.end?.reason).toBe('work-item');
+    });
+
+    it('is not touched before it reached the stage, and returns no more often than it may', () => {
+      const run = started();
+      expect(run.send(changed('return', 'design')).ignored).toContain('has not reached');
+      for (let round = 2; run.status === 'awaiting-step' && round < 20; round += 1) {
+        run.send(changed('return'));
+      }
+      expect(run.state.end?.reason).toBe('rework-limit');
+    });
+
+    it('ends with the reason when the work item is gone, also while it is paused', () => {
+      const run = started();
+      run.send({ type: 'pause' });
+      run.send({ type: 'item-gone', why: 'The work item was deleted.' });
+      expect(run.state.end).toEqual({ reason: 'work-item', detail: 'The work item was deleted.' });
+    });
+  });
+
+  describe('and a key that is refused (RUN-16)', () => {
+    const held = () => {
+      const run = new Run();
+      run.send({ type: 'start' });
+      run.finish({ outcome: 'failed', reason: 'The key is refused.', heldBy: 'model' });
+      return run;
+    };
+
+    it('is held as paused, and goes on with the step when the key is taken again', () => {
+      const run = held();
+      expect(run.status).toBe('paused');
+      expect(run.history.at(-1)).toMatchObject({
+        what: 'run.held',
+        details: { reason: 'The key is refused.', key: 'model' },
+      });
+      expect(run.send({ type: 'key-taken', key: 'git' }).ignored).toBe(
+        'The run is not held for this key.',
+      );
+      run.send({ type: 'key-taken', key: 'model' });
+      expect(run.status).toBe('awaiting-step');
+      expect(run.dispatched).toMatchObject({ step: 'review', attempt: 2 });
+      expect(run.send({ type: 'key-taken', key: 'model' }).ignored).toBeDefined();
+    });
+
+    it('goes on when a person resumes it', () => {
+      const run = held();
+      run.send({ type: 'resume' });
+      expect(run.dispatched).toMatchObject({ step: 'review', attempt: 2 });
+    });
+
+    it('stays paused where a person paused it as well, until that person resumes it', () => {
+      const run = held();
+      run.send({ type: 'pause' });
+      expect(run.send({ type: 'key-taken', key: 'model' }).ignored).toBeDefined();
+      expect(run.status).toBe('paused');
+      run.send({ type: 'resume' });
+      expect(run.status).toBe('awaiting-step');
+    });
+  });
+
   describe('and its time limits', () => {
     it('marks a gate as overdue once and keeps waiting', () => {
       const run = atFirstGate();

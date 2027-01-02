@@ -103,7 +103,9 @@ const AUDITED: ReadonlySet<HistoryEntry['what']> = new Set([
   'run.started',
   'run.ended',
   'run.paused',
+  'run.held',
   'run.resumed',
+  'run.item-changed',
   'run.retried',
   'stage.started',
   'gate.decided',
@@ -168,7 +170,10 @@ async function noteStage(run: RunRow, entry: HistoryEntry, now: string): Promise
     case 'stage.rejected':
       await update({ state: 'rejected', leftAt: now });
       break;
+    case 'run.item-changed':
     case 'run.revision-changed':
+      // A run that goes on, or that the next line ends, leaves no stage here.
+      if (entry.what === 'run.item-changed' && entry.details?.next !== 'return') break;
       // The stage the run was in worked on a revision that is no longer the one: it is left
       // without a result. A stage that waited for the commit was rejected and left before.
       await UPDATE.entity(STAGES)
@@ -292,10 +297,10 @@ async function carryOut(
     }
     case 'withdraw-step': {
       const reasons = {
-        cancelled: 'The run was cancelled.',
+        cancelled: 'The run ended before the step did.',
         lost: 'The execution was lost: the instance that ran it gave no sign of life.',
         overdue: 'The step ran past its time limit.',
-        superseded: 'A commit followed the revision the step worked on.',
+        superseded: 'What the step worked from changed.',
       };
       // The execution that failed the run says what the run says: with it the reason tells a
       // person what to do, and it is the reason of the execution that people are shown.

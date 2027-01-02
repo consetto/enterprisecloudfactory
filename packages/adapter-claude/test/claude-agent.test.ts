@@ -288,6 +288,14 @@ describe('the Claude agent', () => {
     expect(await agent(away).check()).toMatch(/connection/i);
   });
 
+  it('tells a key that is refused from an interface that cannot be asked (RUN-16)', async () => {
+    expect(await agent(endpoint()).keyRefused()).toBeUndefined();
+    expect(await agent(endpoint({ countFaults: [{ status: 401 }] })).keyRefused()).toContain('401');
+    for (const fault of [{ status: 529 }, { status: 400 }, { connection: 'ECONNREFUSED' }]) {
+      await expect(agent(endpoint({ countFaults: [fault] })).keyRefused()).rejects.toThrow();
+    }
+  });
+
   it('names the workspace in every request when the settings give one', async () => {
     const fake = endpoint();
     await agent(fake, { workspaceId: ' wrkspc_01AbC-x ' }).run(task());

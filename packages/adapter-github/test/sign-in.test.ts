@@ -28,6 +28,24 @@ describe('the sign-in of ECF at GitHub as an App', () => {
     ).toBe(true);
   });
 
+  it('says that its key is refused, and not when GitHub only does not answer (RUN-16)', async () => {
+    const asking = (status: number) =>
+      new GitHub({
+        appId: 'Iv23liEXAMPLE',
+        privateKey: PRIVATE_KEY,
+        api: { pause: async () => {} },
+        fetch: async (url) => {
+          expect(url).toBe('https://api.github.com/app');
+          return new Response(JSON.stringify({ message: 'Said by GitHub' }), { status });
+        },
+      }).keyRefused();
+    expect(await asking(200)).toBeUndefined();
+    expect(await asking(401)).toBe(
+      'GitHub answered 401: Said by GitHub. Check the id and the private key of the GitHub App.',
+    );
+    await expect(asking(500)).rejects.toThrow('500');
+  });
+
   it('asks for a token narrowed to the repository and to the permissions of the work', async () => {
     const { repository, calls, work } = fakeGitHub({
       ...info,

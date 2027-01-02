@@ -106,9 +106,11 @@ interface CursorRow {
 interface StateRow {
   kind: WorkItemKind;
   ID: string;
+  project_ID: string;
   changedAt: string;
   fields: string;
   hash: string;
+  goneAt: string | null;
 }
 
 interface ExpectedRow {
@@ -120,6 +122,11 @@ interface ExpectedRow {
 
 export interface ReadOptions {
   overlapMs?: number;
+  /**
+   * Reads everything and compares it with what is stored (CALM-04): what moved no change time,
+   * such as a tag, and what is no longer there.
+   */
+  whole?: boolean;
 }
 
 /** What one read did. */
@@ -135,6 +142,8 @@ export interface ReadResult {
   read: number;
   /** Work items whose stored state changed, new ones included. */
   changed: number;
+  /** Work items that are stored and that a complete reading did not bring. */
+  gone?: number;
   /** Transitions noted. None during the baseline. */
   transitions: number;
   /** Whether this read was the baseline: the first complete storing of all work items. */
@@ -170,6 +179,7 @@ async function storeRead(
   items: readonly WorkItem[],
   complete: boolean,
   unreadable: readonly string[] = [],
+  whole = false,
 ): Promise<Omit<ReadResult, 'projectId' | 'kind' | 'read' | 'complete'>> {
   const { SELECT, INSERT, UPDATE } = cds.ql;
   const { project_ID: projectId, kind } = cursor;
@@ -214,6 +224,12 @@ async function storeRead(
     newest = laterTimestamp(newest, item.changedAt);
     const before = stored.get(item.id);
     const hash = stateHash(item);
+    // It is there, and in this project: also when nothing ECF watches has changed on it.
+    if (before && (before.goneAt !== null || before.project_ID !== projectId)) {
+      await UPDATE.entity(STATES)
+        .set({ goneAt: null, project_ID: projectId })
+        .where({ kind, ID: item.id });
+    }
     if (before?.hash === hash) continue;
     if (before && compareTimestamps(item.changedAt, before.changedAt) < 0) continue;
 
@@ -265,6 +281,22 @@ async function storeRead(
     transitions += found.length;
   }
 
+  // What a complete answer lacks is no longer there. A work item ECF could not read is there.
+  let gone = 0;
+  if (whole && complete && unreadable.length === 0) {
+    const here = new Set(items.map((item) => item.id));
+    const known = (await SELECT.from(STATES)
+      .columns('ID')
+      .where({ kind, project_ID: projectId, goneAt: null })) as { ID: string }[];
+    const lacking = known.map((row) => row.ID).filter((id) => !here.has(id));
+    for (const ids of chunks(lacking, 500)) {
+      await UPDATE.entity(STATES)
+        .set({ goneAt: now })
+        .where({ kind, ID: { in: ids } });
+    }
+    gone = lacking.length;
+  }
+
   // An answer that was not everything at one moment may lack a work item that changed before the
   // newest one in it. The position then stays where it was, and the next read asks again. So
   // it does while a work item could not be read: it is asked for until it can be.
@@ -285,7 +317,7 @@ async function storeRead(
       lastError: unreadable.length === 0 ? null : leftOut(unreadable),
     })
     .where(key);
-  return { outcome: 'stored', changed, transitions, baseline };
+  return { outcome: 'stored', changed, transitions, baseline, ...(whole ? { gone } : {}) };
 }
 
 /**
@@ -321,12 +353,14 @@ export async function readWorkItems(
       | undefined;
     if (!cursor) throw new Error(`project ${projectId} is not connected`);
     const since =
-      cursor.changedUpTo === null
+      options.whole || cursor.changedUpTo === null
         ? undefined
         : timestampBefore(cursor.changedUpTo, options.overlapMs ?? DEFAULT_OVERLAP_MS);
 
     const { items, complete, unreadable = [] } = await port.readChanged(kind, projectId, since);
-    const stored = await cds.tx(() => storeRead(cursor, items, complete, unreadable));
+    const stored = await cds.tx(() =>
+      storeRead(cursor, items, complete, unreadable, options.whole),
+    );
     if (unreadable.length > 0 && stored.outcome === 'stored') {
       LOG.warn('work items could not be read and were left out', { projectId, kind, unreadable });
     }

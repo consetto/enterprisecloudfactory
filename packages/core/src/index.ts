@@ -44,6 +44,7 @@ export {
   type AgentPort,
   type AgentTask,
   type AgentTools,
+  agentUse,
   renderSections,
   standingRules,
   type TaskSection,
@@ -122,6 +123,7 @@ export type {
   ReviewRemark,
   RevisionFiles,
 } from './git/port.ts';
+export { findSecrets, type SecretFinding, withoutSecrets } from './git/secrets.ts';
 export {
   type CommitWords,
   commitMessage,
@@ -154,7 +156,13 @@ export {
   statusOf,
   type Waiting,
 } from './runs/engine.ts';
-export type { KnownPerson, PersonDirectory, StepExecutor, StepRequest } from './runs/port.ts';
+export type {
+  AgentUse,
+  KnownPerson,
+  PersonDirectory,
+  StepExecutor,
+  StepRequest,
+} from './runs/port.ts';
 export { resultProblem } from './runs/results.ts';
 export { conditionMet, hasValue } from './runs/triggers.ts';
 export type { SystemPort, SystemSession, SystemTool, ToolOutcome } from './systems/port.ts';

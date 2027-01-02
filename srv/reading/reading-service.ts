@@ -1,3 +1,4 @@
+import { agentUse } from '@ecf/core';
 import cds from '@sap/cds';
 import {
   type Access,
@@ -7,11 +8,13 @@ import {
   readTeams,
   setAccess,
 } from '../access/project-access.ts';
+import { useRefused } from '../agents/allowed.ts';
 import { claudeProblem, configuredClaude, publicUrl } from '../agents/claude.ts';
 import { agentsStopped, setAgentsStopped } from '../agents/settings.ts';
 import { recordAuditEvent } from '../audit/audit-store.ts';
 import { configuredGitHub } from '../git/connection.ts';
 import { connectRepository, GitError, mapAccount, unmapAccount } from '../git/repositories.ts';
+import { keyWarnings } from '../operations/keys.ts';
 import {
   deploymentTarget,
   deploymentTargetNames,
@@ -23,6 +26,7 @@ import {
 import { cancelAgentJobs } from '../runner/generation.ts';
 import { retryStoppedSteps } from '../runs/steps.ts';
 import { handleTransitions } from '../runs/transitions.ts';
+import { followWorkItems } from '../runs/work-item-changes.ts';
 import { queuedTask } from '../tasks.ts';
 import { connectProject, disconnectProject, NEW_BASELINE_NOTE, ProjectError } from './projects.ts';
 import { readAllProjects } from './reader.ts';
@@ -178,7 +182,9 @@ export class AdminService extends cds.ApplicationService {
       }
       const names = [...new Set([...systemNames(), ...deploymentTargetNames()])].sort();
       // A key that is configured is not yet a key that can be used: the interface is asked.
-      const modelProblem = model ? await claudeProblem() : undefined;
+      const modelProblem = model
+        ? (useRefused(agentUse(model)) ?? (await claudeProblem()))
+        : undefined;
       return JSON.stringify({
         cloudAlm: { connected: port !== undefined, writes: port?.writer !== undefined },
         git: { connected: git !== undefined, provider: git?.label ?? null, deliveries },
@@ -198,6 +204,8 @@ export class AdminService extends cds.ApplicationService {
         })),
         address: publicUrl() ?? null,
         agentsStopped: await agentsStopped(),
+        // What is wrong with the keys now, or will be soon (RUN-16).
+        keys: await keyWarnings(),
       });
     });
 
@@ -386,35 +394,45 @@ export class AdminService extends cds.ApplicationService {
 export class ReadingTasks extends cds.ApplicationService {
   override init() {
     // Returns nothing: the queue stores what a task returns, and the outcome is on the cursors.
+    const read = async (whole: boolean) => {
+      const port = workItemPort();
+      if (!port) return;
+      const overlap = overlapMs();
+      const results = await readAllProjects(port, {
+        ...(overlap === undefined ? {} : { overlapMs: overlap }),
+        ...(whole ? { whole } : {}),
+      });
+      const count = (outcome: string) => results.filter((r) => r.outcome === outcome).length;
+      LOG.info(whole ? 'compared connected projects completely' : 'read connected projects', {
+        reads: results.length,
+        failed: count('failed'),
+        gaveWay: count('gave-way'),
+        changed: results.reduce((sum, r) => sum + r.changed, 0),
+        transitions: results.reduce((sum, r) => sum + r.transitions, 0),
+        ...(whole ? { gone: results.reduce((sum, r) => sum + (r.gone ?? 0), 0) } : {}),
+      });
+      // What changed is looked at right away. A transition that is left over, because this
+      // instance died in between or handling it failed, is looked at after the next read.
+      try {
+        const handled = await handleTransitions(port);
+        if (Object.values(handled).some((count) => count > 0)) {
+          LOG.info('handled transitions', handled);
+        }
+        const followed = await followWorkItems(port);
+        if (Object.values(followed).some((count) => count > 0)) {
+          LOG.info('runs followed a change of their work items', followed);
+        }
+      } catch (error) {
+        LOG.error('handling transitions failed', error);
+      }
+    };
     this.on(
       'readCloudAlm',
-      queuedTask('readCloudAlm', async () => {
-        const port = workItemPort();
-        if (!port) return;
-        const options = overlapMs();
-        const results = await readAllProjects(
-          port,
-          options === undefined ? {} : { overlapMs: options },
-        );
-        const count = (outcome: string) => results.filter((r) => r.outcome === outcome).length;
-        LOG.info('read connected projects', {
-          reads: results.length,
-          failed: count('failed'),
-          gaveWay: count('gave-way'),
-          changed: results.reduce((sum, r) => sum + r.changed, 0),
-          transitions: results.reduce((sum, r) => sum + r.transitions, 0),
-        });
-        // What changed is looked at right away. A transition that is left over, because this
-        // instance died in between or handling it failed, is looked at after the next read.
-        try {
-          const handled = await handleTransitions(port);
-          if (Object.values(handled).some((count) => count > 0)) {
-            LOG.info('handled transitions', handled);
-          }
-        } catch (error) {
-          LOG.error('handling transitions failed', error);
-        }
-      }),
+      queuedTask('readCloudAlm', () => read(false)),
+    );
+    this.on(
+      'compareCloudAlm',
+      queuedTask('compareCloudAlm', () => read(true)),
     );
 
     this.on(

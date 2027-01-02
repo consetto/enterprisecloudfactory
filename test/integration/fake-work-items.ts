@@ -35,6 +35,10 @@ export class FakeWorkItems implements WorkItemPort {
     return type === 'CALMREQU' ? 'requirement' : undefined;
   }
 
+  withdrawn(_kind: WorkItemKind, fields: WorkItem['fields']): string | undefined {
+    return fields.obsolete === true ? 'it is marked as obsolete' : undefined;
+  }
+
   /** The features of the system, with the tasks each is linked to and the marker ECF gave it. */
   features = new Map<
     string,
@@ -81,6 +85,8 @@ export class FakeWorkItems implements WorkItemPort {
   written: { what: string; workItem: string; value: string; id?: string }[] = [];
   comments = new Map<string, { id: string; workItem: string; text: string }>();
   links = new Map<string, WebLink[]>();
+  /** The external references of features. */
+  references = new Map<string, string[]>();
   /** Makes the next write fail, once. */
   writeFailure: Error | undefined;
   /** Set to undefined to play an installation that may not write. */
@@ -143,6 +149,12 @@ export class FakeWorkItems implements WorkItemPort {
       if (links.some((each) => each.url === link.url)) return;
       this.links.set(ref.id, [...links, link]);
       this.written.push({ what: 'link', workItem: ref.id, value: `${link.name} ${link.url}` });
+    },
+    ensureReference: async (featureId, reference) => {
+      this.failOnce();
+      if (this.references.get(featureId)?.includes(reference)) return;
+      this.references.set(featureId, [...(this.references.get(featureId) ?? []), reference]);
+      this.written.push({ what: 'reference', workItem: featureId, value: reference });
     },
     ensureTag: async (ref, tag) => {
       this.failOnce();

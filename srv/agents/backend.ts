@@ -3,7 +3,7 @@
  * review of code, the draft of a design, and the review of what the transport requests of a
  * feature hold. Which of them a step is, its result says.
  */
-import type { Stage, Step, StepExecutor, StepRequest, StepResult } from '@ecf/core';
+import type { AgentUse, Stage, Step, StepExecutor, StepRequest, StepResult } from '@ecf/core';
 import { CODE_REVIEW, type CodeReviewExecutor } from './code-review.ts';
 import { DESIGN, type DesignExecutor } from './design.ts';
 import { KeptUnreadable } from './material.ts';
@@ -28,7 +28,7 @@ export class BackendAgents implements StepExecutor {
     this.transports = transports;
   }
 
-  private of(step: Step): StepExecutor {
+  private of(step: Step): StepExecutor & { uses(): AgentUse } {
     if (step.type === 'agent' && step.result === CODE_REVIEW) return this.code;
     if (step.type === 'agent' && step.result === DESIGN) return this.design;
     if (step.type === 'agent' && step.result === TRANSPORT_REVIEW && this.transports) {
@@ -39,6 +39,10 @@ export class BackendAgents implements StepExecutor {
 
   problems(step: Step, stage: Stage): readonly string[] {
     return this.of(step).problems(step, stage);
+  }
+
+  uses(step: Step) {
+    return this.of(step).uses();
   }
 
   async execute(request: StepRequest): Promise<StepResult | 'accepted'> {

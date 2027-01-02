@@ -79,6 +79,7 @@ async function keep(
       origin,
       setAt: new Date().toISOString(),
       setBy: by.id,
+      linkedAt: null,
     });
     await recordAuditEvent({
       actor: by,
@@ -124,8 +125,13 @@ export class FeatureExecutor implements StepExecutor {
         path: string;
         pullRequest: number;
         repository: string;
+        agent?: { product: string; model: string };
       };
       parts.push(`<p>${escapeHtml(record.design.summary)}</p>`);
+      const agent = record.agent ? ` (${record.agent.product}, ${record.agent.model})` : '';
+      parts.push(
+        `<p>This summary was written by an AI agent${escapeHtml(agent)}. People approved the design it is taken from.</p>`,
+      );
       parts.push(
         `<p>The technical design is the file ${escapeHtml(record.path)} of the repository ${escapeHtml(record.repository)}, approved with its pull request ${record.pullRequest}.</p>`,
       );
@@ -137,7 +143,7 @@ export class FeatureExecutor implements StepExecutor {
       if (pull) links.push({ name: `Design, pull request ${record.pullRequest}`, url: pull.url });
     }
     parts.push(
-      `<p>Created by Enterprise Cloud Factory for the requirement ${escapeHtml(request.run.workItem.displayId)}.</p>`,
+      `<p>Created by Enterprise Cloud Factory for the requirement ${escapeHtml(request.run.workItem.displayId)}, run ${escapeHtml(request.run.id)}.${request.accountable ? ` Accountable: ${escapeHtml(request.accountable)}.` : ''}</p>`,
     );
     if (this.settings.publicUrl) {
       links.push({

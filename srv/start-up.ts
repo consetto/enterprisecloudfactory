@@ -54,9 +54,11 @@ interface Settings {
     readEvery?: string | false;
     readTeamsEvery?: string | false;
     markEvery?: string | false;
+    compareEvery?: string | false;
   };
   git?: { readEvery?: string | false; readJobsEvery?: string | false };
   runs?: { sweepEvery?: string | false };
+  keys?: { checkEvery?: string | false };
   templates?: { folder?: string };
 }
 const settings = (): Settings => (cds.env as { ecf?: Settings }).ecf ?? {};
@@ -224,6 +226,18 @@ export async function schedule(
       });
       LOG.info('scheduled reading of Cloud ALM', { every: reading });
     }
+    // How often everything is read and compared with what is stored: a tag moves no change time,
+    // and a deletion shows in no read by change time (CALM-04, RUN-14).
+    const comparing = settings().cloudAlm?.compareEvery ?? '1h';
+    if (comparing !== false) {
+      await ask({
+        service: 'ReadingTasks',
+        event: 'compareCloudAlm',
+        every: comparing,
+        name: 'ecf-cloud-alm-comparison',
+      });
+      LOG.info('scheduled the complete comparison with Cloud ALM', { every: comparing });
+    }
     // How often the teams of the connected projects are read: who is in a team reaches the
     // project in ECF (NFR-01 asks for once an hour at least). Switched off, access stays as
     // it was read last and as system admins decide.
@@ -255,6 +269,12 @@ export async function schedule(
   if (sweep !== false) {
     await ask({ service: 'RunTasks', event: 'sweep', every: sweep, name: 'ecf-run-sweep' });
     LOG.info('scheduled the sweep of runs', { every: sweep });
+  }
+  // How often every connection is asked whether it takes the key of ECF (RUN-16).
+  const keys = settings().keys?.checkEvery ?? '5min';
+  if (keys !== false) {
+    await ask({ service: 'RunTasks', event: 'checkKeys', every: keys, name: 'ecf-key-check' });
+    LOG.info('scheduled the check of the keys', { every: keys });
   }
   if (!gitProvider()) return;
   // How often the pull requests are read that runs wait for (GIT-07).

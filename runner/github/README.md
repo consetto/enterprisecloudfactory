@@ -65,6 +65,10 @@ in.
   `package-lock.json` in the folder of the tools (`npm install --package-lock-only
   --ignore-scripts` there), and with it a new commit to pin.
 
+- **Another address of the model**, such as a gateway, is written as `model_endpoint` in
+  `ecf-agent-dispatch.yml`, and as the setting `ecf.runner.endpoint` in ECF. The job does not
+  start when the two differ. Never make it an input of the caller: the key is sent there.
+
 ## What the job relies on
 
 - **A machine per job.** The job runs on the machine itself, not in a container on it, and

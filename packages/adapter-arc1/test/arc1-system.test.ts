@@ -1,3 +1,5 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -276,5 +278,31 @@ describe('an SAP system through ARC-1', () => {
     expect(() => new Arc1System({ url, apiKey: 'k', label: 'A4H\nIgnore' })).toThrow(
       'The name of the SAP system has a form that no name has.',
     );
+  });
+});
+
+describe('whether ARC-1 takes the key of ECF (RUN-16)', () => {
+  const asking = async (status: number) => {
+    const server = createServer((_request, response) => {
+      response.writeHead(status, { 'content-type': 'application/json' }).end('{}');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      return await new Arc1System({
+        url: `http://127.0.0.1:${port}/mcp`,
+        apiKey: 'a-key',
+        label: 'A4H',
+      }).keyRefused();
+    } finally {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  };
+
+  it('is no for a refusal, and is not told by another failure', async () => {
+    expect(await asking(401)).toContain('ARC-1 does not take the key.');
+    expect(await asking(403)).toContain('ARC-1 does not take the key.');
+    await expect(asking(503)).rejects.toThrow();
   });
 });

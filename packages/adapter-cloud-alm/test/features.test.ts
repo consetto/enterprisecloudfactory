@@ -100,6 +100,27 @@ describe('Cloud ALM, the feature of a requirement', () => {
     await expect(port().featuresOf(task)).rejects.toMatchObject({ status: 400 });
   });
 
+  it('adds the id of a run to a feature once, as an external reference (VIS-03)', async () => {
+    const list = `${FEATURES}/ExternalReferences`;
+    answer('GET', list, 200, { value: [] });
+    answer('POST', `${FEATURES}/Features/${FEATURE}/toExternalReferences`, 201, {});
+    await port().writer?.ensureReference(FEATURE, 'ecf:run:1');
+    expect(sent[0]?.path).toContain(`parent_uuid eq ${FEATURE} and id eq 'ecf:run:1'`);
+    expect(sent[1]?.body).toEqual({ id: 'ecf:run:1', name: 'Enterprise Cloud Factory' });
+    answer('GET', list, 200, { value: [{ id: 'ecf:run:1' }] });
+    await port().writer?.ensureReference(FEATURE, 'ecf:run:1');
+    expect(sent.map((request) => request.method)).toEqual(['GET', 'POST', 'GET']);
+  });
+
+  it('knows a work item that was withdrawn (RUN-14)', () => {
+    const { withdrawn } = port();
+    expect(withdrawn('task', { obsolete: true })).toContain('obsolete');
+    expect(withdrawn('task', { status: 'CIPREQUNO' })).toContain('Not Relevant');
+    expect(withdrawn('task', { status: 'CIPREQUOPEN', subStatus: 'NOT_PLANNED' })).toBeDefined();
+    expect(withdrawn('feature', { status: 'NOT_PLANNED' })).toContain('Not Planned');
+    expect(withdrawn('task', { status: 'CIPREQUINP', obsolete: false })).toBeUndefined();
+  });
+
   it('reads a feature with the text of its description, and says what it does not read', async () => {
     answer(
       'GET',

@@ -20,6 +20,7 @@ import { type Include, SOURCE_TYPES, sourceFileName } from '@ecf/abapgit';
 import {
   AgentFailure,
   type AgentPort,
+  agentUse,
   CODE_REVIEW_SCHEMA,
   type CodeReview,
   canonicalJson,
@@ -115,6 +116,10 @@ export class TransportReviewExecutor implements StepExecutor {
 
   constructor(agent: AgentPort) {
     this.agent = agent;
+  }
+
+  uses() {
+    return agentUse(this.agent);
   }
 
   problems(step: Step, _stage: Stage): readonly string[] {

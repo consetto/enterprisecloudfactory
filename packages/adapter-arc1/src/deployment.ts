@@ -51,6 +51,7 @@ import {
   type Arc1Connection,
   checkConnection,
   connect,
+  keyRefused,
   lostConnection,
   NO_ANSWER_SAID,
   reasonOf,
@@ -1500,6 +1501,10 @@ export class Arc1Deployment implements AbapSystemPort {
     checkConnection(connection);
     this.label = connection.label;
     this.connection = connection;
+  }
+
+  keyRefused(signal?: AbortSignal): Promise<string | undefined> {
+    return keyRefused(this.connection, signal);
   }
 
   async open(signal?: AbortSignal): Promise<AbapSession> {

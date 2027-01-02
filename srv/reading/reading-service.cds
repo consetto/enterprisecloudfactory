@@ -171,6 +171,9 @@ service ReadingTasks {
   /** The scheduled reading of all connected projects. */
   event readCloudAlm {}
 
+  /** The complete comparison of all connected projects, at longer intervals (CALM-04). */
+  event compareCloudAlm {}
+
   /** The scheduled reading of the teams of all connected projects (NFR-01). */
   event readTeams {}
 }

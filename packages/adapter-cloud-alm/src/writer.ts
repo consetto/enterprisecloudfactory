@@ -162,6 +162,19 @@ export class CloudAlmWriter implements WorkItemWriter {
     });
   }
 
+  async ensureReference(featureId: string, reference: string): Promise<void> {
+    if (!isGuid(featureId)) throw new TypeError(`not a feature id of Cloud ALM: "${featureId}"`);
+    const page = (await this.clients.listOData('features', 'ExternalReferences', {
+      // Here the id of the feature is an id, not a text as in `URLReferences`.
+      filter: `parent_uuid eq ${featureId} and id eq ${odataString(reference)}`,
+    })) as (Record<string, unknown> & { value?: unknown }) | undefined;
+    if (listOf(page?.value, 'the external references of a feature').length > 0) return;
+    await this.clients.create('features', `Features/${featureId}/toExternalReferences`, {
+      id: reference,
+      name: MARKER_NAME,
+    });
+  }
+
   async ensureLink(ref: WorkItemRef, link: WebLink): Promise<void> {
     if (ref.kind === 'feature') return this.ensureFeatureLink(ref.id, link);
     const id = taskId(ref);

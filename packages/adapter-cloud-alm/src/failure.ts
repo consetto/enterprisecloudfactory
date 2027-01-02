@@ -17,6 +17,11 @@ const KEY =
 /** One line, of a length a list can show. */
 const line = (text: string) => text.replace(/\s+/g, ' ').trim().slice(0, 500);
 
+/** Whether Cloud ALM did not take the key of ECF: no sign-in for it, or a sign-in refused. */
+export const refusesKey = (error: unknown): boolean =>
+  (error instanceof AuthError && /status (?:400|401|403)\b/.test(error.message)) ||
+  (error instanceof ApiError && error.status === 401);
+
 /** The failure of a request to Cloud ALM, or nothing for an error that is none of the client. */
 export function cloudAlmFailure(error: unknown): PortFailure | undefined {
   if (error instanceof AuthError) {

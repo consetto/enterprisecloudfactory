@@ -107,6 +107,23 @@ export function agentArguments(task: AgentTask, paths: JobPaths): string[] {
 }
 
 /**
+ * The address of the model the pipeline names for the job, or nothing for the one of the product.
+ *
+ * @throws When it is no address the key may be sent to: https, without a sign-in in it.
+ */
+export function modelEndpoint(
+  job: Readonly<Record<string, string | undefined>>,
+): string | undefined {
+  const named = job.ECF_MODEL_ENDPOINT?.trim();
+  if (!named) return undefined;
+  const url = URL.canParse(named) ? new URL(named) : undefined;
+  if (url?.protocol !== 'https:' || url.username !== '' || url.password !== '') {
+    throw new Error('The model address the workflow names is no https address.');
+  }
+  return named;
+}
+
+/**
  * The environment of the product: a few values, and neither the model key nor anything else the
  * job holds.
  *
@@ -117,6 +134,7 @@ export function agentEnvironment(
   job: Readonly<Record<string, string | undefined>>,
 ): Record<string, string> {
   const workspace = job.ANTHROPIC_WORKSPACE_ID?.trim();
+  const endpoint = modelEndpoint(job);
   return {
     PATH: `${paths.bin}:${job.PATH ?? '/usr/local/bin:/usr/bin:/bin'}`,
     HOME: paths.home,
@@ -124,6 +142,7 @@ export function agentEnvironment(
     CI: 'true',
     DISABLE_AUTOUPDATER: '1',
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+    ...(endpoint === undefined ? {} : { ANTHROPIC_BASE_URL: endpoint }),
     // A key of an organisation that is bound to no workspace names the workspace in a header.
     ...(workspace && /^[\w-]{1,128}$/.test(workspace)
       ? { ANTHROPIC_CUSTOM_HEADERS: `anthropic-workspace-id: ${workspace}` }

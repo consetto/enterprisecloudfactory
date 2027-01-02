@@ -22,6 +22,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import {
   type AgentStep,
+  type AgentUse,
   CODE_CHANGE_SCHEMA,
   type CodeChange,
   type CodeReview,
@@ -49,6 +50,7 @@ import {
   stepTimeLimitMs,
   type TaskSection,
   type WorkItemDetail,
+  withoutSecrets,
   workBranch,
 } from '@ecf/core';
 import {
@@ -61,6 +63,7 @@ import {
   TASK_SCHEMA,
 } from '@ecf/step-runner';
 import cds from '@sap/cds';
+import { CLAUDE_API } from '../agents/allowed.ts';
 import { pathOf, reviewText } from '../agents/code-review.ts';
 import { type DocumentRead, knowledgeDocuments } from '../agents/knowledge.ts';
 import { cutText, KeptUnreadable, parseKept } from '../agents/material.ts';
@@ -75,8 +78,14 @@ import {
   takeUnitTests,
 } from '../checks/offline-check.ts';
 import { mappedFolders } from '../git/folders.ts';
-import { commitOnBranch, ownBranch, pullRequestOfRun } from '../git/own-changes.ts';
+import {
+  commitOnBranch,
+  ownBranch,
+  pullRequestOfRun,
+  refusedForSecrets,
+} from '../git/own-changes.ts';
 import { asksToWait } from '../git/repositories.ts';
+import { PIPELINE_KEY } from '../operations/keys.ts';
 import { gitProvider, workItemPort } from '../ports.ts';
 import { reportStepResult, retryStoppedSteps, stepWaits } from '../runs/steps.ts';
 import { renderSystemCheck, type SystemCheckRecord } from '../systems/system-check.ts';
@@ -94,8 +103,6 @@ const LINKS = 'ecf.RunPullRequests';
 const ARTIFACTS = 'ecf.Artifacts';
 const INVOCATIONS = 'ecf.AgentInvocations';
 
-/** The agent product of the step program talks to this address, and is given no other. */
-const ENDPOINT = 'https://api.anthropic.com';
 /** How many turns an agent in the runner gets when the template does not say. */
 const DEFAULT_TURNS = 60;
 /** Of the time of the step, this much is kept for waiting for a runner and for setting it up. */
@@ -113,6 +120,8 @@ const MAX_SAID = 600;
 const CODE_REMARKS: RemarkLimits = { remarks: 30, characters: 1500, total: 20_000 };
 /** A section that says what to repair is cut at this length, for the same reason. */
 export const MAX_REPAIR_CHARACTERS = 24_000;
+/** The agent product of the step program ECF delivers. */
+const RUNNER_PRODUCT = 'Claude Code';
 /** The product of an agent whose job returned nothing that names it. */
 const UNREPORTED_PRODUCT = 'Agent in a pipeline job';
 /** Said of a call whose cost the job did not report. */
@@ -232,6 +241,33 @@ interface Gathered {
 
 const failed = (reason: string): StepResult => ({ outcome: 'failed', reason });
 
+/** Every text in what an agent answered: ECF publishes them in the pull request. */
+function textsIn(value: unknown): string[] {
+  if (typeof value === 'string') return [value];
+  return typeof value === 'object' && value !== null ? Object.values(value).flatMap(textsIn) : [];
+}
+
+/** How the agent product and the step program say that the key of the job is not usable. */
+const KEY_REFUSED =
+  /\bAPI Error: 40[13]\b|\bauthentication_error\b|invalid (?:x-)?api[- ]key|failed to authenticate|^The job has no model key\./i;
+
+/**
+ * The result of a job whose agent could not use its key: the run is held (RUN-16). ECF never
+ * sees that key and cannot ask whether another one is taken, so a person resumes the run.
+ */
+const heldForPipelineKey = (state: string, reason: string): StepResult =>
+  ['model-error', 'failed'].includes(state) && KEY_REFUSED.test(reason)
+    ? {
+        outcome: 'failed',
+        heldBy: PIPELINE_KEY,
+        reason:
+          `The key agents use in the pipeline is refused. Replace it in the environment of the repository, then resume the run. ${reason}`.slice(
+            0,
+            1000,
+          ),
+      }
+    : failed(reason);
+
 const SEVERITY_ORDER = ['error', 'warning', 'info'];
 const bySeverity = (a: { severity: string }, b: { severity: string }) =>
   SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity);
@@ -294,6 +330,14 @@ export class GenerationExecutor implements StepExecutor {
 
   constructor(settings: RunnerSettings = runnerSettings()) {
     this.settings = settings;
+  }
+
+  uses(): AgentUse {
+    return {
+      product: RUNNER_PRODUCT,
+      models: [this.settings.model],
+      endpoint: this.settings.endpoint,
+    };
   }
 
   problems(step: Step, _stage: Stage): readonly string[] {
@@ -639,6 +683,7 @@ export class GenerationExecutor implements StepExecutor {
       schema: TASK_SCHEMA,
       key: request.key,
       model: this.settings.model,
+      ...(this.settings.endpoint === CLAUDE_API ? {} : { endpoint: this.settings.endpoint }),
       role: gathered.role,
       prompt: gathered.prompt,
       form: CODE_CHANGE_SCHEMA,
@@ -899,7 +944,7 @@ async function takeJob(
       : UNREPORTED_PRODUCT,
     model: sent?.task.model ?? job.model,
     answeredBy: told?.agent.model ?? null,
-    endpoint: ENDPOINT,
+    endpoint: (told ? told.agent.endpoint : sent?.task.endpoint) ?? CLAUDE_API,
     instructionsHash: sha256(sent?.task.role ?? ''),
     inputsHash: sha256(sent?.task.prompt ?? ''),
     inputs: sent?.task.prompt ?? '',
@@ -1092,6 +1137,16 @@ async function takeJob(
       await INSERT.into(INVOCATIONS).entries(invocation('no-answer', reason));
     });
   }
+  // A step program from before the setting does not know it, and used the address of its product.
+  const expected = sent.task.endpoint;
+  if (expected !== undefined && returned.agent.endpoint !== expected) {
+    const reason =
+      returned.reason ??
+      `The job did not use the model address ${expected}. The files of the job in the repository have to be those this version of ECF delivers.`;
+    return fail(`${reason}${where}`, async () => {
+      await INSERT.into(INVOCATIONS).entries(invocation('invalid-result', reason));
+    });
+  }
   /**
    * Keeps what a run left behind that is not committed, as evidence (point 62): the patch, and
    * the account of the agent where it gave one, so that what it said about a change ECF refused
@@ -1130,6 +1185,12 @@ async function takeJob(
 
   if (returned.state !== 'completed') {
     const reason = returned.reason ?? `The run of the agent ended as ${returned.state}.`;
+    const held = heldForPipelineKey(returned.state, `${reason}${where}`);
+    if (held.outcome === 'failed' && held.heldBy !== undefined) {
+      return report('failed', held, async () => {
+        await INSERT.into(INVOCATIONS).entries(invocation(returned.state, reason));
+      });
+    }
     return failKeeping(returned.state, reason, where);
   }
   const answer = readCodeChange(returned.form);
@@ -1193,7 +1254,10 @@ async function takeJob(
         rework,
       };
       const content = canonicalJson(kept as unknown as JsonValue);
-      const said = answer.change.summary.replace(/\s+/g, ' ').trim().slice(0, MAX_SAID);
+      const said = withoutSecrets(answer.change.summary)
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, MAX_SAID);
       return report(
         'taken',
         {
@@ -1234,10 +1298,19 @@ async function takeJob(
     binary: returned.binary,
     folders: await mappedFolders(repository, job.governing),
   });
+  const secrets = await refusedForSecrets(repository, {
+    head: job.headCommit,
+    changes: returned.changes,
+    texts: textsIn(answer.change),
+  });
+  if (secrets !== undefined) refused.push(secrets);
   if (refused.length > 0) {
     // What the agent said goes with the reason: an agent that changes nothing may say why, and
     // a person decides on that. The step fails all the same.
-    const said = answer.change.summary.replace(/\s+/g, ' ').trim().slice(0, MAX_SAID);
+    const said = withoutSecrets(answer.change.summary)
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, MAX_SAID);
     const reason = `The change of the agent was refused as a whole. ${refused.join(' ')}${
       said === '' ? '' : ` The agent said: "${said}"`
     }`;

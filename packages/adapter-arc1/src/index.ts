@@ -19,6 +19,7 @@ import {
   type Arc1Connection,
   checkConnection,
   connect,
+  keyRefused,
   reasonOf,
   refusalOf,
   saysNotFound,
@@ -55,6 +56,10 @@ export class Arc1System implements SystemPort {
     checkConnection(connection);
     this.label = connection.label;
     this.connection = connection;
+  }
+
+  keyRefused(signal?: AbortSignal): Promise<string | undefined> {
+    return keyRefused(this.connection, signal);
   }
 
   async open(signal?: AbortSignal): Promise<SystemSession> {

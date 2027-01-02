@@ -1,5 +1,5 @@
 import type { WorkItemObject } from '../templates/model.ts';
-import type { WorkItem, WorkItemKind, WorkItemRef } from './work-item.ts';
+import type { WorkItem, WorkItemFields, WorkItemKind, WorkItemRef } from './work-item.ts';
 
 /** A project of the work item system, as far as ECF needs it to connect one. */
 export interface WorkItemProject {
@@ -118,6 +118,8 @@ export interface WorkItemWriter {
 
   /** Adds a link to the web under a name, unless the work item has one with this address. */
   ensureLink(ref: WorkItemRef, link: WebLink): Promise<void>;
+  /** Adds an external reference to a feature, unless it has it: an id other programs can read. */
+  ensureReference(featureId: string, reference: string): Promise<void>;
   /** Creates a feature. The caller has looked for one with the same marker before. */
   createFeature(feature: NewFeature): Promise<LinkedFeature>;
   /** Links a feature to a task, unless it is linked already. */
@@ -204,12 +206,25 @@ export interface WorkItemPort {
   failureOf?(error: unknown): PortFailure | undefined;
 
   /**
+   * Why the system does not take the key of ECF, or nothing when it does (RUN-16).
+   *
+   * @throws When it could not be told, as when the system does not answer.
+   */
+  keyRefused?(): Promise<string | undefined>;
+
+  /**
    * What a work item is in the words of process templates: a requirement, a feature. Nothing for
    * a work item of a type that cannot drive a run.
    *
    * @param type The type as the system names it, as stored with the work item.
    */
   objectOf(kind: WorkItemKind, type: string): WorkItemObject | undefined;
+
+  /**
+   * Why a work item in this state is withdrawn, as the end of a sentence such as "it is marked
+   * as obsolete", or nothing when it is not (RUN-14).
+   */
+  withdrawn?(kind: WorkItemKind, fields: WorkItemFields): string | undefined;
 
   /**
    * One work item with its description and what is linked to it, read now. Nothing when the

@@ -8,6 +8,7 @@
 import {
   type Approval,
   type CheckStep,
+  CONTENT_FIELDS,
   DEFAULT_MAX_ROUNDS,
   durationMs,
   GIT_CHECK,
@@ -84,6 +85,21 @@ export function validateTemplate(
       `A ${object} has no field "${template.start.when.field}" that can start a run. Possible: ${summary(fields)}.`,
     );
   }
+
+  // What a change of the work item outdates.
+  (template.changes ?? []).forEach((change, index) => {
+    for (const name of change.fields) {
+      if (!CONTENT_FIELDS.includes(name)) {
+        problem(
+          ['changes', index, 'fields'],
+          `A change of "${name}" outdates no stage. Possible: ${summary(CONTENT_FIELDS)}.`,
+        );
+      }
+    }
+    if (!template.stages.some((stage) => stage.id === change.outdates)) {
+      problem(['changes', index, 'outdates'], `The template has no stage "${change.outdates}".`);
+    }
+  });
 
   // The cost of a whole run: a step whose own limit is above it could never start.
   const runCost = template.limits?.cost;

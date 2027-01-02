@@ -43,11 +43,22 @@ export interface StepRequest {
  * `execute` returns the result when the step is done within the call, or `accepted` when the work
  * continues elsewhere, in a CI job for example, and the result is reported later.
  */
+/** What an agent step uses, for the decision whether it may (AI-10). */
+export interface AgentUse {
+  readonly product: string;
+  /** Every model that may answer: the one asked, and those a request is passed on to. */
+  readonly models: readonly string[];
+  /** The address the data of the step is sent to. */
+  readonly endpoint: string;
+}
+
 export interface StepExecutor {
   /** Why this executor cannot run the step as the template writes it; empty when it can. */
   problems(step: Step, stage: Stage): readonly string[];
   /** The result definitions this executor can produce, by name. */
   readonly results?: Readonly<Record<string, ResultDefinition>>;
+  /** What an agent step uses. An executor of agent steps says it; others have none. */
+  uses?(step: Step): AgentUse;
   execute(request: StepRequest): Promise<StepResult | 'accepted'>;
 }
 

@@ -65,6 +65,32 @@ export interface StartTrigger {
   readonly ownChanges?: boolean;
 }
 
+/**
+ * The fields of a work item whose change can outdate what a stage found (RUN-05): what says what
+ * is to be built. A status is none of them, because the process itself moves it.
+ */
+export const CONTENT_FIELDS: readonly string[] = [
+  'title',
+  'description',
+  'priority',
+  'release',
+  'scope',
+  ...Array.from({ length: 20 }, (_, n) => `customField${n + 1}`),
+];
+
+/** What a change of the driving work item means for a run that is under way (RUN-05). */
+export interface ItemChange {
+  /** Names of `CONTENT_FIELDS`. */
+  readonly fields: readonly string[];
+  /** The stage whose result no longer holds. It counts once a run has reached that stage. */
+  readonly outdates: string;
+  /**
+   * `continue`: the run is marked as outdated and goes on. `return`: it returns to that stage.
+   * `stop`: it ends.
+   */
+  readonly next: 'continue' | 'return' | 'stop';
+}
+
 /** Limits of one step (AI-11). */
 export interface StepLimits {
   /** A duration such as `10m`, `4h` or `14d`. */
@@ -391,6 +417,8 @@ export interface Template {
    */
   readonly limits?: { readonly cost: number };
   readonly start: StartTrigger;
+  /** What a change of the work item means for a run under way. Without it, nothing. */
+  readonly changes?: readonly ItemChange[];
   readonly stages: readonly Stage[];
 }
 

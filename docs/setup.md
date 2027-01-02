@@ -256,8 +256,9 @@ the task off.
 | `ecf.publicUrl` | none | The address under which people reach the installation. ECF builds the links it writes to work items and pull requests from it; without it no link is written |
 | `ecf.cloudAlm.write` | `false` | Whether ECF writes to Cloud ALM: comments, links, tags and features for the work items of its runs. On SAP BTP the deployment sets it to `true` |
 | `ecf.cloudAlm.readEvery` | `1min` | How often the work items of the connected projects are read. `false` switches the reading off |
+| `ecf.cloudAlm.compareEvery` | `1h` | How often the connected projects are read completely and compared with what is stored: for deleted, withdrawn and moved work items, and for changes that move no change time, such as tags. `false` switches it off |
 | `ecf.cloudAlm.readTeamsEvery` | `1h` | How often the teams of the connected projects are read, for who reaches a project. `false` switches it off |
-| `ecf.cloudAlm.markEvery` | `1min` | How often the features whose check has ended are marked in Cloud ALM, for an installation that writes there and knows its address; the same task adds the link that says a check went outdated. `false` switches it off |
+| `ecf.cloudAlm.markEvery` | `1min` | How often the links to new runs are added to their work items, and the features whose check has ended are marked in Cloud ALM, for an installation that writes there and knows its address; the same task adds the link that says a check went outdated. `false` switches it off |
 | `ecf.cloudAlm.overlapSeconds` | `120` | How far a reading reaches back behind the newest change it has seen. 30 at least: a smaller value is read as 30, with a warning in the log |
 | `ecf.cloudAlm.share` | `{"requests": 100, "windowMs": 5000}` | The share of the tenant's request limit ECF takes: so many requests in a window of so many milliseconds |
 | `ecf.cloudAlm.links.task`, `ecf.cloudAlm.links.feature` | built from tenant and region | The address of a requirement and of a feature in Cloud ALM, with `{id}` for its id |
@@ -270,6 +271,9 @@ the task off.
 | `ecf.runs.untakenAfterSeconds` | `60` | How long a step may lie in the queue untaken before it is handed over again |
 | `ecf.runs.lostAfterSeconds` | `60` | How long a running step may give no sign of life before it counts as lost |
 | `ecf.runs.heartbeatSeconds` | `15` | How often the instance that carries out a step says that it is alive |
+| `ecf.keys.checkEvery` | `5min` | How often Cloud ALM, the git provider, the model and ARC-1 are asked whether they take the key of ECF. `false` switches it off; a run that is held for a key is then resumed by a person |
+| `ecf.keys.expires` | none | When keys end, as `{"pipeline": "2027-06-30"}`: by `cloudAlm`, `git`, `model`, the name of an SAP system, that name with `-deploy`, or `pipeline` for the key agents use in the pipeline. ECF cannot read the end of a key from the key itself |
+| `ecf.keys.warnDays` | `30` | How many days before that date system admins are warned |
 | `ecf.tasks.watchEvery` | `30s` | How often an instance looks whether a scheduled task is overdue. `false` switches the watch off |
 | `ecf.tasks.overdueAfterSeconds` | `120` | How long after its time a scheduled task may not have been carried out before it is asked for again |
 | `ecf.tasks.restartWhenStuck` | `true` | Whether an instance ends, so that the platform starts a new one, when its queue has carried out no task for ten minutes although it was asked again. `false` only writes an error to the log |
@@ -286,6 +290,8 @@ the task off.
 | `ecf.agents.claude.prices` | the prices delivered with ECF | Prices by model, in US dollars per million tokens (`input`, `output`, `cacheWrite`, `cacheRead`), on top of the delivered ones |
 | `ecf.agents.claude.retries` | `3` | How often a request the interface did not take is sent again. `0`: never |
 | `ecf.agents.claude.workspaceId` | none | The workspace requests are made in, for a key that is not tied to one. An id in the service `ecf-model` comes before this setting, and this setting before `ANTHROPIC_WORKSPACE_ID` |
+| `ecf.agents.allow` | everything at `https://api.anthropic.com` | Which agent products, models and addresses may be used, for the installation and per project ([Which data goes where](data-protection.md#restricting-agents)) |
+| `ecf.runner.endpoint` | `https://api.anthropic.com` | The address of the model for the agent in the pipeline. Another one has to be named in the workflow as well ([Which data goes where](data-protection.md#another-address-of-the-model-such-as-a-gateway)) |
 | `ecf.runner.model` | `claude-sonnet-5-5` | The model the agent in the pipeline is started with |
 | `ecf.runner.pipeline`, `ecf.runner.agentPipeline` | `ecf-agent-dispatch.yml`, `ecf-agent.yml` | The files of the workflow ECF starts for an agent, and of the job it calls |
 | `ecf.runner.checkPipeline`, `ecf.runner.checkJobPipeline` | `ecf-check-dispatch.yml`, `ecf-check.yml` | The same for the unit tests without a system |

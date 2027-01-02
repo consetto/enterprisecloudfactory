@@ -169,6 +169,12 @@ export function checkConnection(connection: Arc1Connection): void {
   }
 }
 
+const transportOf = (connection: Arc1Connection): Transport =>
+  connection.transport?.() ??
+  new StreamableHTTPClientTransport(new URL(connection.url), {
+    requestInit: { headers: { Authorization: `Bearer ${connection.apiKey.trim()}` } },
+  });
+
 /**
  * Connects and asks which tools the key of ECF is offered.
  *
@@ -183,12 +189,7 @@ export async function connect(
     // A client that was refused is not used again.
     await client.close().catch(() => {});
     client = new Client({ name: 'ECF', version: '0.0.0' });
-    const transport =
-      connection.transport?.() ??
-      new StreamableHTTPClientTransport(new URL(connection.url), {
-        requestInit: { headers: { Authorization: `Bearer ${connection.apiKey.trim()}` } },
-      });
-    await client.connect(transport, signal ? { signal } : {});
+    await client.connect(transportOf(connection), signal ? { signal } : {});
     return client.listTools(undefined, signal ? { signal } : {});
   };
   try {
@@ -200,6 +201,31 @@ export async function connect(
     throw new Error(
       `The SAP system ${connection.label} could not be reached through ARC-1: ${reason}${adviceOn(reason)}`,
     );
+  }
+}
+
+/**
+ * Why ARC-1 does not take the key of ECF, or nothing when it does.
+ *
+ * @throws When it could not be told.
+ */
+export async function keyRefused(
+  connection: Arc1Connection,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  const client = new Client({ name: 'ECF', version: '0.0.0' });
+  try {
+    await client.connect(transportOf(connection), signal ? { signal } : {});
+    return undefined;
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code;
+    const name = error instanceof Error ? error.name : '';
+    if (code === 401 || code === 403 || name === 'UnauthorizedError') {
+      return 'ARC-1 does not take the key. Check the key of ECF at ARC-1 and the profile of that key.';
+    }
+    throw error;
+  } finally {
+    await client.close().catch(() => {});
   }
 }
 

@@ -39,6 +39,12 @@ start:
   workItem: requirement
   when: { field: approvalState, becomes: READY_4_APPR }
 
+# What a change of the requirement means for a run that is under way. `continue` marks the run and
+# lets it go on, so that a person decides; `return` sends it back to the stage named here, which
+# costs its work again; `stop` ends it.
+changes:
+  - { fields: [title, description], outdates: requirement-review, next: continue }
+
 stages:
   - id: requirement-review
     name: Requirement review

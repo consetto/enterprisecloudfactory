@@ -58,6 +58,7 @@ interface StateRow {
   type: string;
   displayId: string;
   fields: string;
+  goneAt: string | null;
 }
 
 export type TransitionOutcome = 'started-run' | 'decided-gate' | 'ignored';
@@ -312,6 +313,15 @@ export async function startRunFor(
     }
     const active = await activeTemplate(port, item);
     if (!active) throw new RunError(409, 'No template is active for this work item.');
+    const withdrawn = now && port.withdrawn?.(kind, now.item.fields);
+    if (withdrawn || item.goneAt) {
+      throw new RunError(
+        409,
+        withdrawn
+          ? `The work item is withdrawn in Cloud ALM: ${withdrawn}. ECF starts no run for it.`
+          : 'The work item is no longer in the project in Cloud ALM, or ECF may no longer read it.',
+      );
+    }
     const rejected = rejectedAlready(
       active.template,
       now?.item.fields ?? (JSON.parse(item.fields) as WorkItemFields),

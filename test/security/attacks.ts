@@ -666,6 +666,41 @@ export const THREATS: readonly Threat[] = [
     threat: 'Data leaves to a model endpoint the customer did not approve',
     attacks: [
       {
+        attack: 'An agent step uses a product, a model or an address that is not allowed',
+        refusedBy: [
+          ...proof(
+            `${UNIT}/allowed-agents.test.ts`,
+            'is everything at the address of the Claude API, when nothing is said',
+            'is what the lists of the installation name, with the models a request is passed on to',
+            'is narrower for a project, never wider',
+          ),
+          ...proof(
+            `${INTEGRATION}/generation.test.ts`,
+            'an agent this project does not allow: no job is started (AI-10)',
+          ),
+        ],
+      },
+      {
+        attack: 'Somebody starts the workflow by hand to have the model key sent to their address',
+        refusedBy: [
+          ...proof(
+            'packages/step-runner/test/main.test.ts',
+            'starts the agent only when the workflow and the task name the same model address',
+          ),
+          ...proof(
+            `${UNIT}/pinned-actions.test.ts`,
+            'hand the model key to one step, which only writes it to its file, in a job of the environment of the key',
+          ),
+        ],
+      },
+      {
+        attack: 'An agent writes a key or a password into a file ECF commits',
+        refusedBy: proof(
+          `${INTEGRATION}/generation.test.ts`,
+          'a change that holds a secret: refused, and the secret is in no reason (COD-16)',
+        ),
+      },
+      {
         attack: 'An agent step runs although a system admin stopped all agents',
         refusedBy: proof(
           `${INTEGRATION}/review.test.ts`,
@@ -688,9 +723,6 @@ export const THREATS: readonly Threat[] = [
           ),
         ],
       },
-    ],
-    open: [
-      'The allow-list of agent products, models and endpoints per installation and project (AI-10) belongs to release 1 and is not built. Today the endpoint is the one of the installation, and it is recorded with every call.',
     ],
   },
   {

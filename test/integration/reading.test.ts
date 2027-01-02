@@ -74,6 +74,7 @@ describe('the overview of the installation, for the page of the system admin', (
       systems: [],
       address: null,
       agentsStopped: false,
+      keys: [],
     });
     await POST('/odata/v4/admin/stopAgents', {}, as('system-admin'));
     try {

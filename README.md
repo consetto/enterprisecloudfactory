@@ -242,6 +242,7 @@ an ABAP system.
 - [Connecting ECF to your systems](docs/setup.md)
 - [Process templates](templates/README.md)
 - [Installing on SAP BTP](docs/installation-btp.md)
+- [Which data goes where](docs/data-protection.md), licence conditions of the agents, SAP's API Policy
 - [Working on ECF](docs/development.md)
 - [Requirements](docs/requirements.md) and [architecture](docs/architecture.md), with every
   decision and its reason

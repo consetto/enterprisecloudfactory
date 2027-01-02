@@ -68,7 +68,7 @@ const THEME_TEXT: Record<Theme, string> = {
 interface Note {
   run: string;
   /** `outdated`: the check of a tested feature no longer holds; `feature` is that feature. */
-  kind: 'waiting' | 'failed' | 'due' | 'outdated';
+  kind: 'waiting' | 'failed' | 'due' | 'outdated' | 'key';
   feature?: string | null;
   displayId: string;
   title: string | null;
@@ -466,7 +466,7 @@ async function start(): Promise<void> {
           description: plain(description),
           datetime: note.kind === 'due' ? '' : when(note.since),
           priority:
-            note.kind === 'failed' || note.overdue
+            note.kind === 'failed' || note.kind === 'key' || note.overdue
               ? 'High'
               : note.kind === 'due' || note.kind === 'outdated'
                 ? 'Medium'
@@ -478,6 +478,10 @@ async function start(): Promise<void> {
           type: 'Active',
           press: () => {
             notes.close();
+            if (note.kind === 'key') {
+              nav.to('/Administration');
+              return;
+            }
             nav.to(
               note.kind === 'outdated' && note.feature
                 ? `/Features('${encodeURIComponent(note.feature)}')`

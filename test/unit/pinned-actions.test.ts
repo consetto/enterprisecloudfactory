@@ -126,6 +126,8 @@ describe('the pipelines', () => {
     });
     expect(caller?.environment).toBeUndefined();
     expect(caller?.steps).toBeUndefined();
+    // Nobody who starts the caller by hand chooses where the key is sent.
+    expect(JSON.stringify(pipeline('ecf-agent-dispatch.yml').on)).not.toContain('endpoint');
     const called = pipeline('ecf-agent.yml').on?.workflow_call?.secrets;
     expect(called?.ANTHROPIC_API_KEY).toEqual({ required: true });
     // The job of the unit tests is named none.

@@ -32,6 +32,13 @@ on:
         description: The attempt of the step of the run this job is for
         required: true
         type: string
+      model_endpoint:
+        # Only the caller names it, as a text in its file. It is no input of the caller:
+        # whoever may start the caller by hand would choose where the model key is sent.
+        description: Another https address of the model, such as a gateway
+        required: false
+        default: ""
+        type: string
     secrets:
       # The caller names them. The values are those of the environment of the job: a secret of
       # the environment comes before one of the same name of the repository or organisation.
@@ -116,6 +123,7 @@ jobs:
           ECF_GOVERNING: ${{ github.workspace }}/governing
           ECF_JOB: ${{ runner.temp }}/ecf
           ANTHROPIC_WORKSPACE_ID: ${{ secrets.ANTHROPIC_WORKSPACE_ID }}
+          ECF_MODEL_ENDPOINT: ${{ inputs.model_endpoint }}
         run: node runner/.github/ecf/main.ts
       - name: Remove the model key
         # The step program removes it when the agent has ended. This is for a step program that

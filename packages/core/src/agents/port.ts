@@ -3,6 +3,7 @@
  * 5.2; requirements AI-01, AI-02). The agent gets a task and returns an answer in a fixed form.
  * It gets no tools: it can read what it is given and write its answer, nothing else.
  */
+import type { AgentUse } from '../runs/port.ts';
 import type { TokenUsage } from './cost.ts';
 
 /** One part of what an agent works on. */
@@ -128,11 +129,22 @@ export interface AgentPort {
   readonly product: string;
   /** The model asked by default. */
   readonly model: string;
+  /** The models a request may be passed on to when the first declines it. None when not said. */
+  readonly fallbacks?: readonly string[];
   /** Where requests go. */
   readonly endpoint: string;
   /** Why this agent cannot keep a cost limit; empty when it can (D41). */
   problems(): readonly string[];
   run(task: AgentTask): Promise<AgentAnswer>;
+}
+
+/** What a step that asks this agent uses (AI-10). */
+export function agentUse(agent: AgentPort): AgentUse {
+  return {
+    product: agent.product,
+    models: [agent.model, ...(agent.fallbacks ?? [])],
+    endpoint: agent.endpoint,
+  };
 }
 
 /** The longest heading of a section. */

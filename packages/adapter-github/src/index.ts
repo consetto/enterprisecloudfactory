@@ -15,7 +15,7 @@ import type {
   GitRepository,
   RepositoryInfo,
 } from '@ecf/core';
-import { Api, type ApiOptions, type Fetch, path } from './api.ts';
+import { Api, type ApiOptions, type Fetch, GitHubError, path } from './api.ts';
 import { AppAuth } from './app-auth.ts';
 import { readDelivery } from './deliveries.ts';
 import { accountOf, GitHubRepository, repositoryInfoOf } from './repository.ts';
@@ -130,6 +130,20 @@ export class GitHub implements GitProviderPort {
    * @throws When the App is installed nowhere: GitHub answers an App only through one of its
    *   installations.
    */
+  async keyRefused(): Promise<string | undefined> {
+    try {
+      // What GitHub knows of the App. Asked with the token the App signs with its key.
+      await this.api.json('/app', { token: this.auth.appToken() });
+      return undefined;
+    } catch (error) {
+      // An App that was deleted is not found.
+      if (error instanceof GitHubError && (error.status === 401 || error.status === 404)) {
+        return `${error.message}. Check the id and the private key of the GitHub App.`;
+      }
+      throw error;
+    }
+  }
+
   async account(id: string): Promise<GitAccount | null> {
     if (!/^\d{1,20}$/.test(id)) return null;
     const [installation] = await this.auth.installationIds();

@@ -43,6 +43,9 @@ jobs:
       head_sha: ${{ inputs.head_sha }}
       governing_sha: ${{ inputs.governing_sha }}
       key: ${{ inputs.key }}
+      # For a gateway: its https address, written here and in the setting ecf.runner.endpoint
+      # of ECF. Never make it an input of this workflow: the model key is sent to it.
+      # model_endpoint: https://gateway.example.com
     secrets:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       ANTHROPIC_WORKSPACE_ID: ${{ secrets.ANTHROPIC_WORKSPACE_ID }}

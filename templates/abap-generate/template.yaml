@@ -26,6 +26,12 @@ start:
   workItem: requirement
   when: { field: tags, becomes: ecf-abap-generate }
 
+# What a change of the requirement means for a run that is under way. `continue` marks the run and
+# lets it go on, so that a person decides; `return` sends it back to the stage named here, which
+# costs its work again; `stop` ends it.
+changes:
+  - { fields: [title, description], outdates: implementation, next: continue }
+
 stages:
   - id: implementation
     name: Implementation by an agent

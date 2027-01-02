@@ -113,6 +113,18 @@ describe('how the agent product is started in a job', () => {
     expect(environment).not.toHaveProperty('CLAUDE_CODE_SUBPROCESS_ENV_SCRUB');
   });
 
+  it('sends the requests to the address the pipeline names, when it is one the key may go to', () => {
+    const named = (address: string) =>
+      agentEnvironment(paths, { ECF_MODEL_ENDPOINT: address }).ANTHROPIC_BASE_URL;
+    expect(named(' https://gateway.example.com/claude ')).toBe(
+      'https://gateway.example.com/claude',
+    );
+    expect(named('')).toBeUndefined();
+    for (const address of ['http://gateway.example.com', 'gateway', 'https://a:b@example.com']) {
+      expect(() => named(address), address).toThrow('no https address');
+    }
+  });
+
   it('names no workspace when the job has none, or it is no id', () => {
     expect(agentEnvironment(paths, { PATH: '/usr/bin' })).not.toHaveProperty(
       'ANTHROPIC_CUSTOM_HEADERS',

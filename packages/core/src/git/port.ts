@@ -465,6 +465,12 @@ export interface GitProviderPort {
    */
   account(id: string): Promise<GitAccount | null>;
   /**
+   * Why the provider does not take the key of ECF, or nothing when it does (RUN-16).
+   *
+   * @throws When it could not be told, as when the provider does not answer.
+   */
+  keyRefused?(): Promise<string | undefined>;
+  /**
    * Checks that a delivery comes from the provider and says what it is about (NFR-05).
    *
    * @param headers The headers of the request, with names in lower case.

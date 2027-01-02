@@ -1,5 +1,6 @@
 import { ApiError, AuthError, UnexpectedResponseError } from '@consetto/calm-client';
 import { describe, expect, it } from 'vitest';
+import { refusesKey } from '../src/failure.ts';
 import { cloudAlmFailure } from '../src/index.ts';
 
 describe('what a failed request to Cloud ALM means', () => {
@@ -58,5 +59,23 @@ describe('what a failed request to Cloud ALM means', () => {
     expect(long?.text.startsWith('Cloud ALM refused the request (400): a b x')).toBe(true);
     expect(cloudAlmFailure(new Error('something else'))).toBeUndefined();
     expect(cloudAlmFailure('a text')).toBeUndefined();
+  });
+});
+
+describe('whether Cloud ALM takes the key of ECF (RUN-16)', () => {
+  it('is no when it refuses the sign-in, and is not told by anything else', () => {
+    const refusals = [
+      new AuthError('Token request failed with status 401: Bad credentials'),
+      new ApiError('Unauthorized', 401),
+    ];
+    const others = [
+      new AuthError('Token request error: fetch failed'),
+      new AuthError('Token request failed with status 503: Busy'),
+      new ApiError('Forbidden', 403),
+      new ApiError('Bad Gateway', 502),
+      new Error('401'),
+    ];
+    expect(refusals.map(refusesKey)).toEqual([true, true]);
+    expect(others.map(refusesKey)).toEqual([false, false, false, false, false]);
   });
 });

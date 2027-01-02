@@ -331,4 +331,10 @@ export interface AbapSystemPort {
    * @throws When the system cannot be reached.
    */
   open(signal?: AbortSignal): Promise<AbapSession>;
+  /**
+   * Why ARC-1 does not take the key of ECF, or nothing when it does (RUN-16).
+   *
+   * @throws When it could not be told, as when ARC-1 does not answer.
+   */
+  keyRefused?(signal?: AbortSignal): Promise<string | undefined>;
 }

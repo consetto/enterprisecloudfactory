@@ -17,6 +17,7 @@ import {
   type AgentPort,
   type AgentStep,
   type AgentTools,
+  agentUse,
   callRepositoryTool,
   canonicalJson,
   commitMessage,
@@ -46,7 +47,7 @@ import {
 } from '@ecf/core';
 import cds from '@sap/cds';
 import { recordAuditEvent } from '../audit/audit-store.ts';
-import { commitOnBranch, pullRequestOfRun } from '../git/own-changes.ts';
+import { commitOnBranch, pullRequestOfRun, refusedForSecrets } from '../git/own-changes.ts';
 import { gitProvider, systemPort, workItemPort } from '../ports.ts';
 import { templateOfRevision } from '../templates/templates.ts';
 import { pathOf, reviewText } from './code-review.ts';
@@ -164,6 +165,10 @@ export class DesignExecutor implements StepExecutor {
 
   constructor(agent: AgentPort) {
     this.agent = agent;
+  }
+
+  uses() {
+    return agentUse(this.agent);
   }
 
   problems(step: Step, _stage: Stage): readonly string[] {
@@ -658,6 +663,12 @@ export class DesignExecutor implements StepExecutor {
     if (refused.length > 0) {
       return failed(`The design was not committed. ${refused.join(' ')}`);
     }
+    const secrets = await refusedForSecrets(repository, {
+      head,
+      changes: [{ path, content }],
+      texts: [draft.design.summary],
+    });
+    if (secrets !== undefined) return failed(`The design was not committed. ${secrets}`);
 
     // Commit, unless a delivery before this one already did.
     let commit: string;

@@ -14,6 +14,7 @@
  *   ECF_GOVERNING  the folder with the governing files; may hold abaplint.json
  *   ECF_JOB        a folder of this job outside the working copy
  *   ANTHROPIC_WORKSPACE_ID  for a key that names no workspace
+ *   ECF_MODEL_ENDPOINT      another address of the model, such as a gateway
  *
  * The model key is not in the environment. An earlier step of the job wrote it to the file
  * `secret/key` in ECF_JOB, which only the agent product reads, through its helper. This program
@@ -36,7 +37,13 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { agentArguments, agentEnvironment, agentSettings, type JobPaths } from './agent.ts';
+import {
+  agentArguments,
+  agentEnvironment,
+  agentSettings,
+  type JobPaths,
+  modelEndpoint,
+} from './agent.ts';
 import { type ChangeSet, GIT_STEERING, keepGitDirectory, readChangeSet } from './changes.ts';
 import {
   type AgentTask,
@@ -206,6 +213,7 @@ async function main(): Promise<number> {
 
   const version =
     spawnSync('claude', ['--version'], { encoding: 'utf8' }).stdout?.trim().split(' ')[0] ?? '';
+  const endpoint = modelEndpoint(process.env);
   const notes: string[] = [];
   const started = Date.now();
   const write = (
@@ -219,7 +227,12 @@ async function main(): Promise<number> {
       state,
       reason,
       head,
-      agent: { product: PRODUCT, version, model: task.model },
+      agent: {
+        product: PRODUCT,
+        version,
+        model: task.model,
+        ...(endpoint === undefined ? {} : { endpoint }),
+      },
       form: null,
       changes: [],
       binary: [],
@@ -255,6 +268,13 @@ async function main(): Promise<number> {
     const at = spawnSync('git', ['-C', work, 'rev-parse', 'HEAD'], { encoding: 'utf8' });
     if (at.stdout?.trim() !== head) {
       return write('failed', `The working copy is not at the commit ${head.slice(0, 10)}.`);
+    }
+    if (endpoint !== task.endpoint) {
+      const named = (address: string | undefined) => address ?? 'the address of the agent product';
+      return write(
+        'failed',
+        `The workflow sends the requests of the agent to ${named(endpoint)}, and ECF expects ${named(task.endpoint)}. The input model_endpoint in ecf-agent-dispatch.yml and the setting ecf.runner.endpoint have to name the same address.`,
+      );
     }
     if (version === '') return write('failed', 'The agent product is not installed on the runner.');
     if (KEY_NAMES.some((name) => (process.env[name] ?? '') !== '')) {

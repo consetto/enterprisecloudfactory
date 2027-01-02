@@ -377,7 +377,8 @@ service RunService {
           project.name as project,
           /** The id of the project, by which ECF decides who sees the work item. */
           project.ID   as projectId
-    };
+    }
+    where goneAt is null;
 
   /**
    * The requirements ECF has read from the connected projects, each with what ECF did for it
@@ -479,6 +480,7 @@ service RunService {
     where
           w.kind = 'task'
       and w.type = 'CALMREQU'
+      and w.goneAt is null
     actions {
       /**
        * What the page of a requirement shows, as JSON: what Cloud ALM says, where the
@@ -575,7 +577,8 @@ service RunService {
           virtual null                               as url          : String(500)
     }
     where
-      w.kind = 'feature'
+          w.kind = 'feature'
+      and w.goneAt is null
     actions {
       /**
        * What the page of a feature shows, as JSON: what Cloud ALM says, its requirements, the
@@ -721,7 +724,7 @@ service RunService {
    */
   function notifications() returns many {
     run       : UUID;
-    /** `waiting`, `failed`, `due` or `outdated`. */
+    /** `waiting`, `failed`, `due`, `outdated`, or `key` for a system admin. */
     kind      : String(12);
     /** For `outdated`: the feature whose check it is. */
     feature   : String(36);
@@ -773,6 +776,9 @@ service RunTasks {
 
   /** The scheduled sweep over everything runs wait for. */
   event sweep {}
+
+  /** The scheduled question to every connection whether it takes the key of ECF (RUN-16). */
+  event checkKeys {}
 
   /** The scheduled marking of the features whose check has ended, in Cloud ALM. */
   event markFeatures {}

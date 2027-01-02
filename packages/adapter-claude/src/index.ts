@@ -280,7 +280,7 @@ export class ClaudeAgent implements AgentPort {
   readonly model: string;
   readonly endpoint: string;
   private readonly client: Anthropic;
-  private readonly fallbacks: readonly string[];
+  readonly fallbacks: readonly string[];
   private readonly effort: Effort;
   private readonly maxAnswerTokens: number;
   private readonly prices: Readonly<Record<string, Price>>;
@@ -350,6 +350,27 @@ export class ClaudeAgent implements AgentPort {
       return undefined;
     } catch (error) {
       return reasonOf(error);
+    }
+  }
+
+  /**
+   * Why the interface does not take the key, or nothing when it does (RUN-16). Asked with a
+   * request that costs nothing.
+   *
+   * @throws When it could not be told, as when the interface does not answer.
+   */
+  async keyRefused(signal?: AbortSignal): Promise<string | undefined> {
+    try {
+      await this.client.messages.countTokens(
+        { model: this.model, messages: [{ role: 'user', content: 'ok' }] },
+        signal === undefined ? {} : { signal },
+      );
+      return undefined;
+    } catch (error) {
+      if (error instanceof Anthropic.APIError && (error.status === 401 || error.status === 403)) {
+        return reasonOf(error);
+      }
+      throw error;
     }
   }
 
